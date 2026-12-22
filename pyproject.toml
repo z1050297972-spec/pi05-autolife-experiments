@@ -1,0 +1,10 @@
+[project]
+name = "pi05-autolife-experiments"
+version = "0.1.0"
+description = "Pika UMI+Ego → π0.5 微调 → AutoLife 310 真机推理：分阶段验证、训练与部署代码"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["stage_1", "stage_2", "stage_3", "stage_4", "stage_5", "e2e", "data_tools", "train", "inference"]
+addopts = "-q --import-mode=importlib -p no:cacheprovider"

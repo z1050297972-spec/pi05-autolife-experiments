@@ -41,42 +41,25 @@ from typing import Any, Protocol
 from aiohttp import web
 import numpy as np
 
-# Allow running both as `python -m inference.workstation.server` and `python inference/workstation/server.py`.
-if __package__ in (None, ""):
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from inference.configs.loader import apply_config_defaults_to_parser  # type: ignore[no-redef]
-    from inference.shared.protocol import (  # type: ignore[no-redef]
-        CAMERA_NAMES,
-        CONTENT_TYPE_INFER,
-        MAX_PAYLOAD_BYTES,
-        PROTOCOL_VERSION,
-        VALID_ACTION_SEMANTICS,
-        ActionSemantics,
-        HealthResponse,
-        InferRequest,
-        InferResponse,
-        ProtocolError,
-        decode_infer_request,
-        encode_infer_response,
-        verify_bearer_token,
-    )
-else:
-    from ..configs.loader import apply_config_defaults_to_parser
-    from ..shared.protocol import (
-        CAMERA_NAMES,
-        CONTENT_TYPE_INFER,
-        MAX_PAYLOAD_BYTES,
-        PROTOCOL_VERSION,
-        VALID_ACTION_SEMANTICS,
-        ActionSemantics,
-        HealthResponse,
-        InferRequest,
-        InferResponse,
-        ProtocolError,
-        decode_infer_request,
-        encode_infer_response,
-        verify_bearer_token,
-    )
+
+from inference.configs.loader import apply_config_defaults_to_parser
+from inference.shared.protocol import (
+    CAMERA_NAMES,
+    CONTENT_TYPE_INFER,
+    MAX_PAYLOAD_BYTES,
+    PROTOCOL_VERSION,
+    VALID_ACTION_SEMANTICS,
+    ActionSemantics,
+    HealthResponse,
+    InferRequest,
+    InferResponse,
+    ProtocolError,
+    decode_infer_request,
+    encode_infer_response,
+    verify_bearer_token,
+)
 
 DEFAULT_PI05_BASE_CHECKPOINT = (
     "/home/shawn/.cache/huggingface/hub/"

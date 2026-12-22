@@ -12,13 +12,11 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import pytest
 
-STAGE_2_DIR = Path(__file__).resolve().parent
-if str(STAGE_2_DIR) not in sys.path:
-    sys.path.insert(0, str(STAGE_2_DIR))
+STAGE_2_DIR = Path(__file__).resolve().parents[1]
 
-import stage_2_1_orientation as s21
-import stage_2_2_translation as s22
-import stage_2_3_se3_alignment as s23
+from stage_2 import orientation as s21
+from stage_2 import translation as s22
+from stage_2 import se3_alignment as s23
 
 
 def test_se3_primitives_and_boundary_rejections() -> None:
@@ -154,7 +152,7 @@ def test_group_laws_and_cross_embodiment_invariance() -> None:
 
 
 def test_pika_pivot_json_loader_contract(tmp_path: Path) -> None:
-    # 1. calibrate_pika_pivot.py 真实单手产出 schema（distal_tip 触点 -> pad_bbox_center 需回退 +12.5 mm）
+    # 1. pivot_calibration.py 真实单手产出 schema（distal_tip 触点 -> pad_bbox_center 需回退 +12.5 mm）
     good_left = tmp_path / "left_pass.json"
     good_left.write_text(
         json.dumps(
@@ -238,7 +236,7 @@ def test_pika_pivot_json_loader_contract(tmp_path: Path) -> None:
     T_warn = s23.get_pika_canonical_transform("left", pivot_calibration_json=tmp_path / "warn.json", allow_warn=True)
     assert np.allclose(T_warn, np.eye(4))
 
-    # 2. 真实 stage_2_2_translation.py 汇总报告 schema（pika_pivot_calibration[side]）
+    # 2. 真实 translation.py 汇总报告 schema（pika_pivot_calibration[side]）
     combined_pass = tmp_path / "stage_2_2_report_pass.json"
     combined_pass.write_text(
         json.dumps(

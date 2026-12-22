@@ -12,15 +12,12 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import pytest
 
-STAGE_3_DIR = Path(__file__).resolve().parent
+STAGE_3_DIR = Path(__file__).resolve().parents[1]
 STAGE_2_DIR = STAGE_3_DIR.parent / "stage_2"
-for p in (STAGE_3_DIR, STAGE_2_DIR):
-    if str(p) not in sys.path:
-        sys.path.insert(0, str(p))
 
-import stage_2_1_orientation as s21
-import stage_2_3_se3_alignment as s23
-import stage_3_action_delta as s3
+from stage_2 import orientation as s21
+from stage_2 import se3_alignment as s23
+from stage_3 import action_delta as s3
 
 
 def test_rot6d_col_major_order_gram_schmidt_and_rejections() -> None:

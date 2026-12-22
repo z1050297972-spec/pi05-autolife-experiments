@@ -37,25 +37,22 @@ if "--allow-online" not in sys.argv:
     os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 import numpy as np
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from common.paths import PI05_BASE_SNAPSHOT
 
 TRAIN_DIR = Path(__file__).resolve().parent
 EXP_ROOT = TRAIN_DIR.parent
 STAGE_3_DIR = EXP_ROOT / "stage_3"
 STAGE_2_DIR = EXP_ROOT / "stage_2"
-for _p in (TRAIN_DIR, STAGE_3_DIR, STAGE_2_DIR):
-    _ps = str(_p)
-    if _ps not in sys.path:
-        sys.path.insert(0, _ps)
 
-import domain_adapt_aug as da  # noqa: E402
-import stage_3_action_delta as s3  # noqa: E402
+from train import domain_adapt_aug as da
+from stage_3 import action_delta as s3
 
 _LOGGER = logging.getLogger("train.pi05_scheme_a")
 
-DEFAULT_PI05_BASE_SNAPSHOT = Path(
-    "/home/shawn/.cache/huggingface/hub/models--lerobot--pi05_base/"
-    "snapshots/22c30e5b34f9e7ab738b1b34fc2fc5ecfe2d28f0"
-)
+DEFAULT_PI05_BASE_SNAPSHOT = PI05_BASE_SNAPSHOT
 EXPECTED_ACTION_SEMANTICS = "canonical_e_star_20d"
 EXPECTED_ACTION_CHUNK_REP = s3.EXPECTED_ACTION_CHUNK_REPRESENTATION
 EXPECTED_PARQUET_STORAGE = s3.EXPECTED_PARQUET_ACTION_STORAGE

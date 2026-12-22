@@ -12,12 +12,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-STAGE_2_DIR = Path(__file__).resolve().parent
-if str(STAGE_2_DIR) not in sys.path:
-    sys.path.insert(0, str(STAGE_2_DIR))
+STAGE_2_DIR = Path(__file__).resolve().parents[1]
 
-import stage_2_1_orientation as s21  # noqa: E402
-import stage_2_2_translation as s22  # noqa: E402
+from stage_2 import orientation as s21
+from stage_2 import translation as s22
 
 
 def test_autolife_urdf_stl_translation_precision_and_symmetry() -> None:
@@ -216,7 +214,7 @@ def test_pivot_calibration_invalid_inputs_fail_fast(tmp_path: Path) -> None:
 
 
 def test_calibrate_pika_pivot_cli_pose_dir_and_json_roundtrip(tmp_path: Path) -> None:
-    cli = STAGE_2_DIR / "calibrate_pika_pivot.py"
+    cli = STAGE_2_DIR / "pivot_calibration.py"
     t_true = np.array([0.015, -0.003, 0.006], dtype=np.float64)
     p_pivot = np.array([0.5, 0.1, 0.9], dtype=np.float64)
     pose_dir = tmp_path / "pika_l"
@@ -306,9 +304,9 @@ def test_combined_report_replay_metadata_and_live_capture_contracts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import types
-    import calibrate_pika_pivot as cap_cli
+    from stage_2 import pivot_calibration as cap_cli
 
-    # 1) 验证 stage_2_2_translation.py 联合报告回放保留 pad_bbox_center 元数据且拦截错手
+    # 1) 验证 translation.py 联合报告回放保留 pad_bbox_center 元数据且拦截错手
     t_true = np.array([0.012, -0.002, 0.005], dtype=np.float64)
     p_pivot = np.array([0.3, 0.4, 0.9], dtype=np.float64)
     recs = []
@@ -326,7 +324,7 @@ def test_combined_report_replay_metadata_and_live_capture_contracts(
     pad_right.write_text(
         json.dumps({"side": "right", "pivot_point": "pad_bbox_center", "poses": recs}), encoding="utf-8"
     )
-    # 通过 stage_2_2_translation.py 联合 CLI 真正跑一遍 --pika-pivot-right 与冲突 --pika-pivot-left
+    # 通过 translation.py 联合 CLI 真正跑一遍 --pika-pivot-right 与冲突 --pika-pivot-left
     out_rep = tmp_path / "combined_report.json"
     out_rrd = tmp_path / "combined.rrd"
     monkeypatch.setattr(
@@ -337,7 +335,7 @@ def test_combined_report_replay_metadata_and_live_capture_contracts(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["stage_2_2_translation.py", "--pika-pivot-right", str(pad_right), "--out-json", str(out_rep), "--out-rrd", str(out_rrd)],
+        ["translation.py", "--pika-pivot-right", str(pad_right), "--out-json", str(out_rep), "--out-rrd", str(out_rrd)],
     )
     s22.main()
     rep = json.loads(out_rep.read_text(encoding="utf-8"))
@@ -347,7 +345,7 @@ def test_combined_report_replay_metadata_and_live_capture_contracts(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["stage_2_2_translation.py", "--pika-pivot-left", str(pad_right), "--out-json", str(out_rep), "--out-rrd", str(out_rrd)],
+        ["translation.py", "--pika-pivot-left", str(pad_right), "--out-json", str(out_rep), "--out-rrd", str(out_rrd)],
     )
     with pytest.raises(ValueError):
         s22.main()
@@ -374,7 +372,7 @@ def test_combined_report_replay_metadata_and_live_capture_contracts(
             sys,
             "argv",
             [
-                "calibrate_pika_pivot.py",
+                "pivot_calibration.py",
                 "--side",
                 "right",
                 "--live",

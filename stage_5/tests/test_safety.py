@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -17,14 +18,13 @@ from typing import Any
 
 import numpy as np
 import pytest
+from common.paths import LIVE_SNAPSHOT_EEF_JSON, LIVE_SNAPSHOT_JOINTS_JSON
 
-STAGE_5_DIR = Path(__file__).resolve().parent
+STAGE_5_DIR = Path(__file__).resolve().parents[1]
 EXP_ROOT = STAGE_5_DIR.parent
-if str(EXP_ROOT) not in sys.path:
-    sys.path.insert(0, str(EXP_ROOT))
 
-import stage_5  # noqa: E402
-from stage_5 import (  # noqa: E402
+import stage_5
+from stage_5 import (
     ActionAdapter,
     ActionChunkInput,
     BaseUncalibratedTestAdapter,
@@ -72,10 +72,10 @@ from stage_5 import (  # noqa: E402
     validate_eef_command_payload,
     validate_gripper_command_payload,
 )
-import stage_5.dry_run_cli as dry_run_cli  # noqa: E402
+import stage_5.dry_run_cli as dry_run_cli
 
-SNAPSHOT_EEF = EXP_ROOT / "stage_2" / "autolife_live_snapshot_eef.json"
-SNAPSHOT_JOINTS = EXP_ROOT / "stage_2" / "autolife_live_snapshot_joints.json"
+SNAPSHOT_EEF = LIVE_SNAPSHOT_EEF_JSON
+SNAPSHOT_JOINTS = LIVE_SNAPSHOT_JOINTS_JSON
 
 
 class _FakeClock:
@@ -116,8 +116,10 @@ def _make_obs(clk: _FakeClock | None = None, **overrides: Any) -> RobotObservati
 
 
 def test_zero_heavy_dependencies_and_c1_exports() -> None:
-    for forbidden in ("torch", "lerobot", "rclpy"):
-        assert forbidden not in sys.modules, f"{forbidden} must not be imported by stage_5"
+    # 在干净子进程中导入，避免同一 pytest 会话里其他模块已加载 torch 造成误判
+    probe = "import sys, stage_5; print(','.join(m for m in ('torch', 'lerobot', 'rclpy') if m in sys.modules))"
+    out = subprocess.run([sys.executable, "-c", probe], cwd=EXP_ROOT, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "", f"stage_5 must not import heavy deps: {out.stdout.strip()}"
     assert len(stage_5.__all__) == 65
     for sym in stage_5.__all__:
         assert hasattr(stage_5, sym), f"Missing C1 export: {sym}"

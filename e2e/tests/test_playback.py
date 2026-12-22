@@ -16,23 +16,19 @@ from unittest import mock
 import numpy as np
 import pytest
 
-STAGE_5_DIR = Path(__file__).resolve().parent
+STAGE_5_DIR = Path(__file__).resolve().parents[1]
 EXP_ROOT = STAGE_5_DIR.parent
-for _p in (EXP_ROOT, EXP_ROOT / "stage_2", EXP_ROOT / "stage_3", EXP_ROOT / "stage_4"):
-    _ps = str(_p)
-    if _ps not in sys.path:
-        sys.path.insert(0, _ps)
 
-import stage_2_1_orientation as s21  # noqa: E402
-import stage_2_2_translation as s22  # noqa: E402
-import stage_5  # noqa: E402
-from stage_5 import (  # noqa: E402
+from stage_2 import orientation as s21
+from stage_2 import translation as s22
+import stage_5
+from stage_5 import (
     DEFAULT_GRIPPER_MAPPER,
     ExecutionMode,
     SafeMotionExecutor,
     SafetyConfig,
 )
-from stage_5 import stage_1_to_5_e2e_playback as e2e  # noqa: E402
+from e2e import playback as e2e
 
 
 def _has_module(name: str) -> bool:
@@ -594,7 +590,7 @@ def test_real_bottle_transfer_e2e_source_identity_and_report_parity() -> None:
             assert saved[sec] == rep[sec]
 
 
-@pytest.mark.skipif(not HAS_RERUN, reason="rerun or cv2 not installed in system python")
+@pytest.mark.skipif(not (HAS_RERUN and HAS_REAL_DATA), reason="requires rerun/cv2 and real bottle_transfer dataset")
 def test_rerun_rrd_verify_pure_ascii_4curves_and_decode(tmp_path: Path) -> None:
     """验证 `.rrd` 零告警、100% 纯 ASCII、4 组曲线完整存在、0 颈角兼容及视频/参数边界校验。"""
     import cv2

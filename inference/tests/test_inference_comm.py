@@ -30,9 +30,8 @@ from scipy.spatial.transform import Rotation
 # Ensure parent experiment directory is importable regardless of cwd.
 _INFERENCE_DIR = Path(__file__).resolve().parents[1]
 _EXPERIMENT_ROOT = Path(__file__).resolve().parents[2]
-if str(_EXPERIMENT_ROOT) not in sys.path:
-    sys.path.insert(0, str(_EXPERIMENT_ROOT))
 
+from common.paths import ROLLOUT_INIT_POSE_JSON
 from inference.robot.camera_capture import (
     CameraCaptureError,
     MockCameraRig,
@@ -859,12 +858,8 @@ class TestServerAndClientIntegration(unittest.TestCase):
         )
 
         exp_root = _EXPERIMENT_ROOT
-        for sub in ("stage_2", "stage_3", "stage_4"):
-            p = str(exp_root / sub)
-            if p not in sys.path:
-                sys.path.insert(0, p)
-        import stage_2_3_se3_alignment as s23
-        import stage_4_state_camera as s4
+        from stage_2 import se3_alignment as s23
+        from stage_4 import state_camera as s4
         import stage_5.ros2_bridge as s5_ros
 
         # 1) Exact parity for T_{robot <- E*} across both arms and all 3 references
@@ -875,7 +870,7 @@ class TestServerAndClientIntegration(unittest.TestCase):
                 np.testing.assert_allclose(T_inf, T_s23, atol=1e-14)
 
         # 2) Exact parity for pure-numpy head camera FK (including crouched leg_waist & unclipped -46.763 deg pitch)
-        init_pose_path = exp_root / "stage_5" / "rollout_init_pose.json"
+        init_pose_path = ROLLOUT_INIT_POSE_JSON
         rp = json.loads(init_pose_path.read_text(encoding="utf-8"))
         obs_live = s5_ros.combine_feedback_to_observation(rp["raw_eef_msg"], rp["raw_joints_msg"])
         self.assertIsNotNone(obs_live.leg_waist_deg)
@@ -997,7 +992,7 @@ class TestServerAndClientIntegration(unittest.TestCase):
 
         api = load_stage5_api(allow_fallback=False)
         exp_root = _EXPERIMENT_ROOT
-        rp = json.loads((exp_root / "stage_5" / "rollout_init_pose.json").read_text(encoding="utf-8"))
+        rp = json.loads((ROLLOUT_INIT_POSE_JSON).read_text(encoding="utf-8"))
         obs_standby = s5_ros.combine_feedback_to_observation(rp["raw_eef_msg"], rp["raw_joints_msg"])
         obs_standby.ts_ns = time.time_ns()
         obs_standby.recv_monotonic_ns = time.monotonic_ns()

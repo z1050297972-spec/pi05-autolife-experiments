@@ -31,86 +31,47 @@ import uuid
 import httpx
 import numpy as np
 
-# Allow running both as `python -m inference.robot.client` and `python inference/robot/client.py`.
-if __package__ in (None, ""):
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from inference.configs.loader import apply_config_defaults_to_parser  # type: ignore[no-redef]
-    from inference.robot.camera_capture import (  # type: ignore[no-redef]
-        AutoLifeCameraRig,
-        CameraCaptureError,
-        CameraRig,
-        MockCameraRig,
-    )
-    from inference.robot.logger import RolloutLogger  # type: ignore[no-redef]
-    from inference.shared.protocol import (  # type: ignore[no-redef]
-        CONTENT_TYPE_INFER,
-        PROTOCOL_VERSION,
-        VALID_IMAGE_ENCODINGS,
-        HealthResponse,
-        ImageEncoding,
-        InferRequest,
-        InferResponse,
-        ProtocolError,
-        decode_infer_response,
-        encode_infer_request,
-        make_auth_headers,
-    )
-    from inference.robot.stage5_adapter import (  # type: ignore[no-redef]
-        CANONICAL_BIMANUAL_WS_MIN_M,
-        CANONICAL_STATE_FORMATS,
-        DEFAULT_UMI_EGO_READY_STATE_20D,
-        VALID_GRIPPER_REFS,
-        VALID_PRE_POSES,
-        VALID_STATE_FORMATS,
-        Stage5API,
-        build_stage5_executor,
-        canonical_c_state_to_autolife_wrist_targets,
-        evaluate_state_distribution,
-        get_autolife_T_robot_from_e_star,
-        load_stage5_api,
-        observation_to_state_vector,
-        quat_xyzw_to_rotmat,
-        resolve_head_camera_pose_from_obs,
-    )
-else:
-    from ..configs.loader import apply_config_defaults_to_parser
-    from .camera_capture import (
-        AutoLifeCameraRig,
-        CameraCaptureError,
-        CameraRig,
-        MockCameraRig,
-    )
-    from .logger import RolloutLogger
-    from ..shared.protocol import (
-        CONTENT_TYPE_INFER,
-        PROTOCOL_VERSION,
-        VALID_IMAGE_ENCODINGS,
-        HealthResponse,
-        ImageEncoding,
-        InferRequest,
-        InferResponse,
-        ProtocolError,
-        decode_infer_response,
-        encode_infer_request,
-        make_auth_headers,
-    )
-    from .stage5_adapter import (
-        CANONICAL_BIMANUAL_WS_MIN_M,
-        CANONICAL_STATE_FORMATS,
-        DEFAULT_UMI_EGO_READY_STATE_20D,
-        VALID_GRIPPER_REFS,
-        VALID_PRE_POSES,
-        VALID_STATE_FORMATS,
-        Stage5API,
-        build_stage5_executor,
-        canonical_c_state_to_autolife_wrist_targets,
-        evaluate_state_distribution,
-        get_autolife_T_robot_from_e_star,
-        load_stage5_api,
-        observation_to_state_vector,
-        quat_xyzw_to_rotmat,
-        resolve_head_camera_pose_from_obs,
-    )
+
+from inference.configs.loader import apply_config_defaults_to_parser
+from inference.robot.camera_capture import (
+    AutoLifeCameraRig,
+    CameraCaptureError,
+    CameraRig,
+    MockCameraRig,
+)
+from inference.robot.logger import RolloutLogger
+from inference.shared.protocol import (
+    CONTENT_TYPE_INFER,
+    PROTOCOL_VERSION,
+    VALID_IMAGE_ENCODINGS,
+    HealthResponse,
+    ImageEncoding,
+    InferRequest,
+    InferResponse,
+    ProtocolError,
+    decode_infer_response,
+    encode_infer_request,
+    make_auth_headers,
+)
+from inference.robot.stage5_adapter import (
+    CANONICAL_BIMANUAL_WS_MIN_M,
+    CANONICAL_STATE_FORMATS,
+    DEFAULT_UMI_EGO_READY_STATE_20D,
+    VALID_GRIPPER_REFS,
+    VALID_PRE_POSES,
+    VALID_STATE_FORMATS,
+    Stage5API,
+    build_stage5_executor,
+    canonical_c_state_to_autolife_wrist_targets,
+    evaluate_state_distribution,
+    get_autolife_T_robot_from_e_star,
+    load_stage5_api,
+    observation_to_state_vector,
+    quat_xyzw_to_rotmat,
+    resolve_head_camera_pose_from_obs,
+)
 
 DEFAULT_TOKEN_ENV = "PI05_INFER_TOKEN"
 _LOGGER = logging.getLogger("inference.client")

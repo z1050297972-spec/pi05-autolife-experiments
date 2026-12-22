@@ -6,17 +6,17 @@
 直接求解驱动输出系 pika_{l,r}（已内置 +172, 0, -76 mm）到真实指尖的残余平移 t_{pika <- E*}。
 
 用法 1（离线读取已录制的 episode 目录）：
-    python3 calibrate_pika_pivot.py --side left \
+    python3 stage_2/pivot_calibration.py --side left \
         --pose-dir /path/to/episode/localization/pose/pika_l \
         --out-json pika_pivot_left.json
 
 用法 2（离线重跑已保存的捕捉 JSON）：
-    python3 calibrate_pika_pivot.py --side left \
+    python3 stage_2/pivot_calibration.py --side left \
         --pose-json pika_pivot_left_raw.json \
         --out-json pika_pivot_left.json
 
 用法 3（实时订阅 ROS 2 话题 /pika_pose_l 或 /pika_pose_r，支持在 pika_humble 容器内直接运行）：
-    python3 calibrate_pika_pivot.py --side left --live --duration 15 \
+    python3 stage_2/pivot_calibration.py --side left --live --duration 15 \
         --save-raw pika_pivot_left_raw.json --out-json pika_pivot_left.json
 
 退出码：0=PASS 或 WARN（可检查细节），1=FAIL（激励不足/残差过大/明显滑移）。
@@ -35,10 +35,11 @@ from typing import Any
 import numpy as np
 
 STAGE_2_DIR = Path(__file__).resolve().parent
-if str(STAGE_2_DIR) not in sys.path:
-    sys.path.insert(0, str(STAGE_2_DIR))
 
-import stage_2_2_translation as s22  # noqa: E402
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from stage_2 import translation as s22
 
 
 def _capture_live_pika_poses(
@@ -55,7 +56,7 @@ def _capture_live_pika_poses(
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
 
-    import stage_2_1_orientation as s21
+    from stage_2 import orientation as s21
 
     print(f"准备采集 {topic}（时长 {duration_sec:.1f}s）：请闭合夹爪并将指尖前端抵住固定尖点，{countdown_sec} 秒后开始缓慢多轴旋转...")
     for sec in range(countdown_sec, 0, -1):

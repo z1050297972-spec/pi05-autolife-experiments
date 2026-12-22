@@ -28,18 +28,21 @@ import sys
 from typing import Any, Literal
 
 import numpy as np
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from common.paths import HANDEYE_YAML, LIVE_SNAPSHOT_EEF_JSON, LIVE_SNAPSHOT_JOINTS_JSON, artifacts_dir
+
+ARTIFACTS_DIR = artifacts_dir("stage_4")
 
 STAGE_4_DIR = Path(__file__).resolve().parent
 STAGE_2_DIR = STAGE_4_DIR.parent / "stage_2"
 STAGE_3_DIR = STAGE_4_DIR.parent / "stage_3"
-for _d in (STAGE_3_DIR, STAGE_2_DIR):
-    if str(_d) not in sys.path:
-        sys.path.insert(0, str(_d))
 
-import stage_2_1_orientation as s21
-import stage_2_2_translation as s22
-import stage_2_3_se3_alignment as s23
-import stage_3_action_delta as s3
+from stage_2 import orientation as s21
+from stage_2 import translation as s22
+from stage_2 import se3_alignment as s23
+from stage_3 import action_delta as s3
 
 ArmSide = s21.ArmSide
 StateMode = Literal["umi_ego", "umi"]
@@ -55,11 +58,9 @@ DEFAULT_RAW_EPISODE = s3.DEFAULT_RAW_EPISODE
 DEFAULT_LEROBOT_DATASET = s3.DEFAULT_LEROBOT_DATASET
 DEFAULT_PIKA_EXPORTER = s3.DEFAULT_PIKA_EXPORTER
 DEFAULT_STAGE_5_SAFETY = s3.DEFAULT_STAGE_5_SAFETY
-DEFAULT_HANDEYE_YAML = Path(
-    "/home/shawn/pika_ros/output/ego_calibration/session_20261216_044842/ego_extrinsics.yaml"
-)
-DEFAULT_LIVE_JOINTS_JSON = STAGE_2_DIR / "autolife_live_snapshot_joints.json"
-DEFAULT_LIVE_EEF_JSON = STAGE_2_DIR / "autolife_live_snapshot_eef.json"
+DEFAULT_HANDEYE_YAML = HANDEYE_YAML
+DEFAULT_LIVE_JOINTS_JSON = LIVE_SNAPSHOT_JOINTS_JSON
+DEFAULT_LIVE_EEF_JSON = LIVE_SNAPSHOT_EEF_JSON
 DEFAULT_CAMERA_LINK = "Link_Camera_Head_Forehead"
 DEFAULT_BASE_LINK = "Link_Zero_Point"
 DEFAULT_ERGONOMIC_NECK_DEG: tuple[float, float, float] = (0.0, -25.0, 0.0)
@@ -1106,23 +1107,14 @@ def verify_autolife_head_camera_and_live_snapshot(
             s5_path = Path(stage_5_safety_path).resolve()
             if not s5_path.is_file():
                 raise FileNotFoundError(f"Stage 5 safety interface not found: {s5_path}")
-            pkg_root = str(s5_path.parent.parent)
-            added_root = pkg_root not in sys.path
-            if added_root:
-                sys.path.insert(0, pkg_root)
-            try:
-                s5_bridge = importlib.import_module(f"{s5_path.parent.name}.ros2_bridge")
-                obs = s5_bridge.combine_feedback_to_observation(eef_payload, joints_payload)
-                s_obs_ego = encode_robot_observation_state_20d(
-                    obs, mode="umi_ego", urdf_path=up, reference=valid_ref, kin=kin
-                )
-                s_obs_umi = encode_robot_observation_state_20d(
-                    obs, mode="umi", urdf_path=up, reference=valid_ref, kin=kin
-                )
-            finally:
-                if added_root and pkg_root in sys.path:
-                    sys.path.remove(pkg_root)
-
+            from stage_5 import ros2_bridge as s5_bridge
+            obs = s5_bridge.combine_feedback_to_observation(eef_payload, joints_payload)
+            s_obs_ego = encode_robot_observation_state_20d(
+                obs, mode="umi_ego", urdf_path=up, reference=valid_ref, kin=kin
+            )
+            s_obs_umi = encode_robot_observation_state_20d(
+                obs, mode="umi", urdf_path=up, reference=valid_ref, kin=kin
+            )
             # 独立 4 点分段线性 AutoLife 夹爪标定（0->9.00, 150->5.25, 250->2.25, 360->0.00 cm）
             knot_deg = np.array([0.0, 150.0, 250.0, 360.0], dtype=np.float64)
             knot_gap = np.array([9.00, 5.25, 2.25, 0.00], dtype=np.float64)
@@ -3285,17 +3277,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--live-eef", type=Path, default=None)
     parser.add_argument("--offline-synthetic", action="store_true", help="显式启用离线合成模式（跳过缺失的真实录制与数据集）")
     parser.add_argument("--stride", type=int, default=4)
-    parser.add_argument("--out-report", type=Path, default=STAGE_4_DIR / "stage_4_report.json")
-    parser.add_argument("--out-rrd", type=Path, default=STAGE_4_DIR / "stage_4_verify.rrd")
+    parser.add_argument("--out-report", type=Path, default=ARTIFACTS_DIR / "stage_4_report.json")
+    parser.add_argument("--out-rrd", type=Path, default=ARTIFACTS_DIR / "stage_4_verify.rrd")
     parser.add_argument(
         "--out-contact-sheet",
         type=Path,
-        default=STAGE_4_DIR / "images" / "stage_4_head_reprojection_grid.jpg",
+        default=ARTIFACTS_DIR / "images" / "stage_4_head_reprojection_grid.jpg",
     )
     parser.add_argument(
         "--out-svg",
         type=Path,
-        default=STAGE_4_DIR / "images" / "stage_4_state_alignment_proof.svg",
+        default=ARTIFACTS_DIR / "images" / "stage_4_state_alignment_proof.svg",
     )
     parser.add_argument("--skip-rerun", action="store_true")
     parser.add_argument("--no-video", action="store_true")

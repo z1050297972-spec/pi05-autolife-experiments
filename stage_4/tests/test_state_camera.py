@@ -12,15 +12,12 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import pytest
 
-STAGE_4_DIR = Path(__file__).resolve().parent
-for _p in (STAGE_4_DIR, STAGE_4_DIR.parent / "stage_3", STAGE_4_DIR.parent / "stage_2"):
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
+STAGE_4_DIR = Path(__file__).resolve().parents[1]
 
-import stage_2_1_orientation as s21
-import stage_2_3_se3_alignment as s23
-import stage_3_action_delta as s3
-import stage_4_state_camera as s4
+from stage_2 import orientation as s21
+from stage_2 import se3_alignment as s23
+from stage_3 import action_delta as s3
+from stage_4 import state_camera as s4
 
 
 # ---------------------------------------------------------------------------
@@ -89,40 +86,29 @@ def test_autolife_head_camera_optical_axes_and_live_snapshot(
     monkeypatch.setattr(s4, "compute_autolife_head_camera_pose", orig_cam_fn)
 
     # 负向变异 3：篡改 Stage 5 bridge（返回 -25 deg 颈角或 0.0 左夹爪），Gate 2 必须立刻判 FAIL
-    import importlib
+    from stage_5 import ros2_bridge as s5_bridge
+    orig_combine = s5_bridge.combine_feedback_to_observation
 
-    pkg_root = str(s4.DEFAULT_STAGE_5_SAFETY.parent.parent)
-    added = pkg_root not in sys.path
-    if added:
-        sys.path.insert(0, pkg_root)
-    try:
-        s5_bridge = importlib.import_module("stage_5.ros2_bridge")
-        orig_combine = s5_bridge.combine_feedback_to_observation
+    def _buggy_neck_bridge(eef_p, jnt_p, **kw):
+        obs = orig_combine(eef_p, jnt_p, **kw)
+        obs.neck_deg = np.array([0.0, -25.0, 0.0], dtype=np.float64)
+        return obs
 
-        def _buggy_neck_bridge(eef_p, jnt_p, **kw):
-            obs = orig_combine(eef_p, jnt_p, **kw)
-            obs.neck_deg = np.array([0.0, -25.0, 0.0], dtype=np.float64)
-            return obs
+    monkeypatch.setattr(s5_bridge, "combine_feedback_to_observation", _buggy_neck_bridge)
+    bad_b1 = s4.verify_autolife_head_camera_and_live_snapshot()
+    assert bad_b1["status"] == "FAIL"
+    assert bad_b1["live_snapshot"]["stage5_robot_observation_compat"]["status"] == "FAIL"
 
-        monkeypatch.setattr(s5_bridge, "combine_feedback_to_observation", _buggy_neck_bridge)
-        bad_b1 = s4.verify_autolife_head_camera_and_live_snapshot()
-        assert bad_b1["status"] == "FAIL"
-        assert bad_b1["live_snapshot"]["stage5_robot_observation_compat"]["status"] == "FAIL"
+    def _buggy_grip_bridge(eef_p, jnt_p, **kw):
+        obs = orig_combine(eef_p, jnt_p, **kw)
+        obs.left_gripper_01 = 0.0
+        return obs
 
-        def _buggy_grip_bridge(eef_p, jnt_p, **kw):
-            obs = orig_combine(eef_p, jnt_p, **kw)
-            obs.left_gripper_01 = 0.0
-            return obs
-
-        monkeypatch.setattr(s5_bridge, "combine_feedback_to_observation", _buggy_grip_bridge)
-        bad_b2 = s4.verify_autolife_head_camera_and_live_snapshot()
-        assert bad_b2["status"] == "FAIL"
-        assert bad_b2["live_snapshot"]["stage5_robot_observation_compat"]["status"] == "FAIL"
-        monkeypatch.setattr(s5_bridge, "combine_feedback_to_observation", orig_combine)
-    finally:
-        if added and pkg_root in sys.path:
-            sys.path.remove(pkg_root)
-
+    monkeypatch.setattr(s5_bridge, "combine_feedback_to_observation", _buggy_grip_bridge)
+    bad_b2 = s4.verify_autolife_head_camera_and_live_snapshot()
+    assert bad_b2["status"] == "FAIL"
+    assert bad_b2["live_snapshot"]["stage5_robot_observation_compat"]["status"] == "FAIL"
+    monkeypatch.setattr(s5_bridge, "combine_feedback_to_observation", orig_combine)
     # P2-2 回归：物理自洽的 -45.0005 deg 真机快照（与 URDF FK 机器精度吻合）必须平稳通过 Gate 2，不得被武断的 clamp_diff 阈值误杀
     joints_base = json.loads(s4.DEFAULT_LIVE_JOINTS_JSON.read_text(encoding="utf-8"))
     eef_base = json.loads(s4.DEFAULT_LIVE_EEF_JSON.read_text(encoding="utf-8"))

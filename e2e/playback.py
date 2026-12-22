@@ -39,28 +39,24 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from common.paths import PIKA_EXPORTER, ROLLOUT_INIT_POSE_JSON, URDF_PATH, artifacts_dir
+
+ARTIFACTS_DIR = artifacts_dir("e2e")
 
 STAGE_5_DIR = Path(__file__).resolve().parent
 EXP_ROOT = STAGE_5_DIR.parent
-for _p in (
-    EXP_ROOT,
-    EXP_ROOT / "stage_1",
-    EXP_ROOT / "stage_2",
-    EXP_ROOT / "stage_3",
-    EXP_ROOT / "stage_4",
-):
-    _ps = str(_p)
-    if _ps not in sys.path:
-        sys.path.insert(0, _ps)
 
-import stage_2_1_orientation as s21  # noqa: E402
-import stage_2_2_translation as s22  # noqa: E402
-import stage_2_3_se3_alignment as s23  # noqa: E402
-import stage_3_action_delta as s3  # noqa: E402
-import stage_4_state_camera as s4  # noqa: E402
-import tool_stage_1_data_filter as s1  # noqa: E402
+from stage_2 import orientation as s21
+from stage_2 import translation as s22
+from stage_2 import se3_alignment as s23
+from stage_3 import action_delta as s3
+from stage_4 import state_camera as s4
+from stage_1 import data_filter as s1
 
-from stage_5 import (  # noqa: E402
+from stage_5 import (
     ActionChunkInput,
     ArmSide,
     CanonicalEStar20DAdapter,
@@ -81,15 +77,15 @@ from stage_5 import (  # noqa: E402
 )
 
 # 默认真实路径（显式传入时均 fail-fast 校验存在性）
-DEFAULT_URDF = EXP_ROOT / "autolife_s2_urdf/descriptions/urdfs/robot_v2_2.urdf"
-DEFAULT_INIT_POSE_JSON = STAGE_5_DIR / "rollout_init_pose.json"
+DEFAULT_URDF = URDF_PATH
+DEFAULT_INIT_POSE_JSON = ROLLOUT_INIT_POSE_JSON
 _UNSET_INIT_POSE: object = object()
 DEFAULT_RAW_EPISODE = Path("/home/shawn/pika_datasets/bottle_transfer_3camera_1/episode3")
 DEFAULT_LEROBOT_DATASET = Path("/home/shawn/pika_datasets/bottle_transfer_3camera_1_lerobot_pi05")
-DEFAULT_PIKA_EXPORTER = Path("/home/shawn/pika_studio/assets/pika_ros_scripts/data_tools/pika_to_lerobot_pi05.py")
-DEFAULT_OUT_JSON = STAGE_5_DIR / "stage_1_to_5_e2e_report.json"
-DEFAULT_OUT_RRD = STAGE_5_DIR / "stage_1_to_5_e2e_autolife.rrd"
-DEFAULT_OUT_SVG = STAGE_5_DIR / "images/stage_1_to_5_e2e_proof.svg"
+DEFAULT_PIKA_EXPORTER = PIKA_EXPORTER
+DEFAULT_OUT_JSON = ARTIFACTS_DIR / "stage_1_to_5_e2e_report.json"
+DEFAULT_OUT_RRD = ARTIFACTS_DIR / "stage_1_to_5_e2e_autolife.rrd"
+DEFAULT_OUT_SVG = ARTIFACTS_DIR / "images/stage_1_to_5_e2e_proof.svg"
 
 AUTOLIFE_LEG_WAIST_JOINTS: tuple[str, ...] = (
     "Joint_Ankle",

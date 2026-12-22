@@ -21,19 +21,21 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from common.paths import LIVE_SNAPSHOT_EEF_JSON, LIVE_SNAPSHOT_JOINTS_JSON
 
 STAGE_5_DIR = Path(__file__).resolve().parent
 EXP_ROOT = STAGE_5_DIR.parent
-if str(EXP_ROOT) not in sys.path:
-    sys.path.insert(0, str(EXP_ROOT))
-from stage_5 import (  # noqa: E402
+from stage_5 import (
     ActionChunkInput, DEFAULT_GRIPPER_CALIBRATION_KNOTS, DEFAULT_GRIPPER_MAPPER,
     ESTOP_MANUAL_RESET_ACK, ExecutionMode, MockRobotBackend, REQUIRED_EEF_COMMAND_KEYS,
     SafeMotionExecutor, SafetyConfig, combine_feedback_to_observation, format_step_confirm_prompt,
     make_default_safe_observation, quat_mul_xyzw, resolve_node_id, rotvec_to_quat_xyzw,
 )
-DEFAULT_SNAPSHOT_EEF = EXP_ROOT / "stage_2" / "autolife_live_snapshot_eef.json"
-DEFAULT_SNAPSHOT_JOINTS = EXP_ROOT / "stage_2" / "autolife_live_snapshot_joints.json"
+DEFAULT_SNAPSHOT_EEF = LIVE_SNAPSHOT_EEF_JSON
+DEFAULT_SNAPSHOT_JOINTS = LIVE_SNAPSHOT_JOINTS_JSON
 
 def run_offline_mock_verification(
     *, steps: int = 40, active_arm: str = "right", eef_snapshot_path: Path | None = None, joints_snapshot_path: Path | None = None

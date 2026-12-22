@@ -11,17 +11,16 @@ import sys
 
 import numpy as np
 import pytest
+from common.paths import HANDEYE_YAML, LIVE_SNAPSHOT_EEF_JSON, LIVE_SNAPSHOT_JOINTS_JSON, STAGE_1_FILTER_PLAN_JSON, URDF_PATH
 
-STAGE_2_DIR = Path(__file__).resolve().parent
-if str(STAGE_2_DIR) not in sys.path:
-    sys.path.insert(0, str(STAGE_2_DIR))
+STAGE_2_DIR = Path(__file__).resolve().parents[1]
 
-import stage_2_1_orientation as s21  # noqa: E402
+from stage_2 import orientation as s21
 
-URDF_PATH = Path("/home/shawn/Desktop/pi0.5微调实验记录/autolife_s2_urdf/descriptions/urdfs/robot_v2_2.urdf")
 EPISODE_DIR = Path("/home/shawn/pika_datasets/test/episode0")
-FILTER_PLAN = Path("/home/shawn/Desktop/pi0.5微调实验记录/stage_1/stage_1_episode0_filter_plan.json")
-EXTRINSICS_YAML = Path("/home/shawn/pika_ros/output/ego_calibration/session_20261216_044842/ego_extrinsics.yaml")
+requires_episode = pytest.mark.skipif(not EPISODE_DIR.is_dir(), reason=f"real sample episode missing: {EPISODE_DIR}")
+FILTER_PLAN = STAGE_1_FILTER_PLAN_JSON
+EXTRINSICS_YAML = HANDEYE_YAML
 
 
 def test_canonical_rotation_constants_are_proper_so3_and_immutable() -> None:
@@ -267,6 +266,7 @@ def test_axxb_solver_two_axis_observability_and_noisy_rejection() -> None:
     assert res_drift["status"] != "PASS"
 
 
+@requires_episode
 def test_non_circular_pika_wrist_handeye_axxb_and_injected_error_rejection() -> None:
     # 1) 标称 I_3：左臂独立 PnP+SLERP AX=XB 误差 < 3°、残差 < 1.5°、拆半 < 2°，+X,+Y,+Z 唯一胜出
     res_nom = s21.verify_pika_wrist_handeye_axxb(EPISODE_DIR, FILTER_PLAN)
@@ -292,7 +292,7 @@ def test_non_circular_pika_wrist_handeye_axxb_and_injected_error_rejection() -> 
 
 
 def test_verify_autolife_flat_pose_cli_exit_codes_and_contracts(tmp_path: Path) -> None:
-    cli = STAGE_2_DIR / "verify_autolife_flat_pose.py"
+    cli = STAGE_2_DIR / "flat_pose_check.py"
     kin = s21.load_urdf_kinematics(URDF_PATH)
     q_reach = {"Joint_Left_Elbow": 90.0, "Joint_Right_Elbow": -90.0}
     Tl = kin.fk("Link_Left_Wrist_Lower_to_Gripper", q_reach, base_link="Link_Zero_Point")
@@ -342,8 +342,8 @@ def test_verify_autolife_flat_pose_cli_exit_codes_and_contracts(tmp_path: Path) 
     assert r_only.returncode == 3 and "ORIENTATION_ONLY_UNVERIFIED_VS_FK" in r_only.stdout
 
     live = subprocess.run(
-        [sys.executable, str(cli), "--eef-json", str(STAGE_2_DIR / "autolife_live_snapshot_eef.json"),
-         "--joints-json", str(STAGE_2_DIR / "autolife_live_snapshot_joints.json")],
+        [sys.executable, str(cli), "--eef-json", str(LIVE_SNAPSHOT_EEF_JSON),
+         "--joints-json", str(LIVE_SNAPSHOT_JOINTS_JSON)],
         capture_output=True, text=True, check=False,
     )
     assert live.returncode == 3 and "PENDING_FLAT_POSE" in live.stdout
@@ -365,6 +365,7 @@ def test_verify_autolife_flat_pose_cli_exit_codes_and_contracts(tmp_path: Path) 
     assert r_null_e.returncode != 0
 
 
+@requires_episode
 def test_pika_static_axes_diagnostic_and_upstream_warnings(tmp_path: Path) -> None:
     res = s21.verify_pika_static_axes(EPISODE_DIR, FILTER_PLAN)
     assert res["window_step_intervals"] == 15 and res["window_sample_count"] == 16
@@ -390,8 +391,8 @@ def test_pika_static_axes_diagnostic_and_upstream_warnings(tmp_path: Path) -> No
 
 
 def test_autolife_live_hardware_snapshot_matches_urdf_fk() -> None:
-    eef_live = json.loads((STAGE_2_DIR / "autolife_live_snapshot_eef.json").read_text(encoding="utf-8"))
-    joints_live = json.loads((STAGE_2_DIR / "autolife_live_snapshot_joints.json").read_text(encoding="utf-8"))
+    eef_live = json.loads((LIVE_SNAPSHOT_EEF_JSON).read_text(encoding="utf-8"))
+    joints_live = json.loads((LIVE_SNAPSHOT_JOINTS_JSON).read_text(encoding="utf-8"))
     res = s21.verify_autolife_eef_feedback(eef_live, urdf_path=URDF_PATH, joints_payload=joints_live)
     assert res["overall_status"] == "PENDING_FLAT_POSE"
     assert res["physical_axes_status"] == "UNVERIFIED"
@@ -406,8 +407,8 @@ def test_autolife_live_hardware_snapshot_matches_urdf_fk() -> None:
 
 
 def test_autolife_position_and_gripper_sign_are_separate_checks(monkeypatch: pytest.MonkeyPatch) -> None:
-    eef = json.loads((STAGE_2_DIR / "autolife_live_snapshot_eef.json").read_text())
-    joints = json.loads((STAGE_2_DIR / "autolife_live_snapshot_joints.json").read_text())
+    eef = json.loads((LIVE_SNAPSHOT_EEF_JSON).read_text())
+    joints = json.loads((LIVE_SNAPSHOT_JOINTS_JSON).read_text())
     x = eef["right_eef_pose"]["position"][0]
     eef["right_eef_pose"]["position"][0] = x + 0.1
     shifted = s21.verify_autolife_eef_feedback(eef, urdf_path=URDF_PATH, joints_payload=joints)
@@ -425,8 +426,8 @@ def test_autolife_position_and_gripper_sign_are_separate_checks(monkeypatch: pyt
 
 
 def test_autolife_bad_pair_is_not_validated_as_same_instant() -> None:
-    eef = json.loads((STAGE_2_DIR / "autolife_live_snapshot_eef.json").read_text())
-    joints = json.loads((STAGE_2_DIR / "autolife_live_snapshot_joints.json").read_text())
+    eef = json.loads((LIVE_SNAPSHOT_EEF_JSON).read_text())
+    joints = json.loads((LIVE_SNAPSHOT_JOINTS_JSON).read_text())
     joints["timestamp"] = eef["timestamp"] + 0.100
     result = s21.verify_autolife_eef_feedback(eef, urdf_path=URDF_PATH, joints_payload=joints)
     assert result["overall_status"] == result["sync_status"] == "FAIL"
@@ -439,8 +440,8 @@ def test_310_feedback_distinguishes_angle_units_and_quaternion_order() -> None:
     """同一对实测快照，分别注入错误的角度单位和四元数顺序。"""
     import copy
 
-    eef = json.loads((STAGE_2_DIR / "autolife_live_snapshot_eef.json").read_text())
-    joints = json.loads((STAGE_2_DIR / "autolife_live_snapshot_joints.json").read_text())
+    eef = json.loads((LIVE_SNAPSHOT_EEF_JSON).read_text())
+    joints = json.loads((LIVE_SNAPSHOT_JOINTS_JSON).read_text())
     wrong_units = copy.deepcopy(joints)
     wrong_order = copy.deepcopy(eef)
     for group in s21.AUTOLIFE_JOINT_GROUPS:

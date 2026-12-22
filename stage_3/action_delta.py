@@ -25,15 +25,19 @@ import sys
 from typing import Any, Literal
 
 import numpy as np
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from common.paths import EXP_ROOT, PIKA_EXPORTER, artifacts_dir
+
+ARTIFACTS_DIR = artifacts_dir("stage_3")
 
 STAGE_3_DIR = Path(__file__).resolve().parent
 STAGE_2_DIR = STAGE_3_DIR.parent / "stage_2"
-if str(STAGE_2_DIR) not in sys.path:
-    sys.path.insert(0, str(STAGE_2_DIR))
 
-import stage_2_1_orientation as s21
-import stage_2_2_translation as s22
-import stage_2_3_se3_alignment as s23
+from stage_2 import orientation as s21
+from stage_2 import translation as s22
+from stage_2 import se3_alignment as s23
 
 ArmSide = s21.ArmSide
 ActionRepresentation = Literal["chunk_anchored", "step_delta"]
@@ -87,8 +91,8 @@ ACTION_20D_NAMES: tuple[str, ...] = (
 DEFAULT_PIKA_MAX_OPEN_M = 0.0967
 DEFAULT_RAW_EPISODE = Path("/home/shawn/pika_datasets/bottle_transfer_3camera_1/episode3")
 DEFAULT_LEROBOT_DATASET = Path("/home/shawn/pika_datasets/bottle_transfer_3camera_1_lerobot_pi05")
-DEFAULT_STAGE_5_SAFETY = STAGE_3_DIR.parent / "stage_5" / "safety_interface.py"
-DEFAULT_PIKA_EXPORTER = Path("/home/shawn/pika_studio/assets/pika_ros_scripts/data_tools/pika_to_lerobot_pi05.py")
+DEFAULT_STAGE_5_SAFETY = EXP_ROOT / "stage_5" / "safety_interface.py"
+DEFAULT_PIKA_EXPORTER = PIKA_EXPORTER
 
 # 方案 A 跨线程冻结契约常量（info.json / autolife_deploy_meta.json / pi05_chunk_anchored_stats.json）
 EXPECTED_ACTION_SEMANTICS = "canonical_e_star_20d"
@@ -1300,51 +1304,41 @@ def verify_lerobot_dataset_and_cross_contracts(
         s5_path = Path(stage_5_safety_path).resolve()
         if not s5_path.is_file():
             raise FileNotFoundError(f"Stage 5 safety interface not found: {s5_path}")
-        import importlib
+        from stage_5 import safety_interface as s5
 
-        pkg_root = str(s5_path.parent.parent)
-        added_root = pkg_root not in sys.path
-        if added_root:
-            sys.path.insert(0, pkg_root)
-        try:
-            s5 = importlib.import_module(f"{s5_path.parent.name}.{s5_path.stem}")
-
-            T_re_l = s23.get_autolife_canonical_transform("left", reference=reference)
-            T_re_r = s23.get_autolife_canonical_transform("right", reference=reference)
-            adapter = s5.CanonicalEStar20DAdapter(
-                T_left_robot_from_e_star=T_re_l,
-                T_right_robot_from_e_star=T_re_r,
-            )
-            kin = s21.load_urdf_kinematics(s23.DEFAULT_URDF)
-            q_reach = {"Joint_Left_Elbow": 90.0, "Joint_Right_Elbow": -90.0}
-            T_wl0 = kin.fk("Link_Left_Wrist_Lower_to_Gripper", q_reach, base_link="Link_Zero_Point")
-            T_wr0 = kin.fk("Link_Right_Wrist_Lower_to_Gripper", q_reach, base_link="Link_Zero_Point")
-            obs = s5.RobotObservation(
-                ts_ns=1_000_000_000,
-                left_pos=T_wl0[:3, 3].copy(),
-                left_quat_xyzw=s21.rotmat_to_quat_xyzw(T_wl0[:3, :3]),
-                right_pos=T_wr0[:3, 3].copy(),
-                right_quat_xyzw=s21.rotmat_to_quat_xyzw(T_wr0[:3, :3]),
-                left_gripper_01=0.5,
-                right_gripper_01=0.5,
-            )
-            cfg = s5.SafetyConfig(active_arms=("left", "right"))
-            # 界定锚点与探针步号（兼容短轨迹与任意有效 chunk_size），直接对比 Stage 5 纯几何解 raw_target
-            t_s5 = min(120, max(0, L0 - chunk_size))
-            s5_idxs = [min(t_s5 + k, L0 - 1) for k in range(chunk_size)]
-            sample_chunk = compose_step_deltas_to_chunk_anchored(ep0_acts[s5_idxs])
-            probe_k = min(24, chunk_size - 1)
-            raw_act = sample_chunk[probe_k]
-            s5_targets, s5_diags = adapter.decode_step_with_diagnostics(
-                raw_act,
-                anchor_obs=obs,
-                current_obs=obs,
-                active_arms=("left", "right"),
-                config=cfg,
-            )
-        finally:
-            if added_root and pkg_root in sys.path:
-                sys.path.remove(pkg_root)
+        T_re_l = s23.get_autolife_canonical_transform("left", reference=reference)
+        T_re_r = s23.get_autolife_canonical_transform("right", reference=reference)
+        adapter = s5.CanonicalEStar20DAdapter(
+            T_left_robot_from_e_star=T_re_l,
+            T_right_robot_from_e_star=T_re_r,
+        )
+        kin = s21.load_urdf_kinematics(s23.DEFAULT_URDF)
+        q_reach = {"Joint_Left_Elbow": 90.0, "Joint_Right_Elbow": -90.0}
+        T_wl0 = kin.fk("Link_Left_Wrist_Lower_to_Gripper", q_reach, base_link="Link_Zero_Point")
+        T_wr0 = kin.fk("Link_Right_Wrist_Lower_to_Gripper", q_reach, base_link="Link_Zero_Point")
+        obs = s5.RobotObservation(
+            ts_ns=1_000_000_000,
+            left_pos=T_wl0[:3, 3].copy(),
+            left_quat_xyzw=s21.rotmat_to_quat_xyzw(T_wl0[:3, :3]),
+            right_pos=T_wr0[:3, 3].copy(),
+            right_quat_xyzw=s21.rotmat_to_quat_xyzw(T_wr0[:3, :3]),
+            left_gripper_01=0.5,
+            right_gripper_01=0.5,
+        )
+        cfg = s5.SafetyConfig(active_arms=("left", "right"))
+        # 界定锚点与探针步号（兼容短轨迹与任意有效 chunk_size），直接对比 Stage 5 纯几何解 raw_target
+        t_s5 = min(120, max(0, L0 - chunk_size))
+        s5_idxs = [min(t_s5 + k, L0 - 1) for k in range(chunk_size)]
+        sample_chunk = compose_step_deltas_to_chunk_anchored(ep0_acts[s5_idxs])
+        probe_k = min(24, chunk_size - 1)
+        raw_act = sample_chunk[probe_k]
+        s5_targets, s5_diags = adapter.decode_step_with_diagnostics(
+            raw_act,
+            anchor_obs=obs,
+            current_obs=obs,
+            active_arms=("left", "right"),
+            config=cfg,
+        )
         s3_targets = apply_action_20d_to_autolife_wrists(T_wl0, T_wr0, raw_act, reference=reference)
         max_p = 0.0
         max_r = 0.0
@@ -1866,9 +1860,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--episode-index", type=int, default=0)
     parser.add_argument("--chunk-size", type=int, default=50)
     parser.add_argument("--stride", type=int, default=4)
-    parser.add_argument("--out-report", type=Path, default=STAGE_3_DIR / "stage_3_report.json")
-    parser.add_argument("--out-rrd", type=Path, default=STAGE_3_DIR / "stage_3_verify.rrd")
-    parser.add_argument("--out-svg", type=Path, default=STAGE_3_DIR / "images" / "stage_3_roundtrip_and_invariance.svg")
+    parser.add_argument("--out-report", type=Path, default=ARTIFACTS_DIR / "stage_3_report.json")
+    parser.add_argument("--out-rrd", type=Path, default=ARTIFACTS_DIR / "stage_3_verify.rrd")
+    parser.add_argument("--out-svg", type=Path, default=ARTIFACTS_DIR / "images" / "stage_3_roundtrip_and_invariance.svg")
     parser.add_argument("--skip-rerun", action="store_true")
     parser.add_argument("--no-video", action="store_true")
     args = parser.parse_args(argv)

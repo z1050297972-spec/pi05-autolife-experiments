@@ -18,12 +18,10 @@ import numpy as np
 
 import sys
 
-if __package__ in (None, ""):
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from inference.shared.protocol import CAMERA_NAMES  # type: ignore[no-redef]
-else:
-    from ..shared.protocol import CAMERA_NAMES
 
+from inference.shared.protocol import CAMERA_NAMES
 
 def _to_jsonable(obj: Any) -> Any:
     """Recursively convert dataclasses, enums, and numpy arrays to JSON-safe primitives."""

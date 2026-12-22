@@ -13,15 +13,11 @@ import unittest
 import numpy as np
 import torch
 
-TRAIN_DIR = Path(__file__).resolve().parent
+TRAIN_DIR = Path(__file__).resolve().parents[1]
 EXP_ROOT = TRAIN_DIR.parent
-for _p in (TRAIN_DIR, EXP_ROOT / "stage_3", EXP_ROOT / "stage_2"):
-    _ps = str(_p)
-    if _ps not in sys.path:
-        sys.path.insert(0, _ps)
 
-import stage_3_action_delta as s3  # noqa: E402
-import train_pi05_scheme_a as tsa  # noqa: E402
+from stage_3 import action_delta as s3
+from train import train_pi05_scheme_a as tsa
 
 REAL_DATASET_DIR = Path("/home/shawn/pika_datasets/2_lerobot_pi05")
 
@@ -252,7 +248,7 @@ class TestSchemeATrainingWrapper(unittest.TestCase):
         self.assertLess(rep["samples"][-1]["tail_hold_err"], 1e-5)
 
     def test_domain_adapt_preserves_pure_umi_identity_and_inter_hand_bounds(self) -> None:
-        import domain_adapt_aug as da
+        from train import domain_adapt_aug as da
 
         cfg = da.AutolifeDomainAdaptConfig()
         id9 = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=np.float64)

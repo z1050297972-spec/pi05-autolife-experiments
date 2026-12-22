@@ -1265,10 +1265,7 @@ def verify_stripped_umi_dataset(
     # 6. Scheme A training dry-run check (zero GPU, verifies PI05 empty_cameras=1 + normalizer)
     dry_run_report: dict[str, Any] | None = None
     if run_scheme_a_dry_run:
-        train_dir = Path(__file__).resolve().parent.parent / "train"
-        if str(train_dir) not in sys.path:
-            sys.path.insert(0, str(train_dir))
-        import train_pi05_scheme_a as tsa
+        from train import train_pi05_scheme_a as tsa
 
         dry_run_report = tsa.run_dry_run_check(dst, chunk_size=int(dst_deploy["chunk_size"]))
         if dry_run_report.get("status") != "PASS":

@@ -34,14 +34,18 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from common.paths import URDF_PATH, artifacts_dir
+
+ARTIFACTS_DIR = artifacts_dir("stage_2")
 
 STAGE_2_DIR = Path(__file__).resolve().parent
-if str(STAGE_2_DIR) not in sys.path:
-    sys.path.insert(0, str(STAGE_2_DIR))
 
-import stage_2_1_orientation as s21  # noqa: E402
+from stage_2 import orientation as s21
 
-DEFAULT_URDF = Path("/home/shawn/Desktop/pi0.5微调实验记录/autolife_s2_urdf/descriptions/urdfs/robot_v2_2.urdf")
+DEFAULT_URDF = URDF_PATH
 DEFAULT_THREE_LOCATOR_BIN = Path("/home/shawn/pika_ros/install/pika_locator/lib/pika_locator/three_locator_node")
 
 # AutoLife 310 真机（10.1.244.50）机载 SDK 实测 SHA-256 摘要（2026-12-18 只读核对留存）
@@ -835,7 +839,7 @@ def load_pivot_capture_with_metadata(
     *,
     expected_side: str | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
-    """读取 calibrate_pika_pivot.py 保存的离线捕捉 JSON（严格校验布尔/非有限值与 side/pivot_point 元数据）。"""
+    """读取 stage_2/pivot_calibration.py 保存的离线捕捉 JSON（严格校验布尔/非有限值与 side/pivot_point 元数据）。"""
     data = json.loads(Path(json_path).read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("poses"), list) or not data["poses"]:
         raise ValueError(f"Expected JSON object with non-empty 'poses' list: {json_path}")
@@ -1212,8 +1216,8 @@ def main() -> None:
     )
     parser.add_argument("--pika-pivot-left", type=Path, default=None, help="可选：左 Pika 实测定点旋转位姿目录或 JSON")
     parser.add_argument("--pika-pivot-right", type=Path, default=None, help="可选：右 Pika 实测定点旋转位姿目录或 JSON")
-    parser.add_argument("--out-json", type=Path, default=STAGE_2_DIR / "stage_2_2_report.json")
-    parser.add_argument("--out-rrd", type=Path, default=STAGE_2_DIR / "stage_2_2_verify.rrd")
+    parser.add_argument("--out-json", type=Path, default=ARTIFACTS_DIR / "stage_2_2_report.json")
+    parser.add_argument("--out-rrd", type=Path, default=ARTIFACTS_DIR / "stage_2_2_verify.rrd")
     args = parser.parse_args()
 
     autolife = compute_autolife_translation_offsets(args.urdf, default_reference=args.reference)
@@ -1226,7 +1230,7 @@ def main() -> None:
             pika_live[side] = {
                 "status": "PENDING_PIVOT_CAPTURE",
                 "nominal_t_pika_from_canonical_m": [0.0, 0.0, 0.0],
-                "note": "three_locator_node 内部已内置 (+172, 0, -76) mm 标称指尖平移；运行 calibrate_pika_pivot.py 完成 15 秒定点旋转即可获得 <1 mm 实机残差。",
+                "note": "three_locator_node 内部已内置 (+172, 0, -76) mm 标称指尖平移；运行 stage_2/pivot_calibration.py 完成 15 秒定点旋转即可获得 <1 mm 实机残差。",
             }
         else:
             if src_path.is_dir():

@@ -24,6 +24,12 @@ from typing import Any, Literal
 import xml.etree.ElementTree as ET
 
 import numpy as np
+import sys
+
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from common.paths import HANDEYE_YAML, STAGE_1_FILTER_PLAN_JSON, URDF_PATH
 
 ArmSide = Literal["left", "right"]
 
@@ -1632,18 +1638,18 @@ def main() -> None:
     parser.add_argument(
         "--urdf",
         type=Path,
-        default=Path("/home/shawn/Desktop/pi0.5微调实验记录/autolife_s2_urdf/descriptions/urdfs/robot_v2_2.urdf"),
+        default=URDF_PATH,
     )
     parser.add_argument("--episode", type=Path, default=Path("/home/shawn/pika_datasets/test/episode0"))
     parser.add_argument(
         "--filter-plan",
         type=Path,
-        default=Path("/home/shawn/Desktop/pi0.5微调实验记录/stage_1/stage_1_episode0_filter_plan.json"),
+        default=STAGE_1_FILTER_PLAN_JSON,
     )
     parser.add_argument(
         "--extrinsics",
         type=Path,
-        default=Path("/home/shawn/pika_ros/output/ego_calibration/session_20261216_044842/ego_extrinsics.yaml"),
+        default=HANDEYE_YAML,
     )
     parser.add_argument("--out-rrd", type=Path, default=None, help="若提供路径，则生成 Rerun 3D 可视化文件")
     parser.add_argument("--out-json", type=Path, default=None, help="若提供路径，则导出严格 JSON 报告")

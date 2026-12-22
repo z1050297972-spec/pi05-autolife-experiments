@@ -25,8 +25,16 @@ from typing import Any, Literal
 
 import numpy as np
 
-import stage_2_1_orientation as s21
-import stage_2_2_translation as s22
+import sys
+
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from stage_2 import orientation as s21
+from stage_2 import translation as s22
+from common.paths import artifacts_dir
+
+ARTIFACTS_DIR = artifacts_dir("stage_2")
 
 ArmSide = s21.ArmSide
 GripperRef = Literal["pad_bbox_center", "pad_area_centroid", "distal_tip"]
@@ -235,7 +243,7 @@ def load_pika_pivot_translation(
     allow_warn: bool = False,
     setback_tol_m: float = 5e-4,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """从 calibrate_pika_pivot.py 或 stage_2_2_report.json 读取并严格校验 t_{pika <- E*}。
+    """从 stage_2/pivot_calibration.py 或 stage_2_2_report.json 读取并严格校验 t_{pika <- E*}。
 
     同时核验标定报告中的 `pivot_point_name` 与 `tip_to_canonical_setback_m` 是否与调用方请求的
     `reference`（pad_bbox_center / pad_area_centroid / distal_tip）一致，防止 12.5 mm 基准错配静默通过。
@@ -250,7 +258,7 @@ def load_pika_pivot_translation(
     if not isinstance(payload, dict):
         raise ValueError(f"Pivot calibration JSON {path} must be a JSON object.")
 
-    # 兼容 Stage 2.2 汇总报告（pika_pivot_calibration[side]）与 calibrate_pika_pivot.py 单手报告
+    # 兼容 Stage 2.2 汇总报告（pika_pivot_calibration[side]）与 stage_2/pivot_calibration.py 单手报告
     if "pika_pivot_calibration" in payload and isinstance(payload["pika_pivot_calibration"], dict):
         piv_map = payload["pika_pivot_calibration"]
         if valid_side not in piv_map or not isinstance(piv_map[valid_side], dict):
@@ -261,7 +269,7 @@ def load_pika_pivot_translation(
         if rec.get("status") == "PENDING_PIVOT_CAPTURE":
             raise ValueError(
                 f"Pika {valid_side} pivot calibration in {path} is still PENDING_PIVOT_CAPTURE; "
-                "run calibrate_pika_pivot.py first or omit pivot_calibration_json to use nominal zero."
+                "run stage_2/pivot_calibration.py first or omit pivot_calibration_json to use nominal zero."
             )
         rec_side = rec.get("side")
         if rec_side is not None and rec_side != valid_side:
@@ -1266,9 +1274,9 @@ def main() -> int:
     parser.add_argument("--pika-pivot-left", type=Path, default=None)
     parser.add_argument("--pika-pivot-right", type=Path, default=None)
     parser.add_argument("--sample-episode", type=Path, default=DEFAULT_SAMPLE_EPISODE)
-    parser.add_argument("--out-report", type=Path, default=DEFAULT_STAGE_2_3_DIR / "stage_2_3_report.json")
-    parser.add_argument("--out-rrd", type=Path, default=DEFAULT_STAGE_2_3_DIR / "stage_2_3_verify.rrd")
-    parser.add_argument("--out-svg", type=Path, default=DEFAULT_STAGE_2_3_DIR / "images" / "stage_2_3_se3_arc_proof.svg")
+    parser.add_argument("--out-report", type=Path, default=ARTIFACTS_DIR / "stage_2_3_report.json")
+    parser.add_argument("--out-rrd", type=Path, default=ARTIFACTS_DIR / "stage_2_3_verify.rrd")
+    parser.add_argument("--out-svg", type=Path, default=ARTIFACTS_DIR / "images" / "stage_2_3_se3_arc_proof.svg")
     parser.add_argument("--skip-rerun", action="store_true")
     args = parser.parse_args()
 

@@ -27,16 +27,15 @@ from typing import Any, Mapping, Protocol
 import cv2
 import numpy as np
 
-if __package__ in (None, ""):
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from inference.shared.protocol import (  # type: ignore[no-redef]
-        CAMERA_NAMES,
-        IMAGE_CHANNELS,
-        IMAGE_HEIGHT,
-        IMAGE_WIDTH,
-    )
-else:
-    from ..shared.protocol import CAMERA_NAMES, IMAGE_CHANNELS, IMAGE_HEIGHT, IMAGE_WIDTH
+
+from inference.shared.protocol import (
+    CAMERA_NAMES,
+    IMAGE_CHANNELS,
+    IMAGE_HEIGHT,
+    IMAGE_WIDTH,
+)
 
 _LOGGER = logging.getLogger("inference.camera")
 

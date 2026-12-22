@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused contract & regression tests for tool_stage_1_data_filter.py."""
+"""Focused contract & regression tests for data_filter.py."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import tool_stage_1_data_filter as mod
+from stage_1 import data_filter as mod
 
 
 def _write_synthetic_episode(

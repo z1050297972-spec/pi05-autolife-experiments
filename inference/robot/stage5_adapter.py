@@ -860,10 +860,6 @@ class Stage5API:
 
 def load_stage5_api(*, allow_fallback: bool = True) -> Stage5API:
     """Load real ``stage_5`` C1 contract, falling back to dev stub only if allowed."""
-    root_str = str(_EXPERIMENT_ROOT)
-    if root_str not in sys.path:
-        sys.path.insert(0, root_str)
-
     try:
         import stage_5  # type: ignore[import-not-found]
 

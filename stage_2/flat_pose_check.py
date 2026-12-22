@@ -2,12 +2,12 @@
 """AutoLife 310 真机平伸位姿与 URDF 朝向核对脚本（Stage 2.1 实机验收工具）。
 
 用法 1（离线核对已保存的 ROS 2 JSON 快照，无需连机）:
-    python3 verify_autolife_flat_pose.py \
+    python3 stage_2/flat_pose_check.py \
         --eef-json /path/to/eef_snapshot.json \
         --joints-json /path/to/joints_snapshot.json
 
 用法 2（在 AutoLife 310 真机 10.1.244.50 的 robot_env + ROS 2 Jazzy 中实时订阅同步核对）:
-    python3 verify_autolife_flat_pose.py --live --timeout 5.0 --urdf /path/to/robot_v2_2.urdf
+    python3 stage_2/flat_pose_check.py --live --timeout 5.0 --urdf /path/to/robot_v2_2.urdf
 
 退出码 0 表示平伸数值核对通过，1 表示冲突，3 表示证据或姿态不足。实物轴向须独立核验。
 """
@@ -20,14 +20,16 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from common.paths import URDF_PATH
 
 STAGE_2_DIR = Path(__file__).resolve().parent
-if str(STAGE_2_DIR) not in sys.path:
-    sys.path.insert(0, str(STAGE_2_DIR))
 
-import stage_2_1_orientation as s21  # noqa: E402
+from stage_2 import orientation as s21
 
-DEFAULT_URDF = Path("/home/shawn/Desktop/pi0.5微调实验记录/autolife_s2_urdf/descriptions/urdfs/robot_v2_2.urdf")
+DEFAULT_URDF = URDF_PATH
 TOPIC_EEF = "/topic_arm_current_robot_eef_pose_0_310"
 TOPIC_JOINTS = "/topic_arm_whole_body_and_gripper_current_joints_status_0_310"
 

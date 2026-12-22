@@ -24,13 +24,10 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-DATA_TOOLS_DIR = Path(__file__).resolve().parent
+DATA_TOOLS_DIR = Path(__file__).resolve().parents[1]
 EXP_ROOT = DATA_TOOLS_DIR.parent
-for _p in (DATA_TOOLS_DIR, EXP_ROOT / "stage_3", EXP_ROOT / "stage_4", EXP_ROOT / "train"):
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
 
-import strip_head_to_umi as shu  # noqa: E402
+from data_tools import strip_head_to_umi as shu
 
 
 def _random_so3(rng: np.random.Generator) -> np.ndarray:
@@ -338,7 +335,7 @@ class TestStripHeadToUmi(unittest.TestCase):
             self.assertEqual(ep0_std[:9], [0.0] * 9)
 
             # Verify Scheme A metadata loader accepts stripped dataset with empty_cameras=1
-            import train_pi05_scheme_a as tsa
+            from train import train_pi05_scheme_a as tsa
 
             bundle = tsa.load_and_validate_scheme_a_metadata(dst, expected_chunk_size=8)
             self.assertEqual(bundle.mode, "umi")

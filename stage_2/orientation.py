@@ -28,7 +28,6 @@ if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录�
 from common.geometry import (
     axis_angle_to_rotmat,
     geodesic_angle_deg,
-    quat_xyzw_to_rotmat,
     rotmat_to_rotvec,
     rpy_to_rotmat,
     validate_rotation_matrix,
@@ -55,6 +54,7 @@ from stage_2.canonical_frames import (
     get_autolife_canonical_rotation,
     get_pika_canonical_rotation,
     pika_rot_to_canonical,
+    quat_xyzw_to_rotmat,
     rotmat_to_quat_xyzw,
     rotmat_to_rpy_deg,
     validate_side,

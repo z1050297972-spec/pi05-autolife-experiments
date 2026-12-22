@@ -126,12 +126,12 @@ def so3_orthogonality_metrics(R: Any) -> dict[str, float]:
 def normalize_quat_xyzw(quat: Sequence[float] | np.ndarray, *, name: str = "quat_xyzw") -> np.ndarray:
     q = as_finite_vec(quat, 4, name)
     scale = float(np.max(np.abs(q)))
-    if not math.isfinite(scale) or scale == 0.0:
-        raise ValueError(f"{name} has zero norm: {q.tolist()}")
+    if scale < 1e-12:
+        raise ValueError(f"{name} has near-zero norm: {q.tolist()}")
     qs = q / scale
     n = float(np.linalg.norm(qs))
-    if not math.isfinite(n) or n <= 1e-12 or (scale <= 1.0 and scale * n <= 1e-12):
-        raise ValueError(f"{name} has near-zero norm: {q.tolist()}")
+    if not math.isfinite(n) or n < 1e-12:
+        raise ValueError(f"{name} has invalid norm.")
     return (qs / n).astype(np.float64)
 
 

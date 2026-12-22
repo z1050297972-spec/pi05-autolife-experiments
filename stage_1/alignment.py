@@ -68,6 +68,11 @@ def frame_interval_error_ratio_ns(dt_ns: np.ndarray, target_fps: float) -> np.nd
     return np.abs(dt_ns.astype(np.float64) - expected_ns) / expected_ns
 
 
+def geodesic_angle_deg(rot_a: np.ndarray, rot_b: np.ndarray) -> np.ndarray:
+    """兼容基线关键字参数 (rot_a, rot_b) 的批量 SO(3) 测地角（度）。"""
+    return geodesic_angle_deg_batch(rot_a, rot_b)
+
+
 def rpy_to_rotmats(rpy: np.ndarray) -> np.ndarray:
     """Convert (N, 3) [roll, pitch, yaw] radians (extrinsic XYZ / intrinsic ZYX) to (N, 3, 3) SO(3)."""
     r = rpy[:, 0]
@@ -660,6 +665,7 @@ __all__ = [
     "detect_raw_pose_jumps",
     "discover_all_raw_channels",
     "frame_interval_error_ratio_ns",
+    "geodesic_angle_deg",
     "load_raw_channel",
     "nearest_indices",
     "parse_timestamp_ns",

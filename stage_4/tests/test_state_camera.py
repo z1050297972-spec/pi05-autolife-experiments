@@ -422,19 +422,67 @@ def test_strict_paths_offline_opt_in_and_svg_clearance(tmp_path: Path) -> None:
             allow_offline_synthetic=True,
         )
     if s4.DEFAULT_LIVE_JOINTS_JSON.is_file() and s4.DEFAULT_LIVE_EEF_JSON.is_file():
-        ext_s5_dir = tmp_path / "ext_s4_repo" / "stage_5"
-        shutil.copytree(EXP_ROOT / "stage_5", ext_s5_dir, ignore=shutil.ignore_patterns("__pycache__", "tests", "artifacts"))
         orig_s5_mod = sys.modules.get("stage_5")
+        orig_common_mod = sys.modules.get("common")
+        orig_sys_path = list(sys.path)
+
+        # ① 外部副本完整包含 common/ + stage_5/ 时隔离加载通过并还原 sys.modules / sys.path
+        ext_full_root = tmp_path / "ext_s4_repo_full"
+        shutil.copytree(EXP_ROOT / "common", ext_full_root / "common", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(
+            EXP_ROOT / "stage_5",
+            ext_full_root / "stage_5",
+            ignore=shutil.ignore_patterns("__pycache__", "tests", "artifacts"),
+        )
         g2_ext = s4.verify_autolife_head_camera_and_live_snapshot(
             live_joints_json=s4.DEFAULT_LIVE_JOINTS_JSON,
             live_eef_json=s4.DEFAULT_LIVE_EEF_JSON,
-            stage_5_safety_path=ext_s5_dir / "safety_interface.py",
+            stage_5_safety_path=ext_full_root / "stage_5" / "safety_interface.py",
         )
         assert g2_ext["status"] == "PASS"
         assert g2_ext["live_snapshot"]["stage5_robot_observation_compat"]["resolved_module_file"] == str(
-            (ext_s5_dir / "ros2_bridge.py").resolve()
+            (ext_full_root / "stage_5" / "ros2_bridge.py").resolve()
         )
         assert sys.modules.get("stage_5") is orig_s5_mod
+        assert sys.modules.get("common") is orig_common_mod
+        assert sys.path == orig_sys_path
+
+        # ② 外部副本缺失 common/ 时必须真实抛 ModuleNotFoundError，绝不借用本仓 common 假绿
+        ext_no_common = tmp_path / "ext_s4_repo_no_common"
+        shutil.copytree(
+            EXP_ROOT / "stage_5",
+            ext_no_common / "stage_5",
+            ignore=shutil.ignore_patterns("__pycache__", "tests", "artifacts"),
+        )
+        with pytest.raises(ModuleNotFoundError, match="common"):
+            s4.verify_autolife_head_camera_and_live_snapshot(
+                live_joints_json=s4.DEFAULT_LIVE_JOINTS_JSON,
+                live_eef_json=s4.DEFAULT_LIVE_EEF_JSON,
+                stage_5_safety_path=ext_no_common / "stage_5" / "safety_interface.py",
+            )
+        assert sys.modules.get("stage_5") is orig_s5_mod
+        assert sys.modules.get("common") is orig_common_mod
+        assert sys.path == orig_sys_path
+
+        # ③ 外部副本配套不兼容 common/ 时必须真实抛 ImportError，绝不假绿
+        ext_bad_common = tmp_path / "ext_s4_repo_bad_common"
+        (ext_bad_common / "common").mkdir(parents=True)
+        (ext_bad_common / "common" / "__init__.py").write_text("", encoding="utf-8")
+        (ext_bad_common / "common" / "geometry.py").write_text("# incompatible stub\n", encoding="utf-8")
+        shutil.copytree(
+            EXP_ROOT / "stage_5",
+            ext_bad_common / "stage_5",
+            ignore=shutil.ignore_patterns("__pycache__", "tests", "artifacts"),
+        )
+        with pytest.raises(ImportError):
+            s4.verify_autolife_head_camera_and_live_snapshot(
+                live_joints_json=s4.DEFAULT_LIVE_JOINTS_JSON,
+                live_eef_json=s4.DEFAULT_LIVE_EEF_JSON,
+                stage_5_safety_path=ext_bad_common / "stage_5" / "safety_interface.py",
+            )
+        assert sys.modules.get("stage_5") is orig_s5_mod
+        assert sys.modules.get("common") is orig_common_mod
+        assert sys.path == orig_sys_path
 
     # 未显式传 allow_offline_synthetic=True 时传 None 必须抛 ValueError
     with pytest.raises(ValueError):

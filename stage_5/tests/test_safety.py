@@ -208,6 +208,62 @@ def test_quaternion_and_so3_primitives() -> None:
             rot6d_col_major_to_rotmat(bad_rot6d)  # type: ignore[arg-type]
 
 
+def test_p0_02_c1_quaternion_zero_norm_boundary_and_executor_zero_publish() -> None:
+    """P0-02 回归：Stage 5 C1 精确零范数规则 max(|q|) < 1e-12，病态反馈/目标 0 发布且 [1e-12,0,0,0] 合法。"""
+    assert np.allclose(normalize_quat_xyzw([1e-12, 0.0, 0.0, 0.0]), [1.0, 0.0, 0.0, 0.0], atol=1e-15)
+    bad_q = np.array([6e-13, 6e-13, 6e-13, 6e-13], dtype=np.float64)
+    with pytest.raises(ValueError, match="near-zero norm"):
+        normalize_quat_xyzw(bad_q)
+
+    clk = _FakeClock()
+    cfg = SafetyConfig(
+        mode=ExecutionMode.CLOSED_LOOP_SAFE,
+        active_arms=("right",),
+        command_timeout_s=2.0,
+        install_signal_handlers=False,
+    )
+    good_obs = _make_obs(clk)
+    bad_fb_obs = _make_obs(clk, right_quat_xyzw=bad_q.copy())
+
+    # 1) 反馈四元数 [6e-13]*4：必须在真实 CLOSED_LOOP_SAFE 执行器中被拒且 EEF/夹爪发布条数严格为 0
+    b_fb = MockRobotBackend(initial_obs=bad_fb_obs, read_only=False, wall_ns_fn=clk.wall, monotonic_ns_fn=clk.mono)
+    with SafeMotionExecutor(cfg, backend=b_fb, wall_ns_fn=clk.wall, monotonic_ns_fn=clk.mono) as ex:
+        with pytest.raises(ValueError, match="near-zero norm"):
+            ex.read_observation()
+        r_fb = ex.validate_and_step(
+            bad_fb_obs,
+            delta_poses={"right": (np.array([0.005, 0.0, 0.0]), np.array([0.0, 0.0, 0.0, 1.0]))},
+            target_grippers_01={"right": 0.5},
+        )
+        assert not r_fb.accepted and not r_fb.published
+        assert "near-zero norm" in (r_fb.rejection_reason or "")
+        assert len(b_fb.published_eef_commands) == 0
+        assert len(b_fb.published_gripper_commands) == 0
+
+    # 2) 目标四元数 [6e-13]*4（target_poses 与 delta_poses）：必须被拒且 EEF/夹爪发布条数严格为 0
+    b_tgt = MockRobotBackend(initial_obs=good_obs, read_only=False, wall_ns_fn=clk.wall, monotonic_ns_fn=clk.mono)
+    with SafeMotionExecutor(cfg, backend=b_tgt, wall_ns_fn=clk.wall, monotonic_ns_fn=clk.mono) as ex:
+        assert not ex.is_estopped
+        r_tgt = ex.validate_and_step(
+            good_obs,
+            target_poses={"right": (good_obs.right_pos.copy(), bad_q.copy())},
+            target_grippers_01={"right": 0.5},
+        )
+        assert not r_tgt.accepted and not r_tgt.published
+        assert "near-zero norm" in (r_tgt.rejection_reason or "")
+        assert not ex.is_estopped
+
+        r_delta = ex.validate_and_step(
+            good_obs,
+            delta_poses={"right": (np.zeros(3), bad_q.copy())},
+            target_grippers_01={"right": 0.5},
+        )
+        assert not r_delta.accepted and not r_delta.published
+        assert "near-zero norm" in (r_delta.rejection_reason or "")
+        assert len(b_tgt.published_eef_commands) == 0
+        assert len(b_tgt.published_gripper_commands) == 0
+
+
 def test_gripper_4pt_calibration_and_rate_limit() -> None:
     gm = DEFAULT_GRIPPER_MAPPER
     # 实测 4 点精确吻合

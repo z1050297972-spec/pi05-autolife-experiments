@@ -496,23 +496,67 @@ def test_dataset_manifest_gripper_alignment_and_short_horizons(tmp_path: Path) -
         assert res["episodes"][0]["inter_arm_closure_max_pos_err_m"] < 1e-4
         assert res["episodes"][0]["inter_arm_closure_max_rot_err_deg"] < 1e-2
 
-    # P1-02 回归：传入非 stage_5 文件（如 README.md）必须抛 ValueError，绝不假绿；传入外部 stage_5 副本须真实隔离加载并还原 sys.modules
+    # P1-02 回归：传入非 stage_5 文件（如 README.md）必须抛 ValueError；外部副本必须同时隔离 common/ 与 stage_5/
     ds_p102 = _write_synthetic_lerobot_dataset(tmp_path / "p102_ds", ep_len=30, chunk_size=15)
     with pytest.raises(ValueError, match="Invalid stage_5_safety_path"):
         s3.verify_lerobot_dataset_and_cross_contracts(
             ds_p102, pika_exporter_path=None, stage_5_safety_path=s3.EXP_ROOT / "README.md"
         )
-    ext_s5_dir = tmp_path / "ext_repo" / "stage_5"
-    shutil.copytree(s3.EXP_ROOT / "stage_5", ext_s5_dir, ignore=shutil.ignore_patterns("__pycache__", "tests", "artifacts"))
     orig_s5_mod = sys.modules.get("stage_5")
+    orig_common_mod = sys.modules.get("common")
+    orig_sys_path = list(sys.path)
+
+    # ① 外部副本完整包含 common/ + stage_5/ 时隔离加载通过并还原 sys.modules / sys.path
+    ext_full_root = tmp_path / "ext_repo_full"
+    shutil.copytree(s3.EXP_ROOT / "common", ext_full_root / "common", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(
+        s3.EXP_ROOT / "stage_5",
+        ext_full_root / "stage_5",
+        ignore=shutil.ignore_patterns("__pycache__", "tests", "artifacts"),
+    )
     res_ext = s3.verify_lerobot_dataset_and_cross_contracts(
-        ds_p102, pika_exporter_path=None, stage_5_safety_path=ext_s5_dir / "safety_interface.py"
+        ds_p102, pika_exporter_path=None, stage_5_safety_path=ext_full_root / "stage_5" / "safety_interface.py"
     )
     assert res_ext["status"] == "PASS"
     assert res_ext["stage5_safety_adapter_parity"]["resolved_module_file"] == str(
-        (ext_s5_dir / "safety_interface.py").resolve()
+        (ext_full_root / "stage_5" / "safety_interface.py").resolve()
     )
     assert sys.modules.get("stage_5") is orig_s5_mod
+    assert sys.modules.get("common") is orig_common_mod
+    assert sys.path == orig_sys_path
+
+    # ② 外部副本缺失 common/ 时必须真实抛 ModuleNotFoundError，绝不借用本仓 common 假绿
+    ext_no_common = tmp_path / "ext_repo_no_common"
+    shutil.copytree(
+        s3.EXP_ROOT / "stage_5",
+        ext_no_common / "stage_5",
+        ignore=shutil.ignore_patterns("__pycache__", "tests", "artifacts"),
+    )
+    with pytest.raises(ModuleNotFoundError, match="common"):
+        s3.verify_lerobot_dataset_and_cross_contracts(
+            ds_p102, pika_exporter_path=None, stage_5_safety_path=ext_no_common / "stage_5" / "safety_interface.py"
+        )
+    assert sys.modules.get("stage_5") is orig_s5_mod
+    assert sys.modules.get("common") is orig_common_mod
+    assert sys.path == orig_sys_path
+
+    # ③ 外部副本配套不兼容 common/ 时必须真实抛 ImportError，绝不假绿
+    ext_bad_common = tmp_path / "ext_repo_bad_common"
+    (ext_bad_common / "common").mkdir(parents=True)
+    (ext_bad_common / "common" / "__init__.py").write_text("", encoding="utf-8")
+    (ext_bad_common / "common" / "geometry.py").write_text("# incompatible stub\n", encoding="utf-8")
+    shutil.copytree(
+        s3.EXP_ROOT / "stage_5",
+        ext_bad_common / "stage_5",
+        ignore=shutil.ignore_patterns("__pycache__", "tests", "artifacts"),
+    )
+    with pytest.raises(ImportError):
+        s3.verify_lerobot_dataset_and_cross_contracts(
+            ds_p102, pika_exporter_path=None, stage_5_safety_path=ext_bad_common / "stage_5" / "safety_interface.py"
+        )
+    assert sys.modules.get("stage_5") is orig_s5_mod
+    assert sys.modules.get("common") is orig_common_mod
+    assert sys.path == orig_sys_path
 
     # 2. 任一清单元数据字段冲突（语义、块表示、存储格式、行优先 rot6d、dtype、total_frames/episodes、null names）必须判 FAIL
     bad_manifest_cases: list[tuple[str, dict[str, object]]] = [

@@ -13,6 +13,7 @@ EXP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROBOT_HOST="${ROBOT_HOST:-ubuntu@10.1.244.50}"
 ROBOT_DIR="${ROBOT_DIR:-/home/ubuntu/code/pi05_rollout}"
 LOCAL_DEST=""
+USE_LOCAL_DEST=0
 DRY_RUN=0
 
 usage() {
@@ -49,24 +50,25 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --host)
-      if [[ $# -lt 2 ]]; then
-        echo "ERROR: --host requires a value" >&2
+      if [[ $# -lt 2 ]] || [[ -z "${2//[[:space:]]/}" ]] || [[ "$2" == "/" ]]; then
+        echo "ERROR: --host requires a non-empty valid host value (got '${2:-}')" >&2
         exit 2
       fi
       ROBOT_HOST="$2"
       shift 2
       ;;
     --dir)
-      if [[ $# -lt 2 ]]; then
-        echo "ERROR: --dir requires a value" >&2
+      if [[ $# -lt 2 ]] || [[ -z "${2//[[:space:]]/}" ]] || [[ -z "${2//[\/[:space:]]/}" ]]; then
+        echo "ERROR: --dir requires a non-empty, non-root directory path (got '${2:-}')" >&2
         exit 2
       fi
       ROBOT_DIR="$2"
       shift 2
       ;;
     --local-dest)
-      if [[ $# -lt 2 ]]; then
-        echo "ERROR: --local-dest requires a value" >&2
+      USE_LOCAL_DEST=1
+      if [[ $# -lt 2 ]] || [[ -z "${2//[[:space:]]/}" ]] || [[ -z "${2//[\/[:space:]]/}" ]]; then
+        echo "ERROR: --local-dest requires a non-empty, non-root directory path (got '${2:-}')" >&2
         exit 2
       fi
       LOCAL_DEST="$2"
@@ -84,9 +86,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -n "$LOCAL_DEST" ]]; then
-  TARGET_DIR="${LOCAL_DEST%/}"
-  if [[ -z "$TARGET_DIR" || "$TARGET_DIR" == "/" ]]; then
+if [[ "$USE_LOCAL_DEST" -eq 1 ]]; then
+  TARGET_DIR="$LOCAL_DEST"
+  while [[ "$TARGET_DIR" == */ ]]; do
+    TARGET_DIR="${TARGET_DIR%/}"
+  done
+  if [[ -z "${TARGET_DIR//[[:space:]]/}" || "$TARGET_DIR" == "/" ]]; then
     echo "ERROR: Refusing unsafe --local-dest='${LOCAL_DEST}'" >&2
     exit 2
   fi
@@ -102,8 +107,11 @@ if [[ -n "$LOCAL_DEST" ]]; then
   TARGET_LABEL="${TARGET_DIR} (local staging)"
   RSYNC_ARGS=(-av --itemize-changes)
 else
-  TARGET_DIR="${ROBOT_DIR%/}"
-  if [[ -z "$ROBOT_HOST" || -z "$TARGET_DIR" || "$TARGET_DIR" == "/" ]]; then
+  TARGET_DIR="$ROBOT_DIR"
+  while [[ "$TARGET_DIR" == */ ]]; do
+    TARGET_DIR="${TARGET_DIR%/}"
+  done
+  if [[ -z "${ROBOT_HOST//[[:space:]]/}" || "$ROBOT_HOST" == "/" || -z "${TARGET_DIR//[[:space:]]/}" || "$TARGET_DIR" == "/" ]]; then
     echo "ERROR: Refusing unsafe target host='${ROBOT_HOST}' dir='${ROBOT_DIR}'" >&2
     exit 2
   fi
@@ -118,7 +126,7 @@ fi
 
 run_on_target() {
   local script="$1"
-  if [[ -n "$LOCAL_DEST" ]]; then
+  if [[ "$USE_LOCAL_DEST" -eq 1 ]]; then
     bash -s -- "$TARGET_DIR" "$DRY_RUN" <<< "$script"
   else
     local remote_dir_q

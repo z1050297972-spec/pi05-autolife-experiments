@@ -30,8 +30,6 @@ if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录�
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from common.geometry import geodesic_angle_deg_batch
-
-geodesic_angle_deg = geodesic_angle_deg_batch
 from stage_1.alignment import (
     align_and_filter_episode,
     build_continuous_segments,
@@ -40,6 +38,7 @@ from stage_1.alignment import (
     detect_raw_pose_jumps,
     discover_all_raw_channels,
     frame_interval_error_ratio_ns,
+    geodesic_angle_deg,
     load_raw_channel,
     nearest_indices,
     parse_timestamp_ns,

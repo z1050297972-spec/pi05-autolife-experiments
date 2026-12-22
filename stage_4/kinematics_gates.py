@@ -443,20 +443,56 @@ def _load_stage5_submodule(stage_5_safety_path: Path, submodule: str) -> Iterato
         yield mod, mod_file
         return
 
-    saved_modules = {k: v for k, v in sys.modules.items() if k == "stage_5" or k.startswith("stage_5.")}
+    pkg_root = s5_pkg_dir.parent.resolve()
+    exp_root_resolved = EXP_ROOT.resolve()
+
+    def _is_isolated_pkg(mod_name: str) -> bool:
+        return (
+            mod_name == "stage_5"
+            or mod_name.startswith("stage_5.")
+            or mod_name == "common"
+            or mod_name.startswith("common.")
+        )
+
+    def _path_resolves_to(entry: str, target: Path) -> bool:
+        try:
+            return Path(entry or ".").resolve() == target
+        except OSError:
+            return False
+
+    saved_modules = {k: v for k, v in sys.modules.items() if _is_isolated_pkg(k)}
     saved_path = list(sys.path)
     try:
         for k in list(saved_modules.keys()):
             sys.modules.pop(k, None)
-        sys.path.insert(0, str(s5_pkg_dir.parent))
+        sys.path[:] = [str(pkg_root)] + [
+            p
+            for p in saved_path
+            if not _path_resolves_to(p, exp_root_resolved) and not _path_resolves_to(p, pkg_root)
+        ]
         importlib.invalidate_caches()
         mod = importlib.import_module(f"stage_5.{submodule}")
         mod_file = Path(getattr(mod, "__file__", "") or "").resolve()
         if mod_file.parent != s5_pkg_dir or mod_file != expected_target:
             raise ValueError(f"External stage_5.{submodule} resolved to {mod_file}, expected {expected_target}.")
+        for dep_name in [k for k in sys.modules if _is_isolated_pkg(k)]:
+            dep_mod = sys.modules[dep_name]
+            dep_file = getattr(dep_mod, "__file__", None)
+            if dep_file:
+                resolved_dep = Path(dep_file).resolve()
+                if not resolved_dep.is_relative_to(pkg_root):
+                    raise ImportError(
+                        f"External dependency {dep_name!r} resolved to {resolved_dep}, outside {pkg_root}."
+                    )
+            else:
+                dep_paths = list(getattr(dep_mod, "__path__", ()) or ())
+                if not dep_paths or not all(Path(p).resolve().is_relative_to(pkg_root) for p in dep_paths):
+                    raise ImportError(
+                        f"External dependency {dep_name!r} resolved outside {pkg_root}: {dep_paths!r}."
+                    )
         yield mod, mod_file
     finally:
-        for k in [k for k in sys.modules if k == "stage_5" or k.startswith("stage_5.")]:
+        for k in [k for k in sys.modules if _is_isolated_pkg(k)]:
             sys.modules.pop(k, None)
         sys.modules.update(saved_modules)
         sys.path[:] = saved_path

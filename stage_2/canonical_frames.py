@@ -7,12 +7,13 @@
 from __future__ import annotations
 
 import math
-from typing import Literal
+from typing import Literal, Sequence
 
 import numpy as np
 
 from common.autolife import AUTOLIFE_R_ROBOT_FROM_E_STAR as R_AUTOLIFE_FROM_CANONICAL
 from common.geometry import (
+    as_float_array,
     rotmat_to_quat_xyzw as _common_rotmat_to_quat_xyzw,
     rotmat_to_rotvec as _common_rotmat_to_rotvec,
     validate_rotation_matrix,
@@ -49,6 +50,23 @@ def rotmat_to_rpy_deg(R: np.ndarray) -> tuple[float, float, float]:
         roll = math.atan2(float(m[2, 1]), float(m[2, 2]))
         yaw = math.atan2(float(m[1, 0]), float(m[0, 0]))
     return (math.degrees(roll), math.degrees(pitch), math.degrees(yaw))
+
+
+def quat_xyzw_to_rotmat(quat_xyzw: Sequence[float] | np.ndarray) -> np.ndarray:
+    """Stage 2 精确版：将四元数 [qx, qy, qz, qw] 转为 3x3 旋转矩阵（欧氏范数 <= 1e-12 拒收）。"""
+    q = as_float_array(quat_xyzw, (4,), "quat_xyzw")
+    norm = float(np.linalg.norm(q))
+    if not math.isfinite(norm) or norm <= 1e-12:
+        raise ValueError("Quaternion norm is zero.")
+    x, y, z, w = q / norm
+    return np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+        ],
+        dtype=np.float64,
+    )
 
 
 def rotmat_to_quat_xyzw(R: np.ndarray) -> np.ndarray:
@@ -138,6 +156,7 @@ __all__ = [
     "get_autolife_canonical_rotation",
     "get_pika_canonical_rotation",
     "pika_rot_to_canonical",
+    "quat_xyzw_to_rotmat",
     "rotmat_to_quat_xyzw",
     "rotmat_to_rpy_deg",
     "validate_side",

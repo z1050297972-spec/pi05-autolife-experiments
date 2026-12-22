@@ -1,0 +1,2546 @@
+{
+    "robot_v2_2": {
+        "mod_microphone_": {
+            "mod_microphone_pc320532": {
+                "mod_name": "mod_microphone_main",
+                "driver_model": "gst",
+                "driver_version": "v1",
+                "settings": {
+                    "sound_card_name": "PC320532",
+                    "sound_card_longname": "PC-320532",
+                    "control_name": "Mic",
+                    "sample_rate": 48000,
+                    "channels": 2,
+                    "default_volume": 100,
+                    "default_volume_factor": 1.0,
+                    "audio_processing": {
+                        "use_standard_processing": true,
+                        "use_webrtc_dsp": false,
+                        "force_minimal_pipeline": false,
+                        "use_compressor": false,
+                        "high_pass_cutoff": 200,
+                        "gate_threshold": 0.01,
+                        "compressor_threshold": 0.1,
+                        "compressor_ratio": 4,
+                        "rnnoise_vad_threshold": 0.3
+                    },
+                    "shm": {
+                        "enabled": true,
+                        "num_slots": 32,
+                        "data_shm_name": "/al_mic_pc320532_data",
+                        "meta_shm_name": "/al_mic_pc320532_meta",
+                        "write_lock_name": "/al_mic_pc320532_wlock",
+                        "writer_queue_name": "/al_mic_pc320532_wqueue"
+                    },
+                    "opus_encoders": [
+                        {
+                            "sample_rate": 48000,
+                            "channels": 2,
+                            "bitrate": 64000
+                        }
+                    ]
+                }
+            },
+            "mod_microphone_gadget": {
+                "mod_name": "mod_microphone_main",
+                "driver_model": "gst",
+                "driver_version": "v1",
+                "settings": {
+                    "sound_card_name": "Gadget",
+                    "sound_card_longname": "USB Gadget",
+                    "control_name": "Capture Volume",
+                    "sample_rate": 48000,
+                    "channels": 2,
+                    "default_volume": 100,
+                    "default_volume_factor": 1.0,
+                    "audio_processing": {
+                        "use_standard_processing": true,
+                        "use_webrtc_dsp": false,
+                        "force_minimal_pipeline": false,
+                        "use_compressor": false,
+                        "high_pass_cutoff": 200,
+                        "gate_threshold": 0.01,
+                        "compressor_threshold": 0.1,
+                        "compressor_ratio": 4,
+                        "rnnoise_vad_threshold": 0.3
+                    },
+                    "shm": {
+                        "enabled": true,
+                        "num_slots": 32,
+                        "data_shm_name": "/al_mic_gadget_data",
+                        "meta_shm_name": "/al_mic_gadget_meta",
+                        "write_lock_name": "/al_mic_gadget_wlock",
+                        "writer_queue_name": "/al_mic_gadget_wqueue"
+                    },
+                    "opus_encoders": [
+                        {
+                            "sample_rate": 48000,
+                            "channels": 2,
+                            "bitrate": 64000
+                        }
+                    ]
+                }
+            },
+            "mod_microphone_3.5mm_jack": {
+                "mod_name": "mod_microphone_auxiliary",
+                "driver_model": "gst",
+                "driver_version": "v1",
+                "settings": {
+                    "sound_card_name": "PCH",
+                    "sound_card_longname": "HDA Intel PCH",
+                    "control_name": "Capture",
+                    "sample_rate": 48000,
+                    "channels": 2,
+                    "default_volume": 100,
+                    "default_volume_factor": 1.0,
+                    "audio_processing": {
+                        "use_standard_processing": true,
+                        "use_webrtc_dsp": false,
+                        "force_minimal_pipeline": false,
+                        "use_compressor": false,
+                        "high_pass_cutoff": 200,
+                        "gate_threshold": 0.01,
+                        "compressor_threshold": 0.1,
+                        "compressor_ratio": 4,
+                        "rnnoise_vad_threshold": 0.8
+                    },
+                    "shm": {
+                        "enabled": true,
+                        "num_slots": 32,
+                        "data_shm_name": "/al_mic_pch_data",
+                        "meta_shm_name": "/al_mic_pch_meta",
+                        "write_lock_name": "/al_mic_pch_wlock",
+                        "writer_queue_name": "/al_mic_pch_wqueue"
+                    }
+                }
+            },
+            "mod_microphone_dji_mini": {
+                "mod_name": "mod_microphone_auxiliary",
+                "driver_model": "gst",
+                "driver_version": "v1",
+                "settings": {
+                    "sound_card_name": "MINI",
+                    "sound_card_longname": "DJI Technology Co., Ltd. DJI MIC MINI",
+                    "control_name": "Mic",
+                    "sample_rate": 48000,
+                    "channels": 2,
+                    "default_volume": 100,
+                    "default_volume_factor": 1.0,
+                    "shm": {
+                        "enabled": true,
+                        "num_slots": 32,
+                        "data_shm_name": "/al_mic_dji_mini_data",
+                        "meta_shm_name": "/al_mic_dji_mini_meta",
+                        "write_lock_name": "/al_mic_dji_mini_wlock",
+                        "writer_queue_name": "/al_mic_dji_mini_wqueue"
+                    }
+                }
+            }
+        },
+        "mod_speaker_": {
+            "master_speaker": "SN6140 Analog",
+            "mod_speaker_pc320532": {
+                "mod_name": "mod_speaker_main",
+                "driver_model": "alsa",
+                "driver_version": "v1",
+                "settings": {
+                    "sound_card_name": "PC320532",
+                    "sound_card_longname": "PC-320532",
+                    "control_name": "PCM",
+                    "sample_rate": 48000,
+                    "channels": 2,
+                    "period_size": 1200,
+                    "periods": 4,
+                    "default_volume": 100,
+                    "default_volume_factor": 1.0,
+                    "output_shm": {
+                        "enabled": true,
+                        "num_slots": 8,
+                        "data_shm_name": "/al_spk_pc320532_output_data",
+                        "meta_shm_name": "/al_spk_pc320532_output_meta",
+                        "write_lock_name": "/al_spk_pc320532_output_wlock",
+                        "writer_queue_name": "/al_spk_pc320532_output_wqueue"
+                    },
+                    "input_shm": {
+                        "enabled": true,
+                        "num_slots": 8,
+                        "data_shm_name": "/al_spk_pc320532_input_data",
+                        "meta_shm_name": "/al_spk_pc320532_input_meta",
+                        "write_lock_name": "/al_spk_pc320532_input_wlock",
+                        "writer_queue_name": "/al_spk_pc320532_input_wqueue"
+                    },
+                    "opus_decoders": [
+                        {
+                            "sample_rate": 48000,
+                            "channels": 1
+                        }
+                    ]
+                }
+            },
+            "mod_speaker_kt": {
+                "mod_name": "mod_speaker_main",
+                "driver_model": "alsa",
+                "driver_version": "v1",
+                "settings": {
+                    "sound_card_name": "Audio",
+                    "sound_card_longname": "KT USB Audio",
+                    "control_name": "Headphone",
+                    "sample_rate": 48000,
+                    "channels": 2,
+                    "period_size": 1200,
+                    "periods": 4,
+                    "default_volume": 100,
+                    "default_volume_factor": 1.0,
+                    "output_shm": {
+                        "enabled": true,
+                        "num_slots": 8,
+                        "data_shm_name": "/al_spk_kt_output_data",
+                        "meta_shm_name": "/al_spk_kt_output_meta",
+                        "write_lock_name": "/al_spk_kt_output_wlock",
+                        "writer_queue_name": "/al_spk_kt_output_wqueue"
+                    },
+                    "input_shm": {
+                        "enabled": true,
+                        "num_slots": 8,
+                        "data_shm_name": "/al_spk_kt_input_data",
+                        "meta_shm_name": "/al_spk_kt_input_meta",
+                        "write_lock_name": "/al_spk_kt_input_wlock",
+                        "writer_queue_name": "/al_spk_kt_input_wqueue"
+                    },
+                    "opus_decoders": [
+                        {
+                            "sample_rate": 48000,
+                            "channels": 1
+                        }
+                    ]
+                }
+            },
+            "mod_speaker_3.5mm_jack": {
+                "mod_name": "mod_speaker_main",
+                "driver_model": "alsa",
+                "driver_version": "v1",
+                "settings": {
+                    "sound_card_name": "PCH",
+                    "sound_card_longname": "HDA Intel PCH",
+                    "control_name": "PCM",
+                    "sample_rate": 48000,
+                    "channels": 2,
+                    "period_size": 1200,
+                    "periods": 4,
+                    "default_volume": 100,
+                    "default_volume_factor": 1.0,
+                    "output_shm": {
+                        "enabled": true,
+                        "num_slots": 8,
+                        "data_shm_name": "/al_spk_pch_output_data",
+                        "meta_shm_name": "/al_spk_pch_output_meta",
+                        "write_lock_name": "/al_spk_pch_output_wlock",
+                        "writer_queue_name": "/al_spk_pch_output_wqueue"
+                    },
+                    "input_shm": {
+                        "enabled": true,
+                        "num_slots": 8,
+                        "data_shm_name": "/al_spk_pch_input_data",
+                        "meta_shm_name": "/al_spk_pch_input_meta",
+                        "write_lock_name": "/al_spk_pch_input_wlock",
+                        "writer_queue_name": "/al_spk_pch_input_wqueue"
+                    },
+                    "opus_decoders": [
+                        {
+                            "sample_rate": 48000,
+                            "channels": 1
+                        }
+                    ]
+                }
+            }
+        },
+        "mod_camera_": {
+            "mod_camera_head_left": {
+                "mod_name": "mod_camera_head_left",
+                "driver_model": "native-v4l2-rs",
+                "driver_version": "v1",
+                "settings": {
+                    "source": {
+                        "usb_bus_id": "usb-0000:00:14.0-8",
+                        "width": 1920,
+                        "height": 1080,
+                        "format": "JPEG",
+                        "fps": 30,
+                        "disable_lazy_reading": false
+                    },
+                    "outputs": [
+                        {
+                            "name": "decoded",
+                            "format": "BGR",
+                            "width": 1920,
+                            "height": 1080,
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_head_left",
+                                        "meta_shm_name": "/camera_metadata_struct_head_left",
+                                        "read_mutex_name": "/read_mutex_lock_head_left",
+                                        "write_lock_name": "/write_data_lock_head_left",
+                                        "writer_queue_name": "/writer_queue_sem_head_left"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_head_left",
+                                        "meta_shm_name": "/camera_metadata_struct_head_left",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "name": "JPEG",
+                            "format": "JPEG",
+                            "width": 1920,
+                            "height": 1080,
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_head_left_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_head_left_jpeg",
+                                        "read_mutex_name": "/read_mutex_lock_head_left_jpeg",
+                                        "write_lock_name": "/write_data_lock_head_left_jpeg",
+                                        "writer_queue_name": "/writer_queue_sem_head_left_jpeg"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_head_left_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_head_left_jpeg",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            "mod_camera_head_right": {
+                "mod_name": "mod_camera_head_right",
+                "driver_model": "native-v4l2-rs",
+                "driver_version": "v1",
+                "settings": {
+                    "source": {
+                        "usb_bus_id": "usb-0000:00:14.0-7",
+                        "width": 1920,
+                        "height": 1080,
+                        "format": "JPEG",
+                        "fps": 30,
+                        "disable_lazy_reading": false
+                    },
+                    "outputs": [
+                        {
+                            "name": "decoded",
+                            "format": "BGR",
+                            "width": 1920,
+                            "height": 1080,
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_head_right",
+                                        "meta_shm_name": "/camera_metadata_struct_head_right",
+                                        "read_mutex_name": "/read_mutex_lock_head_right",
+                                        "write_lock_name": "/write_data_lock_head_right",
+                                        "writer_queue_name": "/writer_queue_sem_head_right"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_head_right",
+                                        "meta_shm_name": "/camera_metadata_struct_head_right",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "name": "JPEG",
+                            "format": "JPEG",
+                            "width": 1920,
+                            "height": 1080,
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_head_right_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_head_right_jpeg",
+                                        "read_mutex_name": "/read_mutex_lock_head_right_jpeg",
+                                        "write_lock_name": "/write_data_lock_head_right_jpeg",
+                                        "writer_queue_name": "/writer_queue_sem_head_right_jpeg"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_head_right_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_head_right_jpeg",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            "mod_camera_head_rear": {
+                "mod_name": "mod_camera_head_rear",
+                "driver_model": "native-v4l2-rs",
+                "driver_version": "v1",
+                "settings": {
+                    "source": {
+                        "usb_bus_id": "usb-0000:00:14.0-3",
+                        "width": 1920,
+                        "height": 1080,
+                        "format": "JPEG",
+                        "fps": 30,
+                        "disable_lazy_reading": false
+                    },
+                    "outputs": [
+                        {
+                            "name": "decoded",
+                            "format": "BGR",
+                            "width": 1920,
+                            "height": 1080,
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_head_rear",
+                                        "meta_shm_name": "/camera_metadata_struct_head_rear",
+                                        "read_mutex_name": "/read_mutex_lock_head_rear",
+                                        "write_lock_name": "/write_data_lock_head_rear",
+                                        "writer_queue_name": "/writer_queue_sem_head_rear"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_head_rear",
+                                        "meta_shm_name": "/camera_metadata_struct_head_rear",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "name": "JPEG",
+                            "format": "JPEG",
+                            "width": 1920,
+                            "height": 1080,
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_head_rear_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_head_rear_jpeg",
+                                        "read_mutex_name": "/read_mutex_lock_head_rear_jpeg",
+                                        "write_lock_name": "/write_data_lock_head_rear_jpeg",
+                                        "writer_queue_name": "/writer_queue_sem_head_rear_jpeg"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_head_rear_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_head_rear_jpeg",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            "mod_camera_head_binocular": {
+                "mod_name": "mod_camera_head_binocular",
+                "driver_model": "native-v4l2-rs",
+                "driver_version": "v1",
+                "settings": {
+                    "source": {
+                        "usb_bus_id": "usb-0000:00:14.0-8",
+                        "width": 1920,
+                        "height": 1080,
+                        "format": "JPEG",
+                        "fps": 60,
+                        "disable_lazy_reading": false
+                    },
+                    "outputs": [
+                        {
+                            "name": "decoded",
+                            "format": "BGR",
+                            "width": 1920,
+                            "height": 1080,
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_head_binocular",
+                                        "meta_shm_name": "/camera_metadata_struct_head_binocular",
+                                        "read_mutex_name": "/read_mutex_lock_head_binocular",
+                                        "write_lock_name": "/write_data_lock_head_binocular",
+                                        "writer_queue_name": "/writer_queue_sem_head_binocular"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_head_binocular",
+                                        "meta_shm_name": "/camera_metadata_struct_head_binocular",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "name": "JPEG",
+                            "format": "JPEG",
+                            "width": 1920,
+                            "height": 1080,
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_head_binocular_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_head_binocular_jpeg",
+                                        "read_mutex_name": "/read_mutex_lock_head_binocular_jpeg",
+                                        "write_lock_name": "/write_data_lock_head_binocular_jpeg",
+                                        "writer_queue_name": "/writer_queue_sem_head_binocular_jpeg"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_head_binocular_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_head_binocular_jpeg",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            "mod_camera_hand_left": {
+                "mod_name": "mod_camera_hand_left",
+                "driver_model": "native-v4l2-rs",
+                "driver_version": "v1",
+                "settings": {
+                    "source": {
+                        "usb_bus_id": "usb-0000:00:14.0-6.3",
+                        "width": 640,
+                        "height": 480,
+                        "format": "JPEG",
+                        "fps": 30,
+                        "extra_config": true,
+                        "disable_lazy_reading": true
+                    },
+                    "outputs": [
+                        {
+                            "name": "decoded",
+                            "format": "BGR",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_hand_left",
+                                        "meta_shm_name": "/camera_metadata_struct_hand_left",
+                                        "read_mutex_name": "/read_mutex_lock_hand_left",
+                                        "write_lock_name": "/write_data_lock_hand_left",
+                                        "writer_queue_name": "/writer_queue_sem_hand_left"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_hand_left",
+                                        "meta_shm_name": "/camera_metadata_struct_hand_left",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "name": "JPEG",
+                            "format": "JPEG",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_hand_left_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_hand_left_jpeg",
+                                        "read_mutex_name": "/read_mutex_lock_hand_left_jpeg",
+                                        "write_lock_name": "/write_data_lock_hand_left_jpeg",
+                                        "writer_queue_name": "/writer_queue_sem_hand_left_jpeg"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_hand_left_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_hand_left_jpeg",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            "mod_camera_hand_right": {
+                "mod_name": "mod_camera_hand_right",
+                "driver_model": "native-v4l2-rs",
+                "driver_version": "v1",
+                "settings": {
+                    "source": {
+                        "usb_bus_id": "usb-0000:00:14.0-6.4",
+                        "width": 640,
+                        "height": 480,
+                        "format": "JPEG",
+                        "fps": 30,
+                        "extra_config": true,
+                        "disable_lazy_reading": true
+                    },
+                    "outputs": [
+                        {
+                            "name": "decoded",
+                            "format": "BGR",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_hand_right",
+                                        "meta_shm_name": "/camera_metadata_struct_hand_right",
+                                        "read_mutex_name": "/read_mutex_lock_hand_right",
+                                        "write_lock_name": "/write_data_lock_hand_right",
+                                        "writer_queue_name": "/writer_queue_sem_hand_right"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_hand_right",
+                                        "meta_shm_name": "/camera_metadata_struct_hand_right",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "name": "JPEG",
+                            "format": "JPEG",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_hand_right_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_hand_right_jpeg",
+                                        "read_mutex_name": "/read_mutex_lock_hand_right_jpeg",
+                                        "write_lock_name": "/write_data_lock_hand_right_jpeg",
+                                        "writer_queue_name": "/writer_queue_sem_hand_right_jpeg"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_hand_right_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_hand_right_jpeg",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            "mod_camera_rgbd_head": {
+                "mod_name": "mod_camera_rgbd_head",
+                "driver_model": "native-realsense-rs",
+                "driver_version": "v1",
+                "settings": {
+                    "source": {
+                        "serial": "",
+                        "width": 640,
+                        "height": 480,
+                        "fps": 60,
+                        "accel": 250,
+                        "gyro": 200,
+                        "enable_depth": true,
+                        "enable_color": true,
+                        "enable_accel": true,
+                        "enable_gyro": true,
+                        "align_depth_to_color": true,
+                        "disable_lazy_reading": true
+                    },
+                    "outputs": [
+                        {
+                            "name": "color",
+                            "format": "BGR",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_head_color",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_head_color",
+                                        "read_mutex_name": "/read_mutex_lock_rgbd_head_color",
+                                        "write_lock_name": "/write_data_lock_rgbd_head_color",
+                                        "writer_queue_name": "/writer_queue_sem_rgbd_head_color"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_head_color",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_head_color",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                },
+                                "intrinsics_shm_name": "/camera_intrinsics_struct_rgbd_head_color"
+                            }
+                        },
+                        {
+                            "name": "depth",
+                            "format": "DEPTH16",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_head_depth",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_head_depth",
+                                        "read_mutex_name": "/read_mutex_lock_rgbd_head_depth",
+                                        "write_lock_name": "/write_data_lock_rgbd_head_depth",
+                                        "writer_queue_name": "/writer_queue_sem_rgbd_head_depth"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_head_depth",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_head_depth",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                },
+                                "intrinsics_shm_name": "/camera_intrinsics_struct_rgbd_head_depth"
+                            }
+                        }
+                    ]
+                }
+            },
+            "mod_camera_rgbd_hand_left": {
+                "mod_name": "mod_camera_rgbd_hand_left",
+                "driver_model": "native-orbbec-rs",
+                "driver_version": "v1",
+                "settings": {
+                    "source": {
+                        "usb_bus_id": "pci-0000:00:14.0-usb-0:1.3",
+                        "preset": "Default",
+                        "width": 640,
+                        "height": 480,
+                        "fps": 30,
+                        "disable_lazy_reading": true,
+                        "streams": {
+                            "color": {
+                                "enabled": true,
+                                "format": "MJPG"
+                            },
+                            "depth": {
+                                "enabled": true,
+                                "format": "Y16"
+                            },
+                            "left_ir": {
+                                "enabled": false,
+                                "format": "Y8"
+                            },
+                            "right_ir": {
+                                "enabled": false,
+                                "format": "Y8"
+                            }
+                        },
+                        "align_depth_to_color": true,
+                        "decoder": {
+                            "backend": "gstreamer",
+                            "element": "vajpegdec",
+                            "postproc": "vapostproc"
+                        }
+                    },
+                    "outputs": [
+                        {
+                            "name": "color",
+                            "stream": "color",
+                            "format": "BGR",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_left_color",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_left_color",
+                                        "read_mutex_name": "/read_mutex_lock_rgbd_hand_left_color",
+                                        "write_lock_name": "/write_data_lock_rgbd_hand_left_color",
+                                        "writer_queue_name": "/writer_queue_sem_rgbd_hand_left_color"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_left_color",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_left_color",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                },
+                                "intrinsics_shm_name": "/camera_intrinsics_struct_rgbd_hand_left_color"
+                            }
+                        },
+                        {
+                            "name": "JPEG",
+                            "stream": "color",
+                            "format": "JPEG",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_left_color_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_left_color_jpeg",
+                                        "read_mutex_name": "/read_mutex_lock_rgbd_hand_left_color_jpeg",
+                                        "write_lock_name": "/write_data_lock_rgbd_hand_left_color_jpeg",
+                                        "writer_queue_name": "/writer_queue_sem_rgbd_hand_left_color_jpeg"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_left_color_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_left_color_jpeg",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                },
+                                "intrinsics_shm_name": "/camera_intrinsics_struct_rgbd_hand_left_color_jpeg"
+                            }
+                        },
+                        {
+                            "name": "depth",
+                            "stream": "depth",
+                            "format": "DEPTH16",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_left_depth",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_left_depth",
+                                        "read_mutex_name": "/read_mutex_lock_rgbd_hand_left_depth",
+                                        "write_lock_name": "/write_data_lock_rgbd_hand_left_depth",
+                                        "writer_queue_name": "/writer_queue_sem_rgbd_hand_left_depth"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_left_depth",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_left_depth",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                },
+                                "intrinsics_shm_name": "/camera_intrinsics_struct_rgbd_hand_left_depth"
+                            }
+                        }
+                    ]
+                }
+            },
+            "mod_camera_rgbd_hand_right": {
+                "mod_name": "mod_camera_rgbd_hand_right",
+                "driver_model": "native-orbbec-rs",
+                "driver_version": "v1",
+                "settings": {
+                    "source": {
+                        "usb_bus_id": "pci-0000:00:14.0-usb-0:1.4",
+                        "preset": "Default",
+                        "width": 640,
+                        "height": 480,
+                        "fps": 30,
+                        "disable_lazy_reading": true,
+                        "streams": {
+                            "color": {
+                                "enabled": true,
+                                "format": "MJPG"
+                            },
+                            "depth": {
+                                "enabled": true,
+                                "format": "Y16"
+                            },
+                            "left_ir": {
+                                "enabled": false,
+                                "format": "Y8"
+                            },
+                            "right_ir": {
+                                "enabled": false,
+                                "format": "Y8"
+                            }
+                        },
+                        "align_depth_to_color": true,
+                        "decoder": {
+                            "backend": "gstreamer",
+                            "element": "vajpegdec",
+                            "postproc": "vapostproc"
+                        }
+                    },
+                    "outputs": [
+                        {
+                            "name": "color",
+                            "stream": "color",
+                            "format": "BGR",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_right_color",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_right_color",
+                                        "read_mutex_name": "/read_mutex_lock_rgbd_hand_right_color",
+                                        "write_lock_name": "/write_data_lock_rgbd_hand_right_color",
+                                        "writer_queue_name": "/writer_queue_sem_rgbd_hand_right_color"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_right_color",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_right_color",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                },
+                                "intrinsics_shm_name": "/camera_intrinsics_struct_rgbd_hand_right_color"
+                            }
+                        },
+                        {
+                            "name": "JPEG",
+                            "stream": "color",
+                            "format": "JPEG",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_right_color_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_right_color_jpeg",
+                                        "read_mutex_name": "/read_mutex_lock_rgbd_hand_right_color_jpeg",
+                                        "write_lock_name": "/write_data_lock_rgbd_hand_right_color_jpeg",
+                                        "writer_queue_name": "/writer_queue_sem_rgbd_hand_right_color_jpeg"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_right_color_jpeg",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_right_color_jpeg",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                },
+                                "intrinsics_shm_name": "/camera_intrinsics_struct_rgbd_hand_right_color_jpeg"
+                            }
+                        },
+                        {
+                            "name": "depth",
+                            "stream": "depth",
+                            "format": "DEPTH16",
+                            "shm": {
+                                "enabled": true,
+                                "selected_protocol": "ring_buffer",
+                                "protocols": {
+                                    "v1": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_right_depth",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_right_depth",
+                                        "read_mutex_name": "/read_mutex_lock_rgbd_hand_right_depth",
+                                        "write_lock_name": "/write_data_lock_rgbd_hand_right_depth",
+                                        "writer_queue_name": "/writer_queue_sem_rgbd_hand_right_depth"
+                                    },
+                                    "ring_buffer": {
+                                        "data_shm_name": "/camera_image_buffer_rgbd_hand_right_depth",
+                                        "meta_shm_name": "/camera_metadata_struct_rgbd_hand_right_depth",
+                                        "slot_count": 2,
+                                        "read_mode": "sequential"
+                                    }
+                                },
+                                "intrinsics_shm_name": "/camera_intrinsics_struct_rgbd_hand_right_depth"
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        "mod_battery_": {
+            "mod_battery_main": {
+                "mod_name": "mod_battery_main",
+                "driver_model": "rs485",
+                "driver_version": "v1",
+                "settings": {
+                    "bus_prefix": "/dev/ttyBattery",
+                    "bitrate": 9600,
+                    "read_hz": 1
+                }
+            }
+        },
+        "mod_imu_": {
+            "mod_imu_main": {
+                "mod_name": "mod_imu_main",
+                "driver_model": "h30",
+                "driver_version": "v1",
+                "settings": {
+                    "bus_prefix": "/dev/ttyIMU",
+                    "bitrate": 460800,
+                    "shm": {
+                        "enabled": true,
+                        "data_shm_name": "/al_h30_imu_data",
+                        "meta_shm_name": "/al_h30_imu_meta",
+                        "read_mutex_name": "/al_h30_imu_rmutex",
+                        "write_lock_name": "/al_h30_imu_wlock",
+                        "writer_queue_name": "/al_h30_imu_wqueue"
+                    },
+                    "read_hz": 250
+                }
+            },
+            "mod_imu_lidar_3d_left": {
+                "mod_name": "mod_imu_lidar_3d_left",
+                "driver_model": "airy",
+                "driver_version": "v1",
+                "settings": {
+                    "pc_ip": "192.168.10.2",
+                    "imu_ip": "192.168.10.200",
+                    "imu_port": 6688,
+                    "shm": {
+                        "enabled": false,
+                        "data_shm_name": "/al_airy_left_imu_data",
+                        "meta_shm_name": "/al_airy_left_imu_meta",
+                        "read_mutex_name": "/al_airy_left_imu_rmutex",
+                        "write_lock_name": "/al_airy_left_imu_wlock",
+                        "writer_queue_name": "/al_airy_left_imu_wqueue"
+                    }
+                }
+            },
+            "mod_imu_lidar_3d_right": {
+                "mod_name": "mod_imu_lidar_3d_right",
+                "driver_model": "airy",
+                "driver_version": "v1",
+                "settings": {
+                    "pc_ip": "192.168.10.2",
+                    "imu_ip": "192.168.10.201",
+                    "imu_port": 6689,
+                    "shm": {
+                        "enabled": false,
+                        "data_shm_name": "/al_airy_right_imu_data",
+                        "meta_shm_name": "/al_airy_right_imu_meta",
+                        "read_mutex_name": "/al_airy_right_imu_rmutex",
+                        "write_lock_name": "/al_airy_right_imu_wlock",
+                        "writer_queue_name": "/al_airy_right_imu_wqueue"
+                    }
+                }
+            }
+        },
+        "mod_lidar_": {
+            "mod_lidar_front": {
+                "mod_name": "mod_lidar_front",
+                "driver_model": "rp",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyLidarFront",
+                    "read_hz": 20
+                }
+            },
+            "mod_lidar_rear": {
+                "mod_name": "mod_lidar_rear",
+                "driver_model": "rp",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyLidarRear",
+                    "read_hz": 20
+                }
+            },
+            "mod_lidar_3d_left": {
+                "mod_name": "mod_lidar_3d_left",
+                "driver_model": "airy",
+                "driver_version": "v1",
+                "settings": {
+                    "pc_ip": "192.168.10.2",
+                    "lidar_ip": "192.168.10.200",
+                    "data_port": 6699,
+                    "shm": {
+                        "enabled": false,
+                        "data_shm_name": "/al_airy_left_bundle_data",
+                        "meta_shm_name": "/al_airy_left_bundle_meta",
+                        "read_mutex_name": "/al_airy_left_bundle_rmutex",
+                        "write_lock_name": "/al_airy_left_bundle_wlock",
+                        "writer_queue_name": "/al_airy_left_bundle_wqueue",
+                        "max_points": 100000
+                    }
+                }
+            },
+            "mod_lidar_3d_right": {
+                "mod_name": "mod_lidar_3d_right",
+                "driver_model": "airy",
+                "driver_version": "v1",
+                "settings": {
+                    "pc_ip": "192.168.10.2",
+                    "lidar_ip": "192.168.10.201",
+                    "data_port": 7000,
+                    "shm": {
+                        "enabled": false,
+                        "data_shm_name": "/al_airy_right_bundle_data",
+                        "meta_shm_name": "/al_airy_right_bundle_meta",
+                        "read_mutex_name": "/al_airy_right_bundle_rmutex",
+                        "write_lock_name": "/al_airy_right_bundle_wlock",
+                        "writer_queue_name": "/al_airy_right_bundle_wqueue",
+                        "max_points": 100000
+                    }
+                }
+            }
+        },
+        "mod_tactile_": {
+            "mod_tactile_hand_left_ts": {
+                "mod_name": "mod_tactile_hand_left",
+                "driver_model": "ts",
+                "driver_version": "v1",
+                "device_path": "/dev/ttyTactileHandLeft",
+                "settings": {
+                    "read_hz": 20.0,
+                    "i2c_speed": 400,
+                    "sensor_id_0": 0,
+                    "pca_idx_0": 2,
+                    "sensor_id_1": 1,
+                    "pca_idx_1": 3,
+                    "param_version": 2,
+                    "shm": {
+                        "enabled": true,
+                        "data_shm_name": "/tactile_hand_left_data",
+                        "meta_shm_name": "/tactile_hand_left_meta",
+                        "read_mutex_name": "/tactile_hand_left_rmutex",
+                        "write_lock_name": "/tactile_hand_left_wlock",
+                        "writer_queue_name": "/tactile_hand_left_wqueue"
+                    }
+                }
+            },
+            "mod_tactile_hand_right_ts": {
+                "mod_name": "mod_tactile_hand_right",
+                "driver_model": "ts",
+                "driver_version": "v1",
+                "device_path": "/dev/ttyTactileHandRight",
+                "settings": {
+                    "read_hz": 20.0,
+                    "i2c_speed": 400,
+                    "sensor_id_0": 0,
+                    "pca_idx_0": 2,
+                    "sensor_id_1": 1,
+                    "pca_idx_1": 3,
+                    "param_version": 2,
+                    "shm": {
+                        "enabled": true,
+                        "data_shm_name": "/tactile_hand_right_data",
+                        "meta_shm_name": "/tactile_hand_right_meta",
+                        "read_mutex_name": "/tactile_hand_right_rmutex",
+                        "write_lock_name": "/tactile_hand_right_wlock",
+                        "writer_queue_name": "/tactile_hand_right_wqueue"
+                    }
+                }
+            },
+            "mod_tactile_hand_left_agile": {
+                "mod_name": "mod_tactile_hand_left",
+                "driver_model": "agile",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyTactileHandLeft",
+                    "baudrate": 921600,
+                    "device_id": 17,
+                    "sensor_id": 1,
+                    "read_hz": 1000.0,
+                    "read_mode": 177,
+                    "freq_mode": 161,
+                    "enable_crc_check": true,
+                    "shm": {
+                        "enabled": true,
+                        "data_shm_name": "/tactile_hand_left_data",
+                        "meta_shm_name": "/tactile_hand_left_meta",
+                        "read_mutex_name": "/tactile_hand_left_rmutex",
+                        "write_lock_name": "/tactile_hand_left_wlock",
+                        "writer_queue_name": "/tactile_hand_left_wqueue"
+                    }
+                }
+            },
+            "mod_tactile_hand_right_agile": {
+                "mod_name": "mod_tactile_hand_right",
+                "driver_model": "agile",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyTactileHandRight",
+                    "baudrate": 921600,
+                    "device_id": 17,
+                    "sensor_id": 2,
+                    "read_hz": 1000.0,
+                    "read_mode": 177,
+                    "freq_mode": 161,
+                    "enable_crc_check": true,
+                    "shm": {
+                        "enabled": true,
+                        "data_shm_name": "/tactile_hand_right_data",
+                        "meta_shm_name": "/tactile_hand_right_meta",
+                        "read_mutex_name": "/tactile_hand_right_rmutex",
+                        "write_lock_name": "/tactile_hand_right_wlock",
+                        "writer_queue_name": "/tactile_hand_right_wqueue"
+                    }
+                }
+            }
+        },
+        "mod_force_sensor_": {
+            "mod_force_sensor_hand_left_hangkai": {
+                "mod_name": "mod_force_sensor_hand_left",
+                "driver_model": "hangkai",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyForceSensorHandLeft",
+                    "baudrate": 115200,
+                    "device_id": 1,
+                    "sensor_id": 1,
+                    "read_hz": 500.0,
+                    "enable_crc_check": true,
+                    "shm": {
+                        "enabled": true,
+                        "data_shm_name": "/force_sensor_hand_left_data",
+                        "meta_shm_name": "/force_sensor_hand_left_meta",
+                        "read_mutex_name": "/force_sensor_hand_left_rmutex",
+                        "write_lock_name": "/force_sensor_hand_left_wlock",
+                        "writer_queue_name": "/force_sensor_hand_left_wqueue"
+                    }
+                }
+            },
+            "mod_force_sensor_hand_right_hangkai": {
+                "mod_name": "mod_force_sensor_hand_right",
+                "driver_model": "hangkai",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyForceSensorHandRight",
+                    "baudrate": 115200,
+                    "device_id": 1,
+                    "sensor_id": 2,
+                    "read_hz": 500.0,
+                    "enable_crc_check": true,
+                    "shm": {
+                        "enabled": true,
+                        "data_shm_name": "/force_sensor_hand_right_data",
+                        "meta_shm_name": "/force_sensor_hand_right_meta",
+                        "read_mutex_name": "/force_sensor_hand_right_rmutex",
+                        "write_lock_name": "/force_sensor_hand_right_wlock",
+                        "writer_queue_name": "/force_sensor_hand_right_wqueue"
+                    }
+                }
+            }
+        },
+        "mod_ultrasonic_": {
+            "mod_ultrasonic_left_front": {
+                "mod_name": "mod_ultrasonic_left_front",
+                "driver_model": "dyp",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyUltrasonicLeftFront",
+                    "read_hz": 10,
+                    "work_mode": 2
+                }
+            },
+            "mod_ultrasonic_rear_right": {
+                "mod_name": "mod_ultrasonic_rear_right",
+                "driver_model": "dyp",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyUltrasonicRearRight",
+                    "read_hz": 10,
+                    "work_mode": 2
+                }
+            }
+        },
+        "mod_safeguard_": {
+            "mod_safeguard_main": {
+                "mod_name": "mod_safeguard_main",
+                "driver_model": "sg",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttySafeGuard"
+                }
+            }
+        },
+        "mod_motor_": {
+            "mod_motor_neck": {
+                "mod_name": "mod_motor_neck",
+                "driver_model": "dm",
+                "driver_version": "v1",
+                "settings": {
+                    "selected_interface": "pcan",
+                    "bitrate": 1000000,
+                    "interfaces": {
+                        "pcan": {
+                            "bus_prefix": "PCAN_USBBUS",
+                            "pcan_device_id": null
+                        },
+                        "socketcan": {
+                            "bus_prefix": "can"
+                        }
+                    }
+                },
+                "devices": [
+                    {
+                        "can_id": 25,
+                        "joint_name": "Joint_Neck_Yaw",
+                        "extra_configs": {
+                            "motor_model": "DM4310",
+                            "ctl_mode": 3,
+                            "master_id": 69,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 10.0,
+                            "PMAX": 12.5,
+                            "VMAX": 30.0,
+                            "TMAX": 10.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 26,
+                        "joint_name": "Joint_Neck_Pitch",
+                        "extra_configs": {
+                            "motor_model": "DM4310",
+                            "ctl_mode": 3,
+                            "master_id": 70,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 10.0,
+                            "PMAX": 12.5,
+                            "VMAX": 30.0,
+                            "TMAX": 10.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 27,
+                        "joint_name": "Joint_Neck_Roll",
+                        "extra_configs": {
+                            "motor_model": "DM4310",
+                            "ctl_mode": 3,
+                            "master_id": 71,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 10.0,
+                            "PMAX": 12.5,
+                            "VMAX": 30.0,
+                            "TMAX": 10.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    }
+                ]
+            },
+            "mod_motor_left_arm": {
+                "mod_name": "mod_motor_left_arm",
+                "driver_model": "dm",
+                "driver_version": "v1",
+                "settings": {
+                    "selected_interface": "pcan",
+                    "bitrate": 1000000,
+                    "interfaces": {
+                        "pcan": {
+                            "bus_prefix": "PCAN_USBBUS",
+                            "pcan_device_id": null
+                        },
+                        "socketcan": {
+                            "bus_prefix": "can"
+                        }
+                    }
+                },
+                "devices": [
+                    {
+                        "can_id": 5,
+                        "joint_name": "Joint_Left_Shoulder_Inner",
+                        "extra_configs": {
+                            "motor_model": "DM6248",
+                            "ctl_mode": 3,
+                            "master_id": 53,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 48.0,
+                            "PMAX": 12.566,
+                            "VMAX": 20.0,
+                            "TMAX": 120.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 6,
+                        "joint_name": "Joint_Left_Shoulder_Outer",
+                        "extra_configs": {
+                            "motor_model": "DM6248",
+                            "ctl_mode": 3,
+                            "master_id": 54,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 48.0,
+                            "PMAX": 12.566,
+                            "VMAX": 20.0,
+                            "TMAX": 120.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 7,
+                        "joint_name": "Joint_Left_UpperArm",
+                        "extra_configs": {
+                            "motor_model": "DM6248",
+                            "ctl_mode": 3,
+                            "master_id": 55,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 48.0,
+                            "PMAX": 12.566,
+                            "VMAX": 20.0,
+                            "TMAX": 120.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 8,
+                        "joint_name": "Joint_Left_Elbow",
+                        "extra_configs": {
+                            "motor_model": "DM6248",
+                            "ctl_mode": 3,
+                            "master_id": 56,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 48.0,
+                            "PMAX": 12.566,
+                            "VMAX": 20.0,
+                            "TMAX": 120.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 9,
+                        "joint_name": "Joint_Left_Forearm",
+                        "extra_configs": {
+                            "motor_model": "DM4340",
+                            "ctl_mode": 3,
+                            "master_id": 57,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 40.0,
+                            "PMAX": 12.5,
+                            "VMAX": 10.0,
+                            "TMAX": 28.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 10,
+                        "joint_name": "Joint_Left_Wrist_Upper",
+                        "extra_configs": {
+                            "motor_model": "DM4340",
+                            "ctl_mode": 3,
+                            "master_id": 58,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 40.0,
+                            "PMAX": 12.5,
+                            "VMAX": 10.0,
+                            "TMAX": 28.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 11,
+                        "joint_name": "Joint_Left_Wrist_Lower",
+                        "extra_configs": {
+                            "motor_model": "DM4340",
+                            "ctl_mode": 3,
+                            "master_id": 59,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 40.0,
+                            "PMAX": 12.5,
+                            "VMAX": 10.0,
+                            "TMAX": 28.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    }
+                ]
+            },
+            "mod_motor_right_arm": {
+                "mod_name": "mod_motor_right_arm",
+                "driver_model": "dm",
+                "driver_version": "v1",
+                "settings": {
+                    "selected_interface": "pcan",
+                    "bitrate": 1000000,
+                    "interfaces": {
+                        "pcan": {
+                            "bus_prefix": "PCAN_USBBUS",
+                            "pcan_device_id": null
+                        },
+                        "socketcan": {
+                            "bus_prefix": "can"
+                        }
+                    }
+                },
+                "devices": [
+                    {
+                        "can_id": 13,
+                        "joint_name": "Joint_Right_Shoulder_Inner",
+                        "extra_configs": {
+                            "motor_model": "DM6248",
+                            "ctl_mode": 3,
+                            "master_id": 61,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 48.0,
+                            "PMAX": 12.566,
+                            "VMAX": 20.0,
+                            "TMAX": 120.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 14,
+                        "joint_name": "Joint_Right_Shoulder_Outer",
+                        "extra_configs": {
+                            "motor_model": "DM6248",
+                            "ctl_mode": 3,
+                            "master_id": 62,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 48.0,
+                            "PMAX": 12.566,
+                            "VMAX": 20.0,
+                            "TMAX": 120.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 15,
+                        "joint_name": "Joint_Right_UpperArm",
+                        "extra_configs": {
+                            "motor_model": "DM6248",
+                            "ctl_mode": 3,
+                            "master_id": 63,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 48.0,
+                            "PMAX": 12.566,
+                            "VMAX": 20.0,
+                            "TMAX": 120.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 16,
+                        "joint_name": "Joint_Right_Elbow",
+                        "extra_configs": {
+                            "motor_model": "DM6248",
+                            "ctl_mode": 3,
+                            "master_id": 64,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 48.0,
+                            "PMAX": 12.566,
+                            "VMAX": 20.0,
+                            "TMAX": 120.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 17,
+                        "joint_name": "Joint_Right_Forearm",
+                        "extra_configs": {
+                            "motor_model": "DM4340",
+                            "ctl_mode": 3,
+                            "master_id": 65,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 40.0,
+                            "PMAX": 12.5,
+                            "VMAX": 10.0,
+                            "TMAX": 28.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 18,
+                        "joint_name": "Joint_Right_Wrist_Upper",
+                        "extra_configs": {
+                            "motor_model": "DM4340",
+                            "ctl_mode": 3,
+                            "master_id": 66,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 40.0,
+                            "PMAX": 12.5,
+                            "VMAX": 10.0,
+                            "TMAX": 28.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 19,
+                        "joint_name": "Joint_Right_Wrist_Lower",
+                        "extra_configs": {
+                            "motor_model": "DM4340",
+                            "ctl_mode": 3,
+                            "master_id": 67,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 40.0,
+                            "PMAX": 12.5,
+                            "VMAX": 10.0,
+                            "TMAX": 28.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    }
+                ]
+            },
+            "mod_motor_waist-leg": {
+                "mod_name": "mod_motor_waist-leg",
+                "driver_model": "eu",
+                "driver_version": "v2",
+                "settings": {
+                    "selected_interface": "pcan",
+                    "bitrate": 1000000,
+                    "sync_period_s": 0.02,
+                    "producer_heartbeat_time_ms": 1000,
+                    "interfaces": {
+                        "pcan": {
+                            "bus_prefix": "PCAN_USBBUS",
+                            "pcan_device_id": null
+                        },
+                        "socketcan": {
+                            "bus_prefix": "can"
+                        }
+                    }
+                },
+                "devices": [
+                    {
+                        "can_id": 21,
+                        "joint_name": "Joint_Waist_Yaw",
+                        "extra_configs": {
+                            "motor_model": "PH20",
+                            "adc_conversion": 0.013427734,
+                            "torque_constant": 14.9072,
+                            "ctl_mode": 9,
+                            "angle_offset": 0,
+                            "ReductionRatio": 121,
+                            "positionLimitEnabled": 0,
+                            "blockTorque": 1000
+                        }
+                    },
+                    {
+                        "can_id": 22,
+                        "joint_name": "Joint_Waist_Pitch",
+                        "extra_configs": {
+                            "motor_model": "PH20",
+                            "adc_conversion": 0.013427734,
+                            "torque_constant": 14.9072,
+                            "ctl_mode": 9,
+                            "angle_offset": 0,
+                            "ReductionRatio": 121,
+                            "positionLimitEnabled": 0,
+                            "blockTorque": 1000
+                        }
+                    },
+                    {
+                        "can_id": 23,
+                        "joint_name": "Joint_Knee",
+                        "extra_configs": {
+                            "motor_model": "PH25",
+                            "adc_conversion": 0.013427734,
+                            "torque_constant": 13.2979,
+                            "ctl_mode": 9,
+                            "angle_offset": 0,
+                            "ReductionRatio": 121,
+                            "positionLimitEnabled": 0,
+                            "blockTorque": 2000
+                        }
+                    },
+                    {
+                        "can_id": 24,
+                        "joint_name": "Joint_Ankle",
+                        "extra_configs": {
+                            "motor_model": "PH25",
+                            "adc_conversion": 0.013427734,
+                            "torque_constant": 13.2979,
+                            "ctl_mode": 9,
+                            "angle_offset": 0,
+                            "ReductionRatio": 121,
+                            "positionLimitEnabled": 0,
+                            "blockTorque": 2000
+                        }
+                    }
+                ]
+            },
+            "mod_motor_gv": {
+                "mod_name": "mod_motor_gv",
+                "driver_model": "dm",
+                "driver_version": "v1",
+                "settings": {
+                    "selected_interface": "pcan",
+                    "bitrate": 1000000,
+                    "interfaces": {
+                        "pcan": {
+                            "bus_prefix": "PCAN_USBBUS",
+                            "pcan_device_id": null
+                        },
+                        "socketcan": {
+                            "bus_prefix": "can"
+                        }
+                    }
+                },
+                "devices": [
+                    {
+                        "can_id": 1,
+                        "joint_name": "Joint_Ground_Vehicle_Front_Left",
+                        "extra_configs": {
+                            "motor_model": "DM8006",
+                            "ctl_mode": 3,
+                            "master_id": 49,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 21,
+                            "gear_ratio": 6.0,
+                            "PMAX": 12.5,
+                            "VMAX": 45.0,
+                            "TMAX": 20.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 2,
+                        "joint_name": "Joint_Ground_Vehicle_Front_Right",
+                        "extra_configs": {
+                            "motor_model": "DM8006",
+                            "ctl_mode": 3,
+                            "master_id": 50,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 21,
+                            "gear_ratio": 6.0,
+                            "PMAX": 12.5,
+                            "VMAX": 45.0,
+                            "TMAX": 20.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 3,
+                        "joint_name": "Joint_Ground_Vehicle_Rear_Right",
+                        "extra_configs": {
+                            "motor_model": "DM8006",
+                            "ctl_mode": 3,
+                            "master_id": 51,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 21,
+                            "gear_ratio": 6.0,
+                            "PMAX": 12.5,
+                            "VMAX": 45.0,
+                            "TMAX": 20.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    },
+                    {
+                        "can_id": 4,
+                        "joint_name": "Joint_Ground_Vehicle_Rear_Left",
+                        "extra_configs": {
+                            "motor_model": "DM8006",
+                            "ctl_mode": 3,
+                            "master_id": 52,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 21,
+                            "gear_ratio": 6.0,
+                            "PMAX": 12.5,
+                            "VMAX": 45.0,
+                            "TMAX": 20.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    }
+                ]
+            }
+        },
+        "mod_eef_": {
+            "mod_eef_dexteroushand_left_ro": {
+                "mod_name": "mod_eef_dexteroushand_left",
+                "driver_model": "ro",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyLeftHand",
+                    "node_id": 2,
+                    "dof_count": 6
+                },
+                "devices": {
+                    "Joint_Left_Thumb": {
+                        "index": 0
+                    },
+                    "Joint_Left_Index": {
+                        "index": 1
+                    },
+                    "Joint_Left_Middle": {
+                        "index": 2
+                    },
+                    "Joint_Left_Ring": {
+                        "index": 3
+                    },
+                    "Joint_Left_Little": {
+                        "index": 4
+                    },
+                    "Joint_Left_Thumb_Root": {
+                        "index": 5
+                    }
+                }
+            },
+            "mod_eef_dexteroushand_right_ro": {
+                "mod_name": "mod_eef_dexteroushand_right",
+                "driver_model": "ro",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyRightHand",
+                    "node_id": 2,
+                    "dof_count": 6
+                },
+                "devices": {
+                    "Joint_Right_Thumb": {
+                        "index": 0
+                    },
+                    "Joint_Right_Index": {
+                        "index": 1
+                    },
+                    "Joint_Right_Middle": {
+                        "index": 2
+                    },
+                    "Joint_Right_Ring": {
+                        "index": 3
+                    },
+                    "Joint_Right_Little": {
+                        "index": 4
+                    },
+                    "Joint_Right_Thumb_Root": {
+                        "index": 5
+                    }
+                }
+            },
+            "mod_eef_dexteroushand_left_inspire": {
+                "mod_name": "mod_eef_dexteroushand_left",
+                "driver_model": "inspire",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyLeftHand",
+                    "node_id": 1,
+                    "dof_count": 6
+                },
+                "devices": {
+                    "Joint_Left_Thumb": {
+                        "index": 4
+                    },
+                    "Joint_Left_Index": {
+                        "index": 3
+                    },
+                    "Joint_Left_Middle": {
+                        "index": 2
+                    },
+                    "Joint_Left_Ring": {
+                        "index": 1
+                    },
+                    "Joint_Left_Little": {
+                        "index": 0
+                    },
+                    "Joint_Left_Thumb_Root": {
+                        "index": 5
+                    }
+                }
+            },
+            "mod_eef_dexteroushand_right_inspire": {
+                "mod_name": "mod_eef_dexteroushand_right",
+                "driver_model": "inspire",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyRightHand",
+                    "node_id": 1,
+                    "dof_count": 6
+                },
+                "devices": {
+                    "Joint_Right_Thumb": {
+                        "index": 4
+                    },
+                    "Joint_Right_Index": {
+                        "index": 3
+                    },
+                    "Joint_Right_Middle": {
+                        "index": 2
+                    },
+                    "Joint_Right_Ring": {
+                        "index": 1
+                    },
+                    "Joint_Right_Little": {
+                        "index": 0
+                    },
+                    "Joint_Right_Thumb_Root": {
+                        "index": 5
+                    }
+                }
+            },
+            "mod_eef_dexteroushand_left_leadtron": {
+                "mod_name": "mod_eef_dexteroushand_left",
+                "driver_model": "leadtron",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyLeftHand",
+                    "node_id": 1,
+                    "dof_count": 6,
+                    "enable_sensor": 0
+                },
+                "devices": {
+                    "Joint_Left_Thumb": {
+                        "index": 4
+                    },
+                    "Joint_Left_Index": {
+                        "index": 3
+                    },
+                    "Joint_Left_Middle": {
+                        "index": 2
+                    },
+                    "Joint_Left_Ring": {
+                        "index": 1
+                    },
+                    "Joint_Left_Little": {
+                        "index": 0
+                    },
+                    "Joint_Left_Thumb_Root": {
+                        "index": 5
+                    }
+                }
+            },
+            "mod_eef_dexteroushand_right_leadtron": {
+                "mod_name": "mod_eef_dexteroushand_right",
+                "driver_model": "leadtron",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyRightHand",
+                    "node_id": 1,
+                    "dof_count": 6,
+                    "enable_sensor": 0
+                },
+                "devices": {
+                    "Joint_Right_Thumb": {
+                        "index": 4
+                    },
+                    "Joint_Right_Index": {
+                        "index": 3
+                    },
+                    "Joint_Right_Middle": {
+                        "index": 2
+                    },
+                    "Joint_Right_Ring": {
+                        "index": 1
+                    },
+                    "Joint_Right_Little": {
+                        "index": 0
+                    },
+                    "Joint_Right_Thumb_Root": {
+                        "index": 5
+                    }
+                }
+            },
+            "mod_eef_dexteroushand_left_linker": {
+                "mod_name": "mod_eef_dexteroushand_left",
+                "driver_model": "linker",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyLeftHand",
+                    "baudrate": 256000,
+                    "node_id": 1,
+                    "max_speed": 128,
+                    "current_threshold": 128,
+                    "current_count_threshold": 10,
+                    "dof_count": 20
+                },
+                "devices": {
+                    "Joint_Left_Thumb_Pitch": {
+                        "index": 0,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Index_Pitch": {
+                        "index": 1,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Middle_Pitch": {
+                        "index": 2,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Ring_Pitch": {
+                        "index": 3,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Little_Pitch": {
+                        "index": 4,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Thumb_Yaw": {
+                        "index": 5,
+                        "default_pos": 500
+                    },
+                    "Joint_Left_Index_Yaw": {
+                        "index": 6,
+                        "default_pos": 500
+                    },
+                    "Joint_Left_Middle_Yaw": {
+                        "index": 7,
+                        "default_pos": 500
+                    },
+                    "Joint_Left_Ring_Yaw": {
+                        "index": 8,
+                        "default_pos": 500
+                    },
+                    "Joint_Left_Little_Yaw": {
+                        "index": 9,
+                        "default_pos": 500
+                    },
+                    "Joint_Left_Thumb_Roll": {
+                        "index": 10,
+                        "default_pos": 900
+                    },
+                    "Joint_Left_Index_Roll": {
+                        "index": 11,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Middle_Roll": {
+                        "index": 12,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Ring_Roll": {
+                        "index": 13,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Little_Roll": {
+                        "index": 14,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Thumb_Tip": {
+                        "index": 15,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Index_Tip": {
+                        "index": 16,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Middle_Tip": {
+                        "index": 17,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Ring_Tip": {
+                        "index": 18,
+                        "default_pos": 1000
+                    },
+                    "Joint_Left_Little_Tip": {
+                        "index": 19,
+                        "default_pos": 1000
+                    }
+                }
+            },
+            "mod_eef_dexteroushand_right_linker": {
+                "mod_name": "mod_eef_dexteroushand_right",
+                "driver_model": "linker",
+                "driver_version": "v1",
+                "settings": {
+                    "port": "/dev/ttyRightHand",
+                    "baudrate": 256000,
+                    "node_id": 1,
+                    "max_speed": 128,
+                    "current_threshold": 128,
+                    "current_count_threshold": 10,
+                    "dof_count": 20
+                },
+                "devices": {
+                    "Joint_Right_Thumb_Pitch": {
+                        "index": 0,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Index_Pitch": {
+                        "index": 1,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Middle_Pitch": {
+                        "index": 2,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Ring_Pitch": {
+                        "index": 3,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Little_Pitch": {
+                        "index": 4,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Thumb_Yaw": {
+                        "index": 5,
+                        "default_pos": 500
+                    },
+                    "Joint_Right_Index_Yaw": {
+                        "index": 6,
+                        "default_pos": 500
+                    },
+                    "Joint_Right_Middle_Yaw": {
+                        "index": 7,
+                        "default_pos": 500
+                    },
+                    "Joint_Right_Ring_Yaw": {
+                        "index": 8,
+                        "default_pos": 500
+                    },
+                    "Joint_Right_Little_Yaw": {
+                        "index": 9,
+                        "default_pos": 500
+                    },
+                    "Joint_Right_Thumb_Roll": {
+                        "index": 10,
+                        "default_pos": 900
+                    },
+                    "Joint_Right_Index_Roll": {
+                        "index": 11,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Middle_Roll": {
+                        "index": 12,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Ring_Roll": {
+                        "index": 13,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Little_Roll": {
+                        "index": 14,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Thumb_Tip": {
+                        "index": 15,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Index_Tip": {
+                        "index": 16,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Middle_Tip": {
+                        "index": 17,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Ring_Tip": {
+                        "index": 18,
+                        "default_pos": 1000
+                    },
+                    "Joint_Right_Little_Tip": {
+                        "index": 19,
+                        "default_pos": 1000
+                    }
+                }
+            },
+            "mod_eef_gripper_left_dm": {
+                "mod_name": "mod_eef_gripper_left",
+                "share_bus_with": "mod_motor_left_arm",
+                "driver_model": "dm",
+                "driver_version": "v1",
+                "settings": {
+                    "selected_interface": "pcan",
+                    "bitrate": 1000000,
+                    "interfaces": {
+                        "pcan": {
+                            "bus_prefix": "PCAN_USBBUS",
+                            "pcan_device_id": null
+                        },
+                        "socketcan": {
+                            "bus_prefix": "can"
+                        }
+                    }
+                },
+                "devices": [
+                    {
+                        "can_id": 12,
+                        "joint_name": "Joint_Left_Gripper",
+                        "extra_configs": {
+                            "motor_model": "DM4310",
+                            "ctl_mode": 1,
+                            "master_id": 60,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 10.0,
+                            "PMAX": 12.5,
+                            "VMAX": 30.0,
+                            "TMAX": 10.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    }
+                ]
+            },
+            "mod_eef_gripper_right_dm": {
+                "mod_name": "mod_eef_gripper_right",
+                "share_bus_with": "mod_motor_right_arm",
+                "driver_model": "dm",
+                "driver_version": "v1",
+                "settings": {
+                    "selected_interface": "pcan",
+                    "bitrate": 1000000,
+                    "interfaces": {
+                        "pcan": {
+                            "bus_prefix": "PCAN_USBBUS",
+                            "pcan_device_id": null
+                        },
+                        "socketcan": {
+                            "bus_prefix": "can"
+                        }
+                    }
+                },
+                "devices": [
+                    {
+                        "can_id": 20,
+                        "joint_name": "Joint_Right_Gripper",
+                        "extra_configs": {
+                            "motor_model": "DM4310",
+                            "ctl_mode": 1,
+                            "master_id": 68,
+                            "acc": 2.0,
+                            "dec": -2.0,
+                            "max_speed": 600.0,
+                            "hardware_ver": 1445998643,
+                            "software_ver": 0,
+                            "sub_ver": 51,
+                            "NPP": 14,
+                            "gear_ratio": 10.0,
+                            "PMAX": 12.5,
+                            "VMAX": 30.0,
+                            "TMAX": 10.0,
+                            "POS_KP_MAX": 500,
+                            "POS_KP_MIN": 0,
+                            "POS_KD_MAX": 5,
+                            "POS_KD_MIN": 0,
+                            "I_BW": 1000.0,
+                            "KP_VEL": 0.004057577811181545,
+                            "KI_VEL": 0.015707960352301598,
+                            "KP_POS": 54.0,
+                            "KI_POS": 0.0,
+                            "pos_offset": 0,
+                            "direction": 1.0
+                        }
+                    }
+                ]
+            }
+        }
+    }
+}

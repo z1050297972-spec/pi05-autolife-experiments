@@ -1,0 +1,656 @@
+{
+  "stage": "2.3",
+  "overall_status": "PASS",
+  "reference": "pad_bbox_center",
+  "urdf_path": "/home/shawn/Desktop/pi0.5微调实验记录/autolife_s2_urdf/descriptions/urdfs/robot_v2_2.urdf",
+  "onboard_sha256_all_matched": true,
+  "constant_vs_live_urdf_max_diff_m": 0.0,
+  "fixed_tcp_opening_note": {
+    "neutral_reference": "pad_bbox_center",
+    "autolife_4bar_retraction_at_45mm_mm": -3.268,
+    "autolife_4bar_retraction_at_90mm_mm": -18.089,
+    "pika_linear_rail_retraction_mm": 0.0
+  },
+  "arms": {
+    "left": {
+      "status": "PASS",
+      "wrist_link": "Link_Left_Wrist_Lower_to_Gripper",
+      "T_robot_from_canonical": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.22907424175898206
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0,
+          -0.00015571863955842532
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          -0.030346590809375563
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "T_pika_from_canonical": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "pika_translation_meta": {
+        "source": "nominal_zero_pending_pivot",
+        "status": "PENDING_PIVOT_CAPTURE",
+        "reference": "pad_bbox_center",
+        "note": "驱动已内置 (+172, 0, -76) mm；实机 Pivot 采集完成后传入 --pika-pivot-{left,right} 无缝热替换。"
+      },
+      "in_place_90deg_yaw_reach": {
+        "side": "left",
+        "axis_E": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "angle_deg": 90.0,
+        "n_steps": 90,
+        "status": "PASS",
+        "max_fingertip_pos_err_m": 6.206335383118183e-17,
+        "max_fingertip_pos_err_mm": 6.206335383118183e-14,
+        "max_fingertip_rot_err_deg": 0.0,
+        "wrist_arc_radius_mm": 231.0756,
+        "max_wrist_arc_radius_err_m": 1.942890293094024e-16,
+        "max_wrist_axial_drift_m": 6.938893903907228e-17,
+        "wrist_end_chord_mm": 326.7902,
+        "wrist_end_chord_expected_mm": 326.7902,
+        "max_wrist_chord_err_m": 2.220446049250313e-16,
+        "ablations_at_end_angle": {
+          "full_stage_2_3_aligned": {
+            "fingertip_pos_err_mm": 0.0,
+            "fingertip_pos_err_m": 0.0,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 326.79
+          },
+          "naive_unaligned_I4": {
+            "fingertip_pos_err_mm": 323.96,
+            "fingertip_pos_err_m": 0.3239599743355565,
+            "fingertip_rot_err_deg": 120.0,
+            "wrist_disp_mm": 0.0
+          },
+          "rotation_only_no_translation": {
+            "fingertip_pos_err_mm": 326.79,
+            "fingertip_pos_err_m": 0.3267902195941738,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "forward_x_only_no_lateral_eccentricity": {
+            "fingertip_pos_err_mm": 42.917,
+            "fingertip_pos_err_m": 0.04291656029440559,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 323.96
+          }
+        }
+      },
+      "in_place_90deg_pitch_reach": {
+        "side": "left",
+        "axis_E": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "angle_deg": 90.0,
+        "n_steps": 30,
+        "status": "PASS",
+        "max_fingertip_pos_err_m": 1.2412670766236366e-16,
+        "max_fingertip_pos_err_mm": 1.2412670766236365e-13,
+        "max_fingertip_rot_err_deg": 0.0,
+        "wrist_arc_radius_mm": 229.0743,
+        "max_wrist_arc_radius_err_m": 2.220446049250313e-16,
+        "max_wrist_axial_drift_m": 3.122502256758253e-17,
+        "wrist_end_chord_mm": 323.96,
+        "wrist_end_chord_expected_mm": 323.96,
+        "max_wrist_chord_err_m": 2.220446049250313e-16,
+        "ablations_at_end_angle": {
+          "full_stage_2_3_aligned": {
+            "fingertip_pos_err_mm": 0.0,
+            "fingertip_pos_err_m": 0.0,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 323.96
+          },
+          "naive_unaligned_I4": {
+            "fingertip_pos_err_mm": 326.79,
+            "fingertip_pos_err_m": 0.3267902195941738,
+            "fingertip_rot_err_deg": 120.0,
+            "wrist_disp_mm": 0.0
+          },
+          "rotation_only_no_translation": {
+            "fingertip_pos_err_mm": 323.96,
+            "fingertip_pos_err_m": 0.3239599743355565,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "forward_x_only_no_lateral_eccentricity": {
+            "fingertip_pos_err_mm": 0.22,
+            "fingertip_pos_err_m": 0.00022021941197774173,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 323.96
+          }
+        }
+      },
+      "in_place_90deg_roll_reach": {
+        "side": "left",
+        "axis_E": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "angle_deg": 90.0,
+        "n_steps": 30,
+        "status": "PASS",
+        "max_fingertip_pos_err_m": 1.2719202621569003e-16,
+        "max_fingertip_pos_err_mm": 1.2719202621569003e-13,
+        "max_fingertip_rot_err_deg": 0.0,
+        "wrist_arc_radius_mm": 30.347,
+        "max_wrist_arc_radius_err_m": 1.0061396160665481e-16,
+        "max_wrist_axial_drift_m": 5.551115123125783e-17,
+        "wrist_end_chord_mm": 42.9171,
+        "wrist_end_chord_expected_mm": 42.9171,
+        "max_wrist_chord_err_m": 1.1102230246251565e-16,
+        "ablations_at_end_angle": {
+          "full_stage_2_3_aligned": {
+            "fingertip_pos_err_mm": 0.0,
+            "fingertip_pos_err_m": 1.2412670766236366e-16,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 42.917
+          },
+          "naive_unaligned_I4": {
+            "fingertip_pos_err_mm": 42.917,
+            "fingertip_pos_err_m": 0.04291712530089546,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "rotation_only_no_translation": {
+            "fingertip_pos_err_mm": 42.917,
+            "fingertip_pos_err_m": 0.04291712530089546,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "forward_x_only_no_lateral_eccentricity": {
+            "fingertip_pos_err_mm": 42.917,
+            "fingertip_pos_err_m": 0.04291712530089546,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          }
+        }
+      },
+      "in_place_90deg_yaw_q_zero": {
+        "side": "left",
+        "axis_E": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "angle_deg": 90.0,
+        "n_steps": 30,
+        "status": "PASS",
+        "max_fingertip_pos_err_m": 2.7755576442809514e-17,
+        "max_fingertip_pos_err_mm": 2.7755576442809513e-14,
+        "max_fingertip_rot_err_deg": 0.0,
+        "wrist_arc_radius_mm": 231.0756,
+        "max_wrist_arc_radius_err_m": 1.942890293094024e-16,
+        "max_wrist_axial_drift_m": 1.3552527156068805e-19,
+        "wrist_end_chord_mm": 326.7902,
+        "wrist_end_chord_expected_mm": 326.7902,
+        "max_wrist_chord_err_m": 2.7755575615628914e-16,
+        "ablations_at_end_angle": {
+          "full_stage_2_3_aligned": {
+            "fingertip_pos_err_mm": 0.0,
+            "fingertip_pos_err_m": 1.3552527156068805e-20,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 326.79
+          },
+          "naive_unaligned_I4": {
+            "fingertip_pos_err_mm": 323.96,
+            "fingertip_pos_err_m": 0.32395997433555646,
+            "fingertip_rot_err_deg": 120.0,
+            "wrist_disp_mm": 0.0
+          },
+          "rotation_only_no_translation": {
+            "fingertip_pos_err_mm": 326.79,
+            "fingertip_pos_err_m": 0.3267902195941737,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "forward_x_only_no_lateral_eccentricity": {
+            "fingertip_pos_err_mm": 42.917,
+            "fingertip_pos_err_m": 0.04291656029440563,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 323.96
+          }
+        }
+      },
+      "in_place_90deg_yaw_arbitrary_3d_base": {
+        "side": "left",
+        "axis_E": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "angle_deg": 90.0,
+        "n_steps": 30,
+        "status": "PASS",
+        "max_fingertip_pos_err_m": 1.3877787807814457e-17,
+        "max_fingertip_pos_err_mm": 1.3877787807814457e-14,
+        "max_fingertip_rot_err_deg": 0.0,
+        "wrist_arc_radius_mm": 231.0756,
+        "max_wrist_arc_radius_err_m": 1.1102230246251565e-16,
+        "max_wrist_axial_drift_m": 8.326672684688674e-17,
+        "wrist_end_chord_mm": 326.7902,
+        "wrist_end_chord_expected_mm": 326.7902,
+        "max_wrist_chord_err_m": 9.020562075079397e-17,
+        "ablations_at_end_angle": {
+          "full_stage_2_3_aligned": {
+            "fingertip_pos_err_mm": 0.0,
+            "fingertip_pos_err_m": 0.0,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 326.79
+          },
+          "naive_unaligned_I4": {
+            "fingertip_pos_err_mm": 323.96,
+            "fingertip_pos_err_m": 0.3239599743355566,
+            "fingertip_rot_err_deg": 120.0,
+            "wrist_disp_mm": 0.0
+          },
+          "rotation_only_no_translation": {
+            "fingertip_pos_err_mm": 326.79,
+            "fingertip_pos_err_m": 0.326790219594174,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "forward_x_only_no_lateral_eccentricity": {
+            "fingertip_pos_err_mm": 42.917,
+            "fingertip_pos_err_m": 0.0429165602944056,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 323.96
+          }
+        }
+      },
+      "group_laws": {
+        "general_6dof_tcp_pos_err_m": 0.0,
+        "general_6dof_tcp_rot_err_deg": 0.0,
+        "composition_pos_err_m": 0.0,
+        "composition_rot_err_deg": 2.8554024364675276e-15,
+        "inverse_roundtrip_pos_err_m": 0.0,
+        "inverse_roundtrip_rot_err_deg": 1.3353580334172555e-15
+      }
+    },
+    "right": {
+      "status": "PASS",
+      "wrist_link": "Link_Right_Wrist_Lower_to_Gripper",
+      "T_robot_from_canonical": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.22907953667163328
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0,
+          3.4392409222535475e-07
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          -0.030349602039538143
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "T_pika_from_canonical": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "pika_translation_meta": {
+        "source": "nominal_zero_pending_pivot",
+        "status": "PENDING_PIVOT_CAPTURE",
+        "reference": "pad_bbox_center",
+        "note": "驱动已内置 (+172, 0, -76) mm；实机 Pivot 采集完成后传入 --pika-pivot-{left,right} 无缝热替换。"
+      },
+      "in_place_90deg_yaw_reach": {
+        "side": "right",
+        "axis_E": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "angle_deg": 90.0,
+        "n_steps": 90,
+        "status": "PASS",
+        "max_fingertip_pos_err_m": 2.7755575615628914e-17,
+        "max_fingertip_pos_err_mm": 2.7755575615628914e-14,
+        "max_fingertip_rot_err_deg": 0.0,
+        "wrist_arc_radius_mm": 231.0812,
+        "max_wrist_arc_radius_err_m": 1.942890293094024e-16,
+        "max_wrist_axial_drift_m": 7.209510342643137e-17,
+        "wrist_end_chord_mm": 326.7982,
+        "wrist_end_chord_expected_mm": 326.7982,
+        "max_wrist_chord_err_m": 2.220446049250313e-16,
+        "ablations_at_end_angle": {
+          "full_stage_2_3_aligned": {
+            "fingertip_pos_err_mm": 0.0,
+            "fingertip_pos_err_m": 0.0,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 326.798
+          },
+          "naive_unaligned_I4": {
+            "fingertip_pos_err_mm": 323.967,
+            "fingertip_pos_err_m": 0.3239673876235335,
+            "fingertip_rot_err_deg": 120.0,
+            "wrist_disp_mm": 0.0
+          },
+          "rotation_only_no_translation": {
+            "fingertip_pos_err_mm": 326.798,
+            "fingertip_pos_err_m": 0.32679820215432165,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "forward_x_only_no_lateral_eccentricity": {
+            "fingertip_pos_err_mm": 42.921,
+            "fingertip_pos_err_m": 0.042920818816940924,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 323.967
+          }
+        }
+      },
+      "in_place_90deg_pitch_reach": {
+        "side": "right",
+        "axis_E": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "angle_deg": 90.0,
+        "n_steps": 30,
+        "status": "PASS",
+        "max_fingertip_pos_err_m": 1.1102230246251565e-16,
+        "max_fingertip_pos_err_mm": 1.1102230246251565e-13,
+        "max_fingertip_rot_err_deg": 0.0,
+        "wrist_arc_radius_mm": 229.0795,
+        "max_wrist_arc_radius_err_m": 1.942890293094024e-16,
+        "max_wrist_axial_drift_m": 2.7755575615628914e-17,
+        "wrist_end_chord_mm": 323.9674,
+        "wrist_end_chord_expected_mm": 323.9674,
+        "max_wrist_chord_err_m": 1.6653345369377348e-16,
+        "ablations_at_end_angle": {
+          "full_stage_2_3_aligned": {
+            "fingertip_pos_err_mm": 0.0,
+            "fingertip_pos_err_m": 0.0,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 323.967
+          },
+          "naive_unaligned_I4": {
+            "fingertip_pos_err_mm": 326.798,
+            "fingertip_pos_err_m": 0.32679820215432165,
+            "fingertip_rot_err_deg": 120.0,
+            "wrist_disp_mm": 0.0
+          },
+          "rotation_only_no_translation": {
+            "fingertip_pos_err_mm": 323.967,
+            "fingertip_pos_err_m": 0.3239673876235335,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "forward_x_only_no_lateral_eccentricity": {
+            "fingertip_pos_err_mm": 0.0,
+            "fingertip_pos_err_m": 4.863821155714842e-07,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 323.967
+          }
+        }
+      },
+      "in_place_90deg_roll_reach": {
+        "side": "right",
+        "axis_E": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "angle_deg": 90.0,
+        "n_steps": 30,
+        "status": "PASS",
+        "max_fingertip_pos_err_m": 1.1443916996305594e-16,
+        "max_fingertip_pos_err_mm": 1.1443916996305594e-13,
+        "max_fingertip_rot_err_deg": 0.0,
+        "wrist_arc_radius_mm": 30.3496,
+        "max_wrist_arc_radius_err_m": 1.214306433183765e-16,
+        "max_wrist_axial_drift_m": 5.551115123125783e-17,
+        "wrist_end_chord_mm": 42.9208,
+        "wrist_end_chord_expected_mm": 42.9208,
+        "max_wrist_chord_err_m": 1.0061396160665481e-16,
+        "ablations_at_end_angle": {
+          "full_stage_2_3_aligned": {
+            "fingertip_pos_err_mm": 0.0,
+            "fingertip_pos_err_m": 1.1102230246251565e-16,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 42.921
+          },
+          "naive_unaligned_I4": {
+            "fingertip_pos_err_mm": 42.921,
+            "fingertip_pos_err_m": 0.04292081881969683,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "rotation_only_no_translation": {
+            "fingertip_pos_err_mm": 42.921,
+            "fingertip_pos_err_m": 0.04292081881969683,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "forward_x_only_no_lateral_eccentricity": {
+            "fingertip_pos_err_mm": 42.921,
+            "fingertip_pos_err_m": 0.04292081881969683,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          }
+        }
+      },
+      "in_place_90deg_yaw_q_zero": {
+        "side": "right",
+        "axis_E": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "angle_deg": 90.0,
+        "n_steps": 30,
+        "status": "PASS",
+        "max_fingertip_pos_err_m": 1.1443916996383962e-16,
+        "max_fingertip_pos_err_mm": 1.1443916996383963e-13,
+        "max_fingertip_rot_err_deg": 0.0,
+        "wrist_arc_radius_mm": 231.0812,
+        "max_wrist_arc_radius_err_m": 1.942890293094024e-16,
+        "max_wrist_axial_drift_m": 7.411538288475128e-22,
+        "wrist_end_chord_mm": 326.7982,
+        "wrist_end_chord_expected_mm": 326.7982,
+        "max_wrist_chord_err_m": 2.498001805406602e-16,
+        "ablations_at_end_angle": {
+          "full_stage_2_3_aligned": {
+            "fingertip_pos_err_mm": 0.0,
+            "fingertip_pos_err_m": 2.775557561886009e-17,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 326.798
+          },
+          "naive_unaligned_I4": {
+            "fingertip_pos_err_mm": 323.967,
+            "fingertip_pos_err_m": 0.32396738762353344,
+            "fingertip_rot_err_deg": 120.0,
+            "wrist_disp_mm": 0.0
+          },
+          "rotation_only_no_translation": {
+            "fingertip_pos_err_mm": 326.798,
+            "fingertip_pos_err_m": 0.3267982021543217,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "forward_x_only_no_lateral_eccentricity": {
+            "fingertip_pos_err_mm": 42.921,
+            "fingertip_pos_err_m": 0.04292081881694091,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 323.967
+          }
+        }
+      },
+      "in_place_90deg_yaw_arbitrary_3d_base": {
+        "side": "right",
+        "axis_E": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "angle_deg": 90.0,
+        "n_steps": 30,
+        "status": "PASS",
+        "max_fingertip_pos_err_m": 1.1102230246251565e-16,
+        "max_fingertip_pos_err_mm": 1.1102230246251565e-13,
+        "max_fingertip_rot_err_deg": 0.0,
+        "wrist_arc_radius_mm": 231.0812,
+        "max_wrist_arc_radius_err_m": 8.326672684688674e-17,
+        "max_wrist_axial_drift_m": 9.020562075079397e-17,
+        "wrist_end_chord_mm": 326.7982,
+        "wrist_end_chord_expected_mm": 326.7982,
+        "max_wrist_chord_err_m": 1.1102230246251565e-16,
+        "ablations_at_end_angle": {
+          "full_stage_2_3_aligned": {
+            "fingertip_pos_err_mm": 0.0,
+            "fingertip_pos_err_m": 0.0,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 326.798
+          },
+          "naive_unaligned_I4": {
+            "fingertip_pos_err_mm": 323.967,
+            "fingertip_pos_err_m": 0.32396738762353366,
+            "fingertip_rot_err_deg": 120.0,
+            "wrist_disp_mm": 0.0
+          },
+          "rotation_only_no_translation": {
+            "fingertip_pos_err_mm": 326.798,
+            "fingertip_pos_err_m": 0.32679820215432187,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 0.0
+          },
+          "forward_x_only_no_lateral_eccentricity": {
+            "fingertip_pos_err_mm": 42.921,
+            "fingertip_pos_err_m": 0.042920818816940993,
+            "fingertip_rot_err_deg": 0.0,
+            "wrist_disp_mm": 323.967
+          }
+        }
+      },
+      "group_laws": {
+        "general_6dof_tcp_pos_err_m": 0.0,
+        "general_6dof_tcp_rot_err_deg": 0.0,
+        "composition_pos_err_m": 1.2412670766236366e-16,
+        "composition_rot_err_deg": 3.519011896867606e-15,
+        "inverse_roundtrip_pos_err_m": 1.1102230246251565e-16,
+        "inverse_roundtrip_rot_err_deg": 1.1791565226795878e-15
+      }
+    }
+  },
+  "cross_embodiment_real_trajectory": {
+    "status": "PASS",
+    "episode_dir": "/home/shawn/pika_datasets/bottle_transfer_3camera_1/episode3",
+    "arms": {
+      "left": {
+        "status": "PASS",
+        "n_transitions": 10,
+        "active_pika_source": "nominal_zero_pending_pivot",
+        "active_t_pika_from_canonical_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "active_t_pika_max_pos_err_m": 1.8054463245622665e-16,
+        "active_t_pika_max_rot_err_deg": 2.5982542087754615e-15,
+        "nonzero_t_pika_20_-15_10mm_max_pos_err_m": 1.9653735636544138e-16,
+        "nonzero_t_pika_20_-15_10mm_max_rot_err_deg": 2.5982542087754615e-15
+      },
+      "right": {
+        "status": "PASS",
+        "n_transitions": 10,
+        "active_pika_source": "nominal_zero_pending_pivot",
+        "active_t_pika_from_canonical_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "active_t_pika_max_pos_err_m": 1.8410966031475738e-16,
+        "active_t_pika_max_rot_err_deg": 3.985890479054705e-15,
+        "nonzero_t_pika_20_-15_10mm_max_pos_err_m": 2.7894008272968645e-16,
+        "nonzero_t_pika_20_-15_10mm_max_rot_err_deg": 3.985890479054705e-15
+      }
+    }
+  },
+  "rerun_artifact": {
+    "rrd_path": "/home/shawn/Desktop/pi0.5微调实验记录/stage_2/stage_2_3_verify.rrd",
+    "frames": 91,
+    "size_mb": 18.45
+  },
+  "arc_diagram_svg": "/home/shawn/Desktop/pi0.5微调实验记录/stage_2/images/stage_2_3_se3_arc_proof.svg"
+}

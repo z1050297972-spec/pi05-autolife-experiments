@@ -1,0 +1,14 @@
+# 训练产物与大文件
+train/outputs/
+inference/rollouts/
+*.rrd
+*.safetensors
+*.pt
+*.log
+*.pid
+
+# Python 缓存
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/

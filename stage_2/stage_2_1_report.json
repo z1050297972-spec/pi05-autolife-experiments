@@ -1,0 +1,751 @@
+{
+  "autolife_urdf_verification": {
+    "urdf_path": "/home/shawn/Desktop/pi0.5微调实验记录/autolife_s2_urdf/descriptions/urdfs/robot_v2_2.urdf",
+    "R_robot_from_canonical": [
+      [
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0
+      ]
+    ],
+    "hardware_live_verification_status": "MODEL_ONLY",
+    "arms": {
+      "left": {
+        "wrist_link": "Link_Left_Wrist_Lower_to_Gripper",
+        "q_zero_wrist_axes_in_base": [
+          [
+            -0.0007270315080632506,
+            -0.9999997357058166,
+            3.671858061563486e-06
+          ],
+          [
+            -0.000188301227275687,
+            3.808759928309164e-06,
+            0.9999999822640697
+          ],
+          [
+            -0.9999997179838768,
+            0.0007270308037532916,
+            -0.00018830394659724256
+          ]
+        ],
+        "q_zero_canonical_axes_in_base": [
+          [
+            -0.0007270315080632506,
+            3.671858061563486e-06,
+            0.9999997357058166
+          ],
+          [
+            -0.000188301227275687,
+            0.9999999822640697,
+            -3.808759928309164e-06
+          ],
+          [
+            -0.9999997179838768,
+            -0.00018830394659724256,
+            -0.0007270308037532916
+          ]
+        ],
+        "q_reach_wrist_axes_in_base": [
+          [
+            0.9999997356591092,
+            -0.0007270314700557615,
+            1.0341789867582991e-05
+          ],
+          [
+            -1.0468499529847498e-05,
+            -0.0001742800110527186,
+            0.9999999847584433
+          ],
+          [
+            -0.000727029656607418,
+            -0.9999997205258201,
+            -0.00017428757591198782
+          ]
+        ],
+        "q_reach_canonical_axes_in_base": [
+          [
+            0.9999997356591092,
+            1.0341789867582991e-05,
+            0.0007270314700557615
+          ],
+          [
+            -1.0468499529847498e-05,
+            0.9999999847584433,
+            0.0001742800110527186
+          ],
+          [
+            -0.000727029656607418,
+            -0.00017428757591198782,
+            0.9999997205258201
+          ]
+        ],
+        "q_reach_canonical_vs_base_I_deg": 0.0428401065229176,
+        "finger_left_minus_right_in_wrist_m": [
+          -1.135001360952348e-06,
+          -8.302834359884964e-08,
+          0.07528890520842396
+        ],
+        "finger_left_minus_right_in_canonical_m": [
+          -1.135001360952348e-06,
+          0.07528890520842396,
+          8.302834359884964e-08
+        ],
+        "R_wrist_from_finger_geometry": [
+          [
+            0.9999998116971973,
+            -1.5075280450428064e-05,
+            -0.0006134967855084066
+          ],
+          [
+            -0.0006134968022027102,
+            -1.1027965323644334e-06,
+            -0.9999998118102111
+          ],
+          [
+            1.5074601051286538e-05,
+            0.9999999998857599,
+            -1.1120449610534023e-06
+          ]
+        ],
+        "geom_derived_vs_Rx90_deg": 0.035161446749569544,
+        "wrist_camera_offset_from_finger_mid_in_canonical_m": [
+          -0.10410010640880561,
+          -9.177426411911827e-07,
+          -0.012526670590708727
+        ]
+      },
+      "right": {
+        "wrist_link": "Link_Right_Wrist_Lower_to_Gripper",
+        "q_zero_wrist_axes_in_base": [
+          [
+            -5.3969619025229754e-11,
+            -0.9999999999932531,
+            3.673272565673905e-06
+          ],
+          [
+            1.1019561339677288e-05,
+            3.673272564856159e-06,
+            0.9999999999325375
+          ],
+          [
+            -0.9999999999392841,
+            9.444747137687458e-11,
+            1.1019561339404701e-05
+          ]
+        ],
+        "q_zero_canonical_axes_in_base": [
+          [
+            -5.3969619025229754e-11,
+            3.673272565673905e-06,
+            0.9999999999932531
+          ],
+          [
+            1.1019561339677288e-05,
+            0.9999999999325375,
+            -3.673272564856159e-06
+          ],
+          [
+            -0.9999999999392841,
+            1.1019561339404701e-05,
+            -9.444747137687458e-11
+          ]
+        ],
+        "q_reach_wrist_axes_in_base": [
+          [
+            0.9999999999932528,
+            -4.047660023672207e-11,
+            3.6733130433775806e-06
+          ],
+          [
+            -3.6733130420146657e-06,
+            1.8365985037914078e-05,
+            0.9999999998245981
+          ],
+          [
+            -1.0794061262321138e-10,
+            -0.9999999998313448,
+            1.8365985037641486e-05
+          ]
+        ],
+        "q_reach_canonical_axes_in_base": [
+          [
+            0.9999999999932528,
+            3.6733130433775806e-06,
+            4.047660023672207e-11
+          ],
+          [
+            -3.6733130420146657e-06,
+            0.9999999998245981,
+            -1.8365985037914078e-05
+          ],
+          [
+            -1.0794061262321138e-10,
+            1.8365985037641486e-05,
+            0.9999999998313448
+          ]
+        ],
+        "q_reach_canonical_vs_base_I_deg": 0.0010731342499041708,
+        "finger_left_minus_right_in_wrist_m": [
+          -1.7304727506495254e-07,
+          -2.9106224895547594e-10,
+          0.07528790289477523
+        ],
+        "finger_left_minus_right_in_canonical_m": [
+          -1.7304727506495254e-07,
+          0.07528790289477523,
+          2.9106224895547594e-10
+        ],
+        "R_wrist_from_finger_geometry": [
+          [
+            0.9999999999973586,
+            -2.2984738372425093e-06,
+            -1.2451806967370483e-13
+          ],
+          [
+            -1.3340394560509987e-13,
+            -3.865989591468699e-09,
+            -1.0
+          ],
+          [
+            2.2984738372425127e-06,
+            0.9999999999973586,
+            -3.865989591765112e-09
+          ]
+        ],
+        "geom_derived_vs_Rx90_deg": 0.00013169303647873838,
+        "wrist_camera_offset_from_finger_mid_in_canonical_m": [
+          -0.10410652101542361,
+          -3.546394005612963e-07,
+          -0.012449594238599197
+        ]
+      }
+    }
+  },
+  "pika_independent_axxb_verification": {
+    "method": "Independent Wrist D405 Undistorted PnP-RANSAC + 250Hz SLERP Pose Alignment + Park-Martin AX=XB (zero head-tracker dependency; assumes D405 optical axes align with Pika housing)",
+    "episode_dir": "/home/shawn/pika_datasets/test/episode0",
+    "frame_stride": 3,
+    "candidate_R_pika_from_canonical": [
+      [
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "max_candidate_err_deg": 5.0,
+    "arms": {
+      "left": {
+        "total_pairs": 195,
+        "inlier_pairs": 185,
+        "rotation_excitation_singular_values_A": [
+          3.168,
+          1.395,
+          0.781
+        ],
+        "rotation_excitation_singular_values_B": [
+          3.144,
+          1.411,
+          0.818
+        ],
+        "observable_2axis": true,
+        "pair_residual_median_deg": 0.83,
+        "pair_residual_p90_deg": 1.54,
+        "fit_quality_ok": true,
+        "split_half_even_odd_deg": 0.67,
+        "split_half_chronological_deg": 2.26,
+        "split_half_diff_deg": 2.26,
+        "stability_ok": true,
+        "measured_R_pika_from_wrist_optical": [
+          [
+            -0.01065784835962673,
+            0.024950907249684875,
+            0.9996318634856339
+          ],
+          [
+            -0.9998803455686605,
+            0.010943040184801092,
+            -0.010933636952519435
+          ],
+          [
+            -0.011211815813635671,
+            -0.9996287821481189,
+            0.024831292500183417
+          ]
+        ],
+        "measured_R_pika_from_canonical": [
+          [
+            0.9996318634856339,
+            0.01065784835962673,
+            -0.024950907249684875
+          ],
+          [
+            -0.010933636952519435,
+            0.9998803455686605,
+            -0.010943040184801092
+          ],
+          [
+            0.024831292500183417,
+            0.011211815813635671,
+            0.9996287821481189
+          ]
+        ],
+        "candidate_error_deg": 1.68,
+        "candidate_error_rpy_deg": [
+          0.64,
+          -1.42,
+          -0.63
+        ],
+        "best_signed_axis_perm": "+X,+Y,+Z",
+        "best_perm_error_deg": 1.68,
+        "second_best_axis_perm": "+Z,+Y,-X",
+        "margin_to_second_perm_deg": 86.9,
+        "status": "PASS",
+        "reasons": [],
+        "note": "独立 AX=XB 旋转激励充分、残差低且稳定，实测与候选矩阵吻合。",
+        "wrist_camera": "pikaDepthCamera_l"
+      },
+      "right": {
+        "total_pairs": 136,
+        "inlier_pairs": 118,
+        "rotation_excitation_singular_values_A": [
+          4.726,
+          0.609,
+          0.485
+        ],
+        "rotation_excitation_singular_values_B": [
+          4.746,
+          0.682,
+          0.523
+        ],
+        "observable_2axis": true,
+        "pair_residual_median_deg": 1.21,
+        "pair_residual_p90_deg": 2.04,
+        "fit_quality_ok": true,
+        "split_half_even_odd_deg": 0.63,
+        "split_half_chronological_deg": 3.18,
+        "split_half_diff_deg": 3.18,
+        "stability_ok": true,
+        "measured_R_pika_from_wrist_optical": [
+          [
+            -0.10123163879357856,
+            0.015556361688855836,
+            0.9947412502345377
+          ],
+          [
+            -0.9930282669290245,
+            -0.06227495455914843,
+            -0.10008342077783505
+          ],
+          [
+            0.060390532263788536,
+            -0.9979377884646222,
+            0.0217521025934238
+          ]
+        ],
+        "measured_R_pika_from_canonical": [
+          [
+            0.9947412502345377,
+            0.10123163879357856,
+            -0.015556361688855836
+          ],
+          [
+            -0.10008342077783505,
+            0.9930282669290245,
+            0.06227495455914843
+          ],
+          [
+            0.0217521025934238,
+            -0.060390532263788536,
+            0.9979377884646222
+          ]
+        ],
+        "candidate_error_deg": 6.85,
+        "candidate_error_rpy_deg": [
+          -3.46,
+          -1.25,
+          -5.75
+        ],
+        "best_signed_axis_perm": "+X,+Y,+Z",
+        "best_perm_error_deg": 6.85,
+        "second_best_axis_perm": "-Y,+X,+Z",
+        "margin_to_second_perm_deg": 77.43,
+        "status": "WARN",
+        "reasons": [
+          "实测相对候选矩阵存在 6.85° 偏差（roll=-3.46°, pitch=-1.25°, yaw=-5.75° > 5.0°）"
+        ],
+        "note": "实测相对候选矩阵存在 6.85° 偏差（roll=-3.46°, pitch=-1.25°, yaw=-5.75° > 5.0°）。粗轴向顺序与符号已以大裕度确认，建议补采一段慢速多轴旋转片段复测并核对物理安装公差。",
+        "wrist_camera": "pikaDepthCamera_r"
+      }
+    }
+  },
+  "pika_static_axis_diagnostic": {
+    "role": "Supplementary kinematic motion-window diagnostic (use verify_pika_wrist_handeye_axxb for non-circular proof)",
+    "episode_dir": "/home/shawn/pika_datasets/test/episode0",
+    "filter_plan_path": "/home/shawn/Desktop/pi0.5微调实验记录/stage_1/stage_1_episode0_filter_plan.json",
+    "window_step_intervals": 15,
+    "window_sample_count": 16,
+    "min_disp_m": 0.05,
+    "max_rot_drift_deg": 25.0,
+    "R_pika_from_canonical": [
+      [
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "arms": {
+      "left": {
+        "pose_channel": "localization/pose/pika_l",
+        "total_clean_frames": 433,
+        "median_local_Z_dot_world_Z": 0.8991,
+        "median_tilt_from_vertical_deg": 25.96,
+        "best_motion_windows": {
+          "+X": {
+            "axis": "+X",
+            "meaning": "夹爪正前方",
+            "segment_index": 2,
+            "local_start": 8,
+            "local_end": 23,
+            "ref_start": 305,
+            "ref_end": 320,
+            "distance_cm": 8.66,
+            "disp_in_canonical_cm": [
+              8.5,
+              1.65,
+              -0.04
+            ],
+            "cosine": 0.9817,
+            "angle_to_axis_deg": 10.98,
+            "rot_drift_deg": 5.16,
+            "max_mid_rot_drift_deg": 5.27,
+            "head_rgb_start": "1797558310.897116.jpg",
+            "head_rgb_end": "1797558311.397233.jpg",
+            "wrist_rgb_start": "1797558310.894342.jpg",
+            "wrist_rgb_end": "1797558311.394465.jpg"
+          },
+          "-X": {
+            "axis": "-X",
+            "meaning": "夹爪正后方",
+            "segment_index": 1,
+            "local_start": 37,
+            "local_end": 52,
+            "ref_start": 204,
+            "ref_end": 219,
+            "distance_cm": 5.21,
+            "disp_in_canonical_cm": [
+              -3.78,
+              3.58,
+              -0.2
+            ],
+            "cosine": 0.7254,
+            "angle_to_axis_deg": 43.5,
+            "rot_drift_deg": 21.41,
+            "max_mid_rot_drift_deg": 15.1,
+            "head_rgb_start": "1797558307.496295.jpg",
+            "head_rgb_end": "1797558307.996439.jpg",
+            "wrist_rgb_start": "1797558307.493505.jpg",
+            "wrist_rgb_end": "1797558307.993631.jpg"
+          },
+          "+Y": {
+            "axis": "+Y",
+            "meaning": "夹爪正左方",
+            "segment_index": 1,
+            "local_start": 38,
+            "local_end": 53,
+            "ref_start": 205,
+            "ref_end": 220,
+            "distance_cm": 5.53,
+            "disp_in_canonical_cm": [
+              -3.92,
+              3.89,
+              -0.3
+            ],
+            "cosine": 0.7034,
+            "angle_to_axis_deg": 45.3,
+            "rot_drift_deg": 23.5,
+            "max_mid_rot_drift_deg": 15.67,
+            "head_rgb_start": "1797558307.529638.jpg",
+            "head_rgb_end": "1797558308.029780.jpg",
+            "wrist_rgb_start": "1797558307.526848.jpg",
+            "wrist_rgb_end": "1797558308.026973.jpg"
+          },
+          "-Y": {
+            "axis": "-Y",
+            "meaning": "夹爪正右方",
+            "segment_index": 0,
+            "local_start": 144,
+            "local_end": 159,
+            "ref_start": 145,
+            "ref_end": 160,
+            "distance_cm": 5.42,
+            "disp_in_canonical_cm": [
+              1.74,
+              -4.75,
+              1.93
+            ],
+            "cosine": 0.8774,
+            "angle_to_axis_deg": 28.67,
+            "rot_drift_deg": 11.83,
+            "max_mid_rot_drift_deg": 6.44,
+            "head_rgb_start": "1797558305.529149.jpg",
+            "head_rgb_end": "1797558306.029274.jpg",
+            "wrist_rgb_start": "1797558305.526325.jpg",
+            "wrist_rgb_end": "1797558306.026459.jpg"
+          },
+          "+Z": {
+            "axis": "+Z",
+            "meaning": "夹爪正上方",
+            "segment_index": 0,
+            "local_start": 27,
+            "local_end": 42,
+            "ref_start": 28,
+            "ref_end": 43,
+            "distance_cm": 6.35,
+            "disp_in_canonical_cm": [
+              2.62,
+              -2.12,
+              5.38
+            ],
+            "cosine": 0.8475,
+            "angle_to_axis_deg": 32.05,
+            "rot_drift_deg": 13.27,
+            "max_mid_rot_drift_deg": 8.77,
+            "head_rgb_start": "1797558301.628238.jpg",
+            "head_rgb_end": "1797558302.128354.jpg",
+            "wrist_rgb_start": "1797558301.625363.jpg",
+            "wrist_rgb_end": "1797558302.125486.jpg"
+          },
+          "-Z": {
+            "axis": "-Z",
+            "meaning": "夹爪正下方",
+            "segment_index": 1,
+            "local_start": 71,
+            "local_end": 86,
+            "ref_start": 238,
+            "ref_end": 253,
+            "distance_cm": 5.89,
+            "disp_in_canonical_cm": [
+              -0.22,
+              1.54,
+              -5.68
+            ],
+            "cosine": 0.9647,
+            "angle_to_axis_deg": 15.27,
+            "rot_drift_deg": 7.55,
+            "max_mid_rot_drift_deg": 4.73,
+            "head_rgb_start": "1797558308.629926.jpg",
+            "head_rgb_end": "1797558309.130046.jpg",
+            "wrist_rgb_start": "1797558308.627122.jpg",
+            "wrist_rgb_end": "1797558309.127244.jpg"
+          }
+        }
+      },
+      "right": {
+        "pose_channel": "localization/pose/pika_r",
+        "total_clean_frames": 433,
+        "median_local_Z_dot_world_Z": 0.9397,
+        "median_tilt_from_vertical_deg": 20.0,
+        "best_motion_windows": {
+          "+X": {
+            "axis": "+X",
+            "meaning": "夹爪正前方",
+            "segment_index": 2,
+            "local_start": 25,
+            "local_end": 40,
+            "ref_start": 322,
+            "ref_end": 337,
+            "distance_cm": 10.78,
+            "disp_in_canonical_cm": [
+              9.56,
+              -2.95,
+              -4.01
+            ],
+            "cosine": 0.887,
+            "angle_to_axis_deg": 27.5,
+            "rot_drift_deg": 24.51,
+            "max_mid_rot_drift_deg": 14.86,
+            "head_rgb_start": "1797558311.463916.jpg",
+            "head_rgb_end": "1797558311.964032.jpg",
+            "wrist_rgb_start": "1797558311.472892.jpg",
+            "wrist_rgb_end": "1797558311.973004.jpg"
+          },
+          "-X": {
+            "axis": "-X",
+            "meaning": "夹爪正后方",
+            "segment_index": 1,
+            "local_start": 37,
+            "local_end": 52,
+            "ref_start": 204,
+            "ref_end": 219,
+            "distance_cm": 7.07,
+            "disp_in_canonical_cm": [
+              -3.36,
+              -6.21,
+              0.22
+            ],
+            "cosine": 0.4759,
+            "angle_to_axis_deg": 61.58,
+            "rot_drift_deg": 24.28,
+            "max_mid_rot_drift_deg": 17.86,
+            "head_rgb_start": "1797558307.496295.jpg",
+            "head_rgb_end": "1797558307.996439.jpg",
+            "wrist_rgb_start": "1797558307.505232.jpg",
+            "wrist_rgb_end": "1797558308.005353.jpg"
+          },
+          "+Y": {
+            "axis": "+Y",
+            "meaning": "夹爪正左方",
+            "segment_index": 2,
+            "local_start": 3,
+            "local_end": 18,
+            "ref_start": 300,
+            "ref_end": 315,
+            "distance_cm": 15.63,
+            "disp_in_canonical_cm": [
+              6.36,
+              13.54,
+              4.55
+            ],
+            "cosine": 0.8659,
+            "angle_to_axis_deg": 30.02,
+            "rot_drift_deg": 14.16,
+            "max_mid_rot_drift_deg": 10.12,
+            "head_rgb_start": "1797558310.730412.jpg",
+            "head_rgb_end": "1797558311.230528.jpg",
+            "wrist_rgb_start": "1797558310.739396.jpg",
+            "wrist_rgb_end": "1797558311.239506.jpg"
+          },
+          "-Y": {
+            "axis": "-Y",
+            "meaning": "夹爪正右方",
+            "segment_index": 1,
+            "local_start": 34,
+            "local_end": 49,
+            "ref_start": 201,
+            "ref_end": 216,
+            "distance_cm": 5.43,
+            "disp_in_canonical_cm": [
+              -2.56,
+              -4.79,
+              0.24
+            ],
+            "cosine": 0.8813,
+            "angle_to_axis_deg": 28.21,
+            "rot_drift_deg": 17.94,
+            "max_mid_rot_drift_deg": 14.38,
+            "head_rgb_start": "1797558307.396266.jpg",
+            "head_rgb_end": "1797558307.896411.jpg",
+            "wrist_rgb_start": "1797558307.405208.jpg",
+            "wrist_rgb_end": "1797558307.905329.jpg"
+          },
+          "+Z": {
+            "axis": "+Z",
+            "meaning": "夹爪正上方",
+            "segment_index": 0,
+            "local_start": 108,
+            "local_end": 123,
+            "ref_start": 109,
+            "ref_end": 124,
+            "distance_cm": 5.45,
+            "disp_in_canonical_cm": [
+              0.93,
+              4.31,
+              3.2
+            ],
+            "cosine": 0.5871,
+            "angle_to_axis_deg": 54.05,
+            "rot_drift_deg": 17.85,
+            "max_mid_rot_drift_deg": 13.43,
+            "head_rgb_start": "1797558304.328848.jpg",
+            "head_rgb_end": "1797558304.828972.jpg",
+            "wrist_rgb_start": "1797558304.337811.jpg",
+            "wrist_rgb_end": "1797558304.837939.jpg"
+          },
+          "-Z": {
+            "axis": "-Z",
+            "meaning": "夹爪正下方",
+            "segment_index": 1,
+            "local_start": 73,
+            "local_end": 88,
+            "ref_start": 240,
+            "ref_end": 255,
+            "distance_cm": 5.43,
+            "disp_in_canonical_cm": [
+              2.36,
+              -2.72,
+              -4.06
+            ],
+            "cosine": 0.7487,
+            "angle_to_axis_deg": 41.52,
+            "rot_drift_deg": 8.64,
+            "max_mid_rot_drift_deg": 5.43,
+            "head_rgb_start": "1797558308.696609.jpg",
+            "head_rgb_end": "1797558309.196728.jpg",
+            "wrist_rgb_start": "1797558308.705534.jpg",
+            "wrist_rgb_end": "1797558309.205668.jpg"
+          }
+        }
+      }
+    }
+  },
+  "upstream_uncertainty_warnings": {
+    "stage1_verdict": "WARN",
+    "stage1_verdict_reasons": [
+      "头盔定位器 pika_h 在对齐区间内检出 19 处疑似同向锯齿拉回，方向相似度 0.999（未切段，保留片段内残留 19 处，Ego 训练前须复核）",
+      "检出 2 处参考帧间隔断点、2 个同步超限帧、0 个重复图像帧，切分为 3 段有效连续序列（保留 96.9%）"
+    ],
+    "stage1_raw_pose_jump_counts": {
+      "localization/pose/pika_h": 19,
+      "localization/pose/pika_l": 0,
+      "localization/pose/pika_r": 0
+    },
+    "stage1_retained_residual_jump_counts": {
+      "localization/pose/pika_h": 19,
+      "localization/pose/pika_l": 0,
+      "localization/pose/pika_r": 0
+    },
+    "note_on_pika_axxb_independence": "腕部 D405 RGB-D 的 AX=XB 独立朝向验证仅使用本手腕相机与本手定位器，完全不依赖 pika_h 头盔定位器与 ego_extrinsics.yaml，不受上述头部跳变与标定误差影响；但头部 RGB 画面 2D 投影可视化会叠加这些上游误差。",
+    "handeye_extrinsics_path": "/home/shawn/pika_ros/output/ego_calibration/session_20261216_044842/ego_extrinsics.yaml",
+    "handeye_quality_summary": "⚠️ 需注意，核查警告后再使用",
+    "handeye_reproj_rmse_px": 8.460463,
+    "handeye_inlier_reproj_rmse_px": 3.481062,
+    "handeye_loocv_reproj_rmse_px": 8.605176
+  },
+  "rerun_visualization": {
+    "rrd_path": "/home/shawn/Desktop/pi0.5微调实验记录/stage_2/stage_2_1_verify.rrd",
+    "rrd_size_mb": 22.67,
+    "frames_logged": 145,
+    "segments_included": 3
+  }
+}

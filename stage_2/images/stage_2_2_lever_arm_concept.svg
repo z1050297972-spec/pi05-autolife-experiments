@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="390" viewBox="0 0 960 390" font-family="sans-serif">
+  <rect width="960" height="390" rx="12" fill="#0f172a"/>
+  <text x="480" y="34" fill="#f8fafc" font-size="18" font-weight="bold" text-anchor="middle">Stage 2.2 末端刚体平移对照：AutoLife 310 四连杆 vs 松灵 Pika 直线导轨</text>
+
+  <!-- 左侧卡片：AutoLife 310 俯视图 (X 前, Y 左) -->
+  <rect x="24" y="54" width="444" height="314" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <text x="246" y="80" fill="#38bdf8" font-size="15" font-weight="bold" text-anchor="middle">AutoLife 310（俯视图：+X 正前 / +Y 正左）</text>
+  <text x="246" y="100" fill="#94a3b8" font-size="12" text-anchor="middle">URDF + 机载同源 SHA-256 STL 精算（&lt; 0.1 mm）</text>
+
+  <!-- 手腕关节轴（在中心线左侧 +30.35 mm 处） -->
+  <circle cx="95" cy="175" r="11" fill="#475569" stroke="#cbd5e1" stroke-width="2"/>
+  <text x="95" y="152" fill="#e2e8f0" font-size="11" text-anchor="middle">手腕上报原点</text>
+  <text x="95" y="165" fill="#94a3b8" font-size="10" text-anchor="middle">Wrist_Lower</text>
+
+  <!-- 夹爪机身与对称中心线（偏右 -30.35 mm，俯视图向下偏移） -->
+  <line x1="75" y1="225" x2="435" y2="225" stroke="#64748b" stroke-width="1.2" stroke-dasharray="5,4"/>
+  <text x="435" y="217" fill="#64748b" font-size="10" text-anchor="end">夹爪对称中心线 (y_E* = -30.35 mm)</text>
+  <rect x="118" y="196" width="115" height="58" rx="6" fill="#334155" stroke="#64748b" stroke-width="1.5"/>
+  <text x="175" y="229" fill="#cbd5e1" font-size="11" text-anchor="middle">夹爪本体 + 4连杆</text>
+
+  <!-- 闭合双指与梯形接触面 -->
+  <polygon points="233,205 352,216 392,221 392,225 233,225" fill="#475569" stroke="#94a3b8" stroke-width="1.2"/>
+  <polygon points="233,245 352,234 392,229 392,225 233,225" fill="#475569" stroke="#94a3b8" stroke-width="1.2"/>
+  <!-- 高亮 25 mm 内侧接触面 -->
+  <line x1="335" y1="225" x2="392" y2="225" stroke="#22c55e" stroke-width="4"/>
+
+  <!-- 刚体杠杆臂向量 t_{robot <- E*} -->
+  <line x1="95" y1="175" x2="358" y2="223" stroke="#facc15" stroke-width="2.6"/>
+  <polygon points="363,224 353,218 355,227" fill="#facc15"/>
+  <text x="230" y="182" fill="#facc15" font-size="12" font-weight="bold" text-anchor="middle">t_{robot←E*} = (+229.08, -30.35, 0) mm</text>
+
+  <!-- 侧向偏心标注 -->
+  <line x1="95" y1="186" x2="95" y2="225" stroke="#f97316" stroke-width="2" stroke-dasharray="3,2"/>
+  <text x="58" y="210" fill="#fb923c" font-size="11" font-weight="bold" text-anchor="middle">-30.35 mm</text>
+  <text x="58" y="223" fill="#fb923c" font-size="10" text-anchor="middle">恒定侧偏!</text>
+
+  <!-- E*_pad 与 E*_tip 关键点 -->
+  <circle cx="363" cy="225" r="5.5" fill="#22c55e" stroke="#ffffff" stroke-width="1.5"/>
+  <text x="348" y="264" fill="#4ade80" font-size="11" font-weight="bold" text-anchor="middle">E*_pad (+229.08 mm)</text>
+  <text x="348" y="278" fill="#94a3b8" font-size="10" text-anchor="middle">推荐默认：接触面中点</text>
+
+  <circle cx="392" cy="225" r="5" fill="#38bdf8" stroke="#ffffff" stroke-width="1.5"/>
+  <text x="412" y="198" fill="#38bdf8" font-size="11" font-weight="bold" text-anchor="middle">E*_tip (+241.58)</text>
+  <text x="392" y="245" fill="#cbd5e1" font-size="10" text-anchor="middle">← 12.50 mm →</text>
+
+  <!-- 底部说明条 -->
+  <rect x="38" y="294" width="416" height="60" rx="6" fill="#0f172a" stroke="#334155"/>
+  <text x="50" y="314" fill="#fbbf24" font-size="11">• 忽略 -30.35 mm 侧偏：绕指尖转 90° 会甩偏 42.92 mm！</text>
+  <text x="50" y="331" fill="#e2e8f0" font-size="11">• 四连杆满开 90 mm 时指尖前向回缩 -18.09 mm（45 mm 时仅 -3.27 mm）</text>
+  <text x="50" y="348" fill="#4ade80" font-size="11">• 左右臂对称误差仅 0.156 mm，与机载 310 URDF/STL 逐字节一致</text>
+
+  <!-- 右侧卡片：松灵 Pika 侧视图 (X 前, Z 上) -->
+  <rect x="492" y="54" width="444" height="314" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <text x="714" y="80" fill="#a78bfa" font-size="15" font-weight="bold" text-anchor="middle">松灵 Pika（侧视图：+X 正前 / +Z 正上）</text>
+  <text x="714" y="100" fill="#94a3b8" font-size="12" text-anchor="middle">驱动内置 (+172, 0, -76) mm + 15 秒 3D 定点旋转标定（&lt; 1 mm）</text>
+
+  <!-- Vive Tracker 3.0 斜支架 -->
+  <polygon points="535,148 575,134 590,175 550,189" fill="#475569" stroke="#cbd5e1" stroke-width="1.5"/>
+  <circle cx="563" cy="161" r="6" fill="#f43f5e" stroke="#ffffff" stroke-width="1.5"/>
+  <text x="563" y="127" fill="#fda4af" font-size="11" text-anchor="middle">Vive Tracker 原始原点</text>
+
+  <!-- Pika 机身 + 直线导轨 + 夹指 -->
+  <rect x="572" y="160" width="70" height="84" rx="10" fill="#334155" stroke="#64748b" stroke-width="1.5"/>
+  <text x="607" y="205" fill="#cbd5e1" font-size="11" text-anchor="middle">Pika 机身</text>
+  <rect x="642" y="218" width="44" height="18" rx="3" fill="#64748b"/>
+  <text x="664" y="250" fill="#94a3b8" font-size="10" text-anchor="middle">直线导轨</text>
+  <polygon points="686,214 840,217 854,227 840,237 686,240" fill="#475569" stroke="#94a3b8" stroke-width="1.4"/>
+
+  <!-- 驱动内置平移箭头 M_trans -->
+  <line x1="563" y1="161" x2="808" y2="225" stroke="#c084fc" stroke-width="2.4" stroke-dasharray="6,3"/>
+  <polygon points="814,227 803,220 806,230" fill="#c084fc"/>
+  <text x="720" y="176" fill="#d8b4fe" font-size="11" font-weight="bold" text-anchor="middle">three_locator_node 已内置</text>
+  <text x="720" y="191" fill="#d8b4fe" font-size="11" text-anchor="middle">M_rot(+70°,180°) @ M_trans(+172, 0, -76) mm</text>
+
+  <!-- 驱动输出点 pika_{l,r} -> 残余平移 t_{pika <- E*} -->
+  <circle cx="814" cy="227" r="5" fill="#fb923c" stroke="#ffffff" stroke-width="1.5"/>
+  <text x="790" y="260" fill="#fdba74" font-size="10" text-anchor="middle">发布原点 pika_{l,r}</text>
+
+  <circle cx="854" cy="227" r="5.5" fill="#38bdf8" stroke="#ffffff" stroke-width="1.5"/>
+  <text x="875" y="210" fill="#38bdf8" font-size="11" font-weight="bold" text-anchor="middle">E*_tip (抵定点)</text>
+
+  <circle cx="834" cy="227" r="5" fill="#22c55e" stroke="#ffffff" stroke-width="1.5"/>
+  <text x="866" y="256" fill="#4ade80" font-size="10" font-weight="bold" text-anchor="middle">E*_pad (-12.5 mm)</text>
+
+  <!-- 定点旋转小尖点 -->
+  <polygon points="854,234 847,248 861,248" fill="#facc15"/>
+  <text x="854" y="280" fill="#facc15" font-size="10" text-anchor="middle">固定尖点 (Pivot 15s)</text>
+
+  <!-- 底部说明条 -->
+  <rect x="506" y="294" width="416" height="60" rx="6" fill="#0f172a" stroke="#334155"/>
+  <text x="518" y="314" fill="#d8b4fe" font-size="11">• 绝不可在驱动输出上再重复加 +172 mm！只标定残余量 t_{pika←E*}</text>
+  <text x="518" y="331" fill="#e2e8f0" font-size="11">• 直线导轨开合时前向回缩恒为 0.00 mm（最大行程 96.71 mm）</text>
+  <text x="518" y="348" fill="#4ade80" font-size="11">• 定点旋转碰触前端 E*_tip 再统一后退 12.50 mm，与 310 严丝合缝对齐</text>
+</svg>

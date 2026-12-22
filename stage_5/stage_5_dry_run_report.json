@@ -1,0 +1,32 @@
+{
+  "overall_pass": true,
+  "mode": "mock",
+  "active_arm": "right",
+  "checks": {
+    "trajectory_and_quat_continuity": {
+      "pass": true,
+      "min_quat_dot": 0.9990482215818577,
+      "backend_reads": 21
+    },
+    "workspace_and_proportional_clamp": {
+      "pass": true
+    },
+    "fail_closed_and_estop_latch": {
+      "pass": true
+    },
+    "gripper_4pt_calibration": {
+      "pass": true,
+      "max_knot_err": 0.0
+    },
+    "base_uncalibrated_test_adapter": {
+      "pass": true
+    },
+    "autolife_live_snapshot_parse": {
+      "status": "PASS",
+      "pass": true
+    },
+    "runtime_kinematic_fuses": {
+      "pass": true
+    }
+  }
+}

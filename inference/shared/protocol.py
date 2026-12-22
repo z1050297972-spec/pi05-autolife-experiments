@@ -28,6 +28,7 @@ _HEADER_LEN_FMT = ">I"
 _PREFIX_SIZE = len(ENVELOPE_MAGIC) + struct.calcsize(_HEADER_LEN_FMT)
 
 CONTENT_TYPE_INFER = "application/vnd.autolife.pi05.infer+bin"
+DEFAULT_TOKEN_ENV = "PI05_INFER_TOKEN"  # 双端 Bearer Token 默认环境变量名
 
 CAMERA_NAMES: tuple[str, str, str] = ("head", "left_wrist", "right_wrist")
 IMAGE_HEIGHT = 224

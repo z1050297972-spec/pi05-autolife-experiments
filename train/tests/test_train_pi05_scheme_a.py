@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
-"""方案 A π0.5 微调训练包装脚本自动化单测。"""
+"""方案 A π0.5 微调训练包装脚本与 ``train/scheme_a`` 子模块自动化单测。"""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
 
-TRAIN_DIR = Path(__file__).resolve().parents[1]
-EXP_ROOT = TRAIN_DIR.parent
-
 from common import action, contract
+from train import domain_adapt_aug as da
 from train import train_pi05_scheme_a as tsa
+from train.scheme_a import dataset as sa_dataset
+from train.scheme_a import dry_run as sa_dry_run
+from train.scheme_a import lerobot_patch as sa_patch
+from train.scheme_a import metadata as sa_metadata
 
 REAL_DATASET_DIR = Path("/home/shawn/pika_datasets/2_lerobot_pi05")
 
@@ -32,15 +34,13 @@ def _make_valid_meta_dir(
 ) -> Path:
     meta = root / "meta"
     meta.mkdir(parents=True, exist_ok=True)
-    expected_state_format = (
-        "canonical_c_e_star_20d" if mode == "umi_ego" else "canonical_inter_hand_e_star_20d"
-    )
+    expected_state_format = contract.EXPECTED_STATE_FORMAT_BY_MODE[mode]
     cam_features = {
-        "observation.images.left_wrist_0_rgb": {"dtype": "video", "shape": [3, 480, 640]},
-        "observation.images.right_wrist_0_rgb": {"dtype": "video", "shape": [3, 480, 640]},
+        contract.LEFT_WRIST_CAM_KEY: {"dtype": "video", "shape": [3, 480, 640]},
+        contract.RIGHT_WRIST_CAM_KEY: {"dtype": "video", "shape": [3, 480, 640]},
     }
     if mode == "umi_ego":
-        cam_features["observation.images.base_0_rgb"] = {"dtype": "video", "shape": [3, 480, 640]}
+        cam_features[contract.HEAD_CAM_KEY] = {"dtype": "video", "shape": [3, 480, 640]}
     info = {
         "codebase_version": "v3.0",
         "fps": 30,
@@ -111,7 +111,7 @@ class TestSchemeATrainingWrapper(unittest.TestCase):
     def test_metadata_validation_and_fail_fast(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = _make_valid_meta_dir(Path(td) / "ok_ego", mode="umi_ego", chunk_size=50)
-            bundle = tsa.load_and_validate_scheme_a_metadata(root, expected_chunk_size=50)
+            bundle = sa_metadata.load_and_validate_scheme_a_metadata(root, expected_chunk_size=50)
             self.assertEqual(bundle.mode, "umi_ego")
             self.assertEqual(bundle.expected_state_format, "canonical_c_e_star_20d")
             self.assertEqual(bundle.expected_empty_cameras, 0)
@@ -119,25 +119,25 @@ class TestSchemeATrainingWrapper(unittest.TestCase):
             self.assertEqual(bundle.chunk_stats_numpy["action"]["count"].dtype, np.int64)
 
             with self.assertRaises(ValueError):
-                tsa.load_and_validate_scheme_a_metadata(root, expected_chunk_size=16)
+                sa_metadata.load_and_validate_scheme_a_metadata(root, expected_chunk_size=16)
 
             bad_sem = _make_valid_meta_dir(Path(td) / "bad_sem", action_semantics="delta_eef_7d")
             with self.assertRaises(ValueError):
-                tsa.load_and_validate_scheme_a_metadata(bad_sem)
+                sa_metadata.load_and_validate_scheme_a_metadata(bad_sem)
 
             bad_storage = _make_valid_meta_dir(Path(td) / "bad_store", parquet_storage="raw_abs_pose")
             with self.assertRaises(ValueError):
-                tsa.load_and_validate_scheme_a_metadata(bad_storage)
+                sa_metadata.load_and_validate_scheme_a_metadata(bad_storage)
 
             umi_root = _make_valid_meta_dir(Path(td) / "ok_umi", mode="umi", chunk_size=50)
-            umi_bundle = tsa.load_and_validate_scheme_a_metadata(umi_root, expected_chunk_size=50)
+            umi_bundle = sa_metadata.load_and_validate_scheme_a_metadata(umi_root, expected_chunk_size=50)
             self.assertEqual(umi_bundle.expected_state_format, "canonical_inter_hand_e_star_20d")
             self.assertEqual(umi_bundle.expected_empty_cameras, 1)
 
     def test_config_validation_rejects_relative_actions_and_wrong_empty_cameras(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = _make_valid_meta_dir(Path(td) / "ego", mode="umi_ego", chunk_size=50)
-            bundle = tsa.load_and_validate_scheme_a_metadata(root)
+            bundle = sa_metadata.load_and_validate_scheme_a_metadata(root)
 
             def _make_cfg(**policy_overrides):
                 pol = types.SimpleNamespace(
@@ -153,19 +153,19 @@ class TestSchemeATrainingWrapper(unittest.TestCase):
                     dataset=types.SimpleNamespace(streaming=False),
                 )
 
-            tsa.validate_train_pipeline_config(_make_cfg(), bundle)
+            sa_patch.validate_train_pipeline_config(_make_cfg(), bundle)
 
             with self.assertRaises(ValueError):
-                tsa.validate_train_pipeline_config(_make_cfg(use_relative_actions=True), bundle)
+                sa_patch.validate_train_pipeline_config(_make_cfg(use_relative_actions=True), bundle)
             with self.assertRaises(ValueError):
-                tsa.validate_train_pipeline_config(_make_cfg(chunk_size=25), bundle)
+                sa_patch.validate_train_pipeline_config(_make_cfg(chunk_size=25), bundle)
             with self.assertRaises(ValueError):
-                tsa.validate_train_pipeline_config(_make_cfg(empty_cameras=1), bundle)
+                sa_patch.validate_train_pipeline_config(_make_cfg(empty_cameras=1), bundle)
 
     def test_dataset_wrapper_composes_se3_and_injects_chunk_stats(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = _make_valid_meta_dir(Path(td) / "ds", chunk_size=10)
-            bundle = tsa.load_and_validate_scheme_a_metadata(root, expected_chunk_size=10)
+            bundle = sa_metadata.load_and_validate_scheme_a_metadata(root, expected_chunk_size=10)
 
             # 构造 6 步真实移动 + 4 步末帧 I_4 补帧（模拟 episode 尾部 repeat-last-frame）
             step_delta = np.zeros((10, 20), dtype=np.float32)
@@ -192,12 +192,12 @@ class TestSchemeATrainingWrapper(unittest.TestCase):
                 [{"action": torch.from_numpy(step_delta.copy()), "observation.state": torch.zeros(20)}],
                 single_step_stats={"action": {"q99": np.full(20, 0.003)}},
             )
-            wrapped = tsa.SchemeAChunkAnchoredDataset(base, bundle)
+            wrapped = sa_dataset.SchemeAChunkAnchoredDataset(base, bundle)
 
             # 1) 验证 dataset.meta.stats["action"] 已被替换为 chunk_anchored 统计量 (0.25 而非 0.003)
             self.assertAlmostEqual(float(wrapped.meta.stats["action"]["q99"][0]), 0.25, places=7)
 
-            # 2) 验证 __getitem__ 实时连乘与 stage_3_action_delta 逐元素一致
+            # 2) 验证 __getitem__ 实时连乘与 common.action 逐元素一致
             item = wrapped[0]
             comp = item["action"].numpy()
             ref = action.compose_step_deltas_to_chunk_anchored(step_delta, clip_gripper=False).astype(np.float32)
@@ -208,36 +208,78 @@ class TestSchemeATrainingWrapper(unittest.TestCase):
             for k in range(6, 10):
                 np.testing.assert_allclose(comp[k], comp[5], atol=1e-6)
 
-            # 4) 验证 checkpoint 元数据落盘
+            # 4) 验证 checkpoint 元数据落盘（含 pretrained_model 与 pretrained_model_ema）
             ckpt = Path(td) / "ckpt_000100"
             (ckpt / "pretrained_model").mkdir(parents=True)
-            written = tsa.save_scheme_a_checkpoint_metadata(ckpt, bundle, step=100)
-            self.assertEqual(len(written), 2)
-            self.assertTrue((ckpt / "pretrained_model" / "autolife_deploy_meta.json").is_file())
-            saved_meta = json.loads((ckpt / "pretrained_model" / "scheme_a_training_meta.json").read_text())
-            self.assertEqual(saved_meta["expected_state_format"], "canonical_c_e_star_20d")
-            self.assertEqual(saved_meta["step"], 100)
+            (ckpt / "pretrained_model_ema").mkdir(parents=True)
+            written = sa_patch.save_scheme_a_checkpoint_metadata(ckpt, bundle, step=100)
+            self.assertEqual(len(written), 4)
+            for sub in ("pretrained_model", "pretrained_model_ema"):
+                self.assertTrue((ckpt / sub / "autolife_deploy_meta.json").is_file())
+                saved_meta = json.loads((ckpt / sub / "scheme_a_training_meta.json").read_text())
+                self.assertEqual(saved_meta["expected_state_format"], "canonical_c_e_star_20d")
+                self.assertEqual(saved_meta["step"], 100)
 
     def test_reset_stale_32d_pretrained_input_features(self) -> None:
         pol_cfg = types.SimpleNamespace(
             pretrained_path="/tmp/pi05_base",
             input_features={
                 "observation.state": types.SimpleNamespace(shape=(32,)),
-                "observation.images.base_0_rgb": types.SimpleNamespace(shape=(3, 224, 224)),
+                contract.HEAD_CAM_KEY: types.SimpleNamespace(shape=(3, 224, 224)),
             },
         )
         ds_meta = types.SimpleNamespace(
             features={"observation.state": {"shape": [20]}},
-            camera_keys=["observation.images.base_0_rgb", "observation.images.left_wrist_0_rgb"],
+            camera_keys=[contract.HEAD_CAM_KEY, contract.LEFT_WRIST_CAM_KEY],
         )
-        changed = tsa.reset_stale_pretrained_input_features_if_needed(pol_cfg, ds_meta, is_resume=False)
+        changed = sa_patch.reset_stale_pretrained_input_features_if_needed(pol_cfg, ds_meta, is_resume=False)
         self.assertTrue(changed)
         self.assertEqual(pol_cfg.input_features, {})
+
+    def test_cli_reexports_and_lerobot_patch_lifecycle(self) -> None:
+        # 1) CLI 入口保留核心符号重导出，确保外部脚本兼容
+        self.assertIs(tsa.load_and_validate_scheme_a_metadata, sa_metadata.load_and_validate_scheme_a_metadata)
+        self.assertIs(tsa.SchemeAChunkAnchoredDataset, sa_dataset.SchemeAChunkAnchoredDataset)
+        self.assertIs(tsa.validate_train_pipeline_config, sa_patch.validate_train_pipeline_config)
+        self.assertIs(tsa.save_scheme_a_checkpoint_metadata, sa_patch.save_scheme_a_checkpoint_metadata)
+        self.assertIs(tsa.patch_lerobot_train_for_scheme_a, sa_patch.patch_lerobot_train_for_scheme_a)
+        self.assertIs(tsa.run_dry_run_check, sa_dry_run.run_dry_run_check)
+
+        # 2) patch_lerobot_train_for_scheme_a 上下文在退出（含异常退出）时严格恢复原函数，且触发 checkpoint 落盘
+        from lerobot.scripts import lerobot_train
+
+        orig_make_ds = lerobot_train.make_train_eval_datasets
+        orig_make_pol = lerobot_train.make_policy
+        orig_save = lerobot_train.save_checkpoint
+        orig_update = getattr(lerobot_train, "update_last_checkpoint", None)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = _make_valid_meta_dir(Path(td) / "ds", chunk_size=10)
+            bundle = sa_metadata.load_and_validate_scheme_a_metadata(root, expected_chunk_size=10)
+            ckpt = Path(td) / "ckpt_000050"
+            (ckpt / "pretrained_model").mkdir(parents=True)
+
+            holder: dict[str, object] = {"bundle": bundle}
+            with mock.patch.object(lerobot_train, "save_checkpoint", return_value="ok"), mock.patch.object(
+                lerobot_train, "is_main_process", return_value=True
+            ):
+                with sa_patch.patch_lerobot_train_for_scheme_a(holder):
+                    self.assertIsNot(lerobot_train.make_train_eval_datasets, orig_make_ds)
+                    self.assertIsNot(lerobot_train.make_policy, orig_make_pol)
+                    lerobot_train.save_checkpoint(ckpt, 50)
+                    self.assertEqual(holder["last_step"], 50)
+                    self.assertTrue((ckpt / "pretrained_model" / "autolife_deploy_meta.json").is_file())
+                    self.assertTrue((ckpt / "pretrained_model" / "scheme_a_training_meta.json").is_file())
+
+        self.assertIs(lerobot_train.make_train_eval_datasets, orig_make_ds)
+        self.assertIs(lerobot_train.make_policy, orig_make_pol)
+        self.assertIs(lerobot_train.save_checkpoint, orig_save)
+        self.assertIs(getattr(lerobot_train, "update_last_checkpoint", None), orig_update)
 
     def test_real_dataset_dry_run_check(self) -> None:
         if not REAL_DATASET_DIR.is_dir():
             self.skipTest(f"Real dataset not present: {REAL_DATASET_DIR}")
-        rep = tsa.run_dry_run_check(REAL_DATASET_DIR, chunk_size=50)
+        rep = sa_dry_run.run_dry_run_check(REAL_DATASET_DIR, chunk_size=50)
         self.assertEqual(rep["status"], "PASS")
         self.assertEqual(rep["mode"], "umi_ego")
         self.assertEqual(rep["expected_state_format"], "canonical_c_e_star_20d")
@@ -248,8 +290,6 @@ class TestSchemeATrainingWrapper(unittest.TestCase):
         self.assertLess(rep["samples"][-1]["tail_hold_err"], 1e-5)
 
     def test_domain_adapt_preserves_pure_umi_identity_and_inter_hand_bounds(self) -> None:
-        from train import domain_adapt_aug as da
-
         cfg = da.AutolifeDomainAdaptConfig()
         id9 = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=np.float64)
         base_stats = {

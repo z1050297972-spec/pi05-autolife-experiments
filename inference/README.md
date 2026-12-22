@@ -11,12 +11,21 @@ inference/
 ├── shared/                         # 双端共享二进制通信协议 C2（零 torch/lerobot/pickle）
 │   └── protocol.py
 ├── workstation/                    # 仅运行在本地 RTX 3090 工作站（依赖 torch/lerobot/aiohttp，无需拷到 310）
-│   └── server.py
+│   ├── engine.py                   # PI05 GPU 推理引擎、Mock 引擎、相机特征映射与权重/契约校验
+│   └── server.py                   # aiohttp HTTP 服务端（鉴权/单卡互斥/429 背压）与 CLI 入口
 ├── robot/                          # 仅运行在 AutoLife 310 机器人端（纯 httpx/numpy/cv2，零 ML 依赖）
-│   ├── client.py                   # 同步滚动推理主循环 + 预置起点 + 契约与分布门禁
-│   ├── camera_capture.py           # 三路 SHM 采集 + 像素级对齐训练的等比 letterbox 补黑边
-│   ├── stage5_adapter.py           # Stage 5 契约 C1 适配 + 头摄光学系 20D 编码 + 预置姿态求解
-│   └── logger.py                   # 严格 JSONL + 可选 RGB 帧记录器
+│   ├── client.py                   # CLI 参数解析、依赖装配与入口
+│   ├── client_config.py            # ClientConfig / SessionSummary 数据类与构造期边界校验
+│   ├── rollout.py                  # SyncInferenceClient 同步滚动推理主循环、急停与无锁信号处理
+│   ├── gates.py                    # 纯判定门禁（/health 契约、t=0 OOD 分布、每帧响应契约）
+│   ├── heartbeat.py                # 后台 Wi-Fi /health 心跳看门狗守护线程
+│   ├── pre_pose.py                 # 20D 预置姿态反解、Stage 5 限幅平滑移入与 dry_run 位姿推演
+│   ├── state_encoding.py           # RobotObservation → 20D/16D/32D 状态编码与分位数 OOD 评估
+│   ├── stage5_adapter.py           # Stage 5 C1 契约加载、执行器工厂与已标定适配器注册
+│   ├── stage5_fallback.py          # Stage 5 内存版 dry_run 回退桩（仅开发测试，永不驱真机）
+│   ├── camera_image.py             # 纯图像等比 letterbox 补黑边、颜色转换与时间戳新鲜度/偏差校验
+│   ├── camera_capture.py           # 三路 SHM 硬件相机采集封装（SDK / void-cog / legacy）与 Mock 相机
+│   └── logger.py                   # 严格 JSONL 遥测与可选 RGB 帧留存记录器
 ├── tests/                          # 自动化联调与安全回归套件
 │   └── test_inference_comm.py
 └── rollouts/                       # Rollout 遥测日志与留存图像
@@ -51,13 +60,20 @@ inference/
 ## 二、两地启动与 310 精准同步命令
 
 ### 1. 仅将机器人端必要模块同步到 AutoLife 310（绝不拷贝 `workstation/` 与 `rollouts/`）
+
+> **重要提醒**：机载客户端与 Stage 5 依赖顶层纯 `numpy` 公共库 `common/`（几何变换、AutoLife 310 URDF 运动学与契约常量），同步时**务必将顶层 `common/` 一并 `rsync` 到 `/home/ubuntu/code/pi05_rollout/common/`**，否则 310 启动会报 `ModuleNotFoundError: No module named 'common'`。
+
 ```bash
-# 在本地工作站执行，同步 shared/ + robot/ + configs/（仅 robot 配置）+ stage_5/ 到 310 实际部署目录
+# 在本地工作站执行，同步 shared/ + robot/ + configs/（仅 robot 配置）+ common/ + stage_5/ 到 310 实际部署目录
 rsync -avz --exclude='__pycache__/' --exclude='*.pyc' \
   --exclude='workstation/' --exclude='rollouts/' --exclude='tests/' \
   --exclude='configs/workstation_pi05.yaml' \
   "/home/shawn/Desktop/pi0.5微调实验记录/inference/" \
   ubuntu@10.1.244.50:/home/ubuntu/code/pi05_rollout/inference/
+
+rsync -avz --exclude='__pycache__/' --exclude='*.pyc' --exclude='.pytest_cache/' \
+  "/home/shawn/Desktop/pi0.5微调实验记录/common/" \
+  ubuntu@10.1.244.50:/home/ubuntu/code/pi05_rollout/common/
 
 rsync -avz --exclude='__pycache__/' --exclude='*.pyc' --exclude='.pytest_cache/' \
   --exclude='*.rrd' --exclude='dataset_2_rrd/' --exclude='*.ipynb' \

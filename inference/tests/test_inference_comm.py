@@ -27,20 +27,23 @@ import httpx
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-# Ensure parent experiment directory is importable regardless of cwd.
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 _INFERENCE_DIR = Path(__file__).resolve().parents[1]
 _EXPERIMENT_ROOT = Path(__file__).resolve().parents[2]
 
 from common.geometry import quat_xyzw_to_rotmat, rotmat_to_rot6d_col_major
 from common.paths import ROLLOUT_INIT_POSE_JSON
 from inference.robot.camera_capture import (
-    CameraCaptureError,
     MockCameraRig,
     _LEGACY_META_FMT,
     _LegacyShmReader,
-    bgr_to_rgb224,
 )
+from inference.robot.camera_image import CameraCaptureError, bgr_to_rgb224
 from inference.robot.client import ClientConfig, SyncInferenceClient, parse_client_args
+from inference.robot.stage5_adapter import build_stage5_executor, load_stage5_api
+from inference.robot.state_encoding import observation_to_state_vector
 from inference.shared.protocol import (
     CAMERA_NAMES,
     CONTENT_TYPE_INFER,
@@ -60,12 +63,8 @@ from inference.shared.protocol import (
     encode_infer_response,
     verify_bearer_token,
 )
-from inference.workstation.server import InferenceServerApp, MockPI05Engine, parse_server_args
-from inference.robot.stage5_adapter import (
-    build_stage5_executor,
-    load_stage5_api,
-    observation_to_state_vector,
-)
+from inference.workstation.engine import MockPI05Engine
+from inference.workstation.server import InferenceServerApp, parse_server_args
 
 
 def _find_free_port() -> int:
@@ -207,15 +206,18 @@ def _make_sample_request(
 
 class TestClientZeroMLDependencies(unittest.TestCase):
     def test_client_imports_zero_torch_lerobot_and_zero_pickle_in_source(self) -> None:
-        # 1) Runtime check: importing robot/shared/configs modules must never pull in torch, lerobot, or aiohttp.
+        # 1) Runtime check: importing robot/shared/configs modules must never pull in torch, lerobot, aiohttp, or rclpy.
         code = (
             "import sys; "
             f"sys.path.insert(0, {str(_EXPERIMENT_ROOT)!r}); "
             "import inference, inference.shared.protocol, inference.configs.loader, "
-            "inference.robot.camera_capture, inference.robot.logger, "
-            "inference.robot.stage5_adapter, inference.robot.client; "
-            "banned = [m for m in ('torch', 'lerobot', 'aiohttp') if m in sys.modules]; "
-            "assert not banned, f'Banned workstation/ML modules imported on robot side: {banned}'"
+            "inference.robot.camera_image, inference.robot.camera_capture, "
+            "inference.robot.client_config, inference.robot.gates, inference.robot.heartbeat, "
+            "inference.robot.logger, inference.robot.pre_pose, inference.robot.rollout, "
+            "inference.robot.stage5_fallback, inference.robot.stage5_adapter, "
+            "inference.robot.state_encoding, inference.robot.client; "
+            "banned = [m for m in ('torch', 'lerobot', 'aiohttp', 'rclpy') if m in sys.modules]; "
+            "assert not banned, f'Banned workstation/ML/ROS modules imported on robot side: {banned}'"
         )
         proc = subprocess.run(
             [sys.executable, "-c", code],
@@ -225,23 +227,41 @@ class TestClientZeroMLDependencies(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
-        # 2) Static AST check: no module anywhere under inference/ may import pickle or _pickle.
+        # 2) Static AST check: no module under inference/ may import pickle; non-workstation/test
+        #    modules must never import torch, lerobot, aiohttp, or top-level rclpy.
+        robot_side_banned = ("torch", "lerobot", "aiohttp", "rclpy")
         for py_file in sorted(_INFERENCE_DIR.rglob("*.py")):
+            rel_parts = py_file.relative_to(_INFERENCE_DIR).parts
+            is_robot_side = rel_parts[0] not in ("workstation", "tests", "rollouts")
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
+                        top = alias.name.split(".")[0]
                         self.assertNotIn(
-                            alias.name.split(".")[0],
+                            top,
                             ("pickle", "_pickle", "cPickle"),
                             f"Forbidden pickle import in {py_file.name}",
                         )
+                        if is_robot_side:
+                            self.assertNotIn(
+                                top,
+                                robot_side_banned,
+                                f"Forbidden robot-side import {top!r} in {py_file}",
+                            )
                 elif isinstance(node, ast.ImportFrom) and node.module:
+                    top = node.module.split(".")[0]
                     self.assertNotIn(
-                        node.module.split(".")[0],
+                        top,
                         ("pickle", "_pickle", "cPickle"),
                         f"Forbidden pickle from-import in {py_file.name}",
                     )
+                    if is_robot_side:
+                        self.assertNotIn(
+                            top,
+                            robot_side_banned,
+                            f"Forbidden robot-side from-import {top!r} in {py_file}",
+                        )
 
 
 class TestProtocolC2(unittest.TestCase):
@@ -850,11 +870,11 @@ class TestServerAndClientIntegration(unittest.TestCase):
                 self.assertEqual(resp.chunk.shape, (50, 20))
 
     def test_stage4_canonical_state_encoding_and_head_fk_parity(self) -> None:
-        from inference.robot.stage5_adapter import (
+        from common.autolife import (
             compute_autolife_head_camera_pose,
             get_autolife_T_robot_from_e_star,
-            resolve_head_camera_pose_from_obs,
         )
+        from inference.robot.state_encoding import resolve_head_camera_pose_from_obs
 
         exp_root = _EXPERIMENT_ROOT
         from stage_2 import se3_alignment as s23
@@ -982,9 +1002,9 @@ class TestServerAndClientIntegration(unittest.TestCase):
             self.assertEqual(sum_ok.last_chunk_shape, (50, 20))
 
     def test_pre_pose_umi_ego_ready_and_strict_init_state_ood_guard(self) -> None:
+        from inference.robot.pre_pose import DEFAULT_UMI_EGO_READY_STATE_20D
         from inference.robot.stage5_adapter import (
             CANONICAL_BIMANUAL_WS_MIN_M,
-            DEFAULT_UMI_EGO_READY_STATE_20D,
             register_calibrated_canonical_adapter,
         )
         import stage_5.ros2_bridge as s5_ros
@@ -1140,14 +1160,14 @@ class TestServerAndClientIntegration(unittest.TestCase):
     def test_cowork_p0_p1_regressions(self) -> None:
         """Regression suite for P0-01..P0-11, P1-04..P1-10, and strict protocol types."""
         import stage_5.ros2_bridge as s5_ros
-        from inference.robot.camera_capture import _compute_camera_skew_ms, _compute_frame_age_ms
+        from common.autolife import get_autolife_T_robot_from_e_star
+        from inference.robot.camera_image import compute_camera_skew_ms, compute_frame_age_ms
         from inference.shared.protocol import HealthResponse, validate_action_chunk
-        from inference.workstation.server import (
+        from inference.workstation.engine import (
             PI05InferenceEngine,
-            _resolve_camera_feature_map,
-            _verify_and_strict_load_pi05_weights,
+            resolve_camera_feature_map,
+            verify_and_strict_load_pi05_weights,
         )
-        from inference.robot.stage5_adapter import get_autolife_T_robot_from_e_star
 
         api = load_stage5_api(allow_fallback=False)
 
@@ -1182,10 +1202,10 @@ class TestServerAndClientIntegration(unittest.TestCase):
         # P0-02 & P0-03 & P1-06: Missing weights rejected, negative steps rejected, empty_camera excluded
         with tempfile.TemporaryDirectory() as empty_ckpt:
             with self.assertRaises(FileNotFoundError):
-                _verify_and_strict_load_pi05_weights(object(), Path(empty_ckpt))
+                verify_and_strict_load_pi05_weights(object(), Path(empty_ckpt))
         with self.assertRaises(ValueError):
             PI05InferenceEngine(checkpoint="/nonexistent", num_inference_steps=-1)
-        cam_map = _resolve_camera_feature_map(
+        cam_map = resolve_camera_feature_map(
             [
                 "observation.images.left_wrist_0_rgb",
                 "observation.images.right_wrist_0_rgb",
@@ -1379,8 +1399,8 @@ class TestServerAndClientIntegration(unittest.TestCase):
         # P0-09: Camera future ts rejected, mixed clock skew preserved, stale health_check rejected
         now_w, now_m = time.time_ns(), time.monotonic_ns()
         with self.assertRaises(CameraCaptureError):
-            _compute_frame_age_ms(now_w + 20_000_000_000, now_w, now_m)
-        mixed_skew = _compute_camera_skew_ms(
+            compute_frame_age_ms(now_w + 20_000_000_000, now_w, now_m)
+        mixed_skew = compute_camera_skew_ms(
             {"head": now_w - 10_000_000, "left_wrist": now_m - 220_000_000},
             ages_ms=[10.0, 220.0],
         )

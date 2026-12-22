@@ -1,11 +1,21 @@
 # Data Tools：三路 `umi_ego` 无损剥离为纯双腕 `umi`（LeRobot v3.0）
 
-本目录提供与 Stage 3/4/5 及方案 A 训练包装脚本严格对齐的无损数据集剥离与验证工具：
+本目录提供与 Stage 3/4/5 及方案 A 训练包装脚本严格对齐的无损数据集剥离与验证工具。
 
-| 文件 | 作用 |
+## 模块结构
+
+| 路径 | 职责 |
 | :--- | :--- |
-| [`strip_head_to_umi.py`](strip_head_to_umi.py) | 将任意已导出的 3 路 `umi_ego` LeRobot v3.0 数据集无损剥离为 2 路纯双腕 `umi` 数据集（含 `--verify` 全量验证） |
-| [`test_strip_head_to_umi.py`](test_strip_head_to_umi.py) | 单元测试与负向变异回归测试（代数消元、`b"pandas"`/`b"huggingface"` 页脚清理、多段/偏移指纹、物理排序与缺视频拦截、`QUANTILES` 常数维校验） |
+| [`strip_head_to_umi.py`](strip_head_to_umi.py) | CLI 入口（`--src`/`--dst`/`--video-mode`/`--overwrite`/`--verify`/`--verify-only`/`--skip-scheme-a-dry-run`） |
+| [`umi_strip/__init__.py`](umi_strip/__init__.py) | 包导出（`strip_umi_ego_dataset_to_umi`、`verify_stripped_umi_dataset`） |
+| [`umi_strip/io.py`](umi_strip/io.py) | Parquet/JSON/文件 IO、`b"huggingface"`/`b"pandas"` 页脚清理与源数据集契约 fail-fast 校验 |
+| [`umi_strip/geometry.py`](umi_strip/geometry.py) | 头摄系 → 双爪相对系 20D 状态代数消元与 episode 级 SE(3) 几何不变量校验 |
+| [`umi_strip/stats.py`](umi_strip/stats.py) | 逐维精确 float64 统计量（锁定左爪常数 `I_4`）与块锚定统计量重算 |
+| [`umi_strip/data_pass.py`](umi_strip/data_pass.py) | 改写 `data/*.parquet` 状态列并校验物理行序、连续帧序与非交错 episode 序 |
+| [`umi_strip/meta_pass.py`](umi_strip/meta_pass.py) | 改写 `meta/`（`episodes/*.parquet`、`info.json`、`stats.json`、块锚定统计量、`autolife_deploy_meta.json` 与标定指纹、导出报告） |
+| [`umi_strip/strip.py`](umi_strip/strip.py) | 剥离主流程编排（同级暂存目录构建 → 原子替换与异常回滚） |
+| [`umi_strip/verify.py`](umi_strip/verify.py) | 独立验收（头摄零残留、数据与腕摄像素一致性、几何不变量，并衔接 `train.scheme_a.dry_run`） |
+| [`tests/test_strip_head_to_umi.py`](tests/test_strip_head_to_umi.py) | 单元测试与负向变异回归测试（代数消元、页脚清理、指纹一致、排序与缺视频拦截、`QUANTILES` 常数维校验） |
 
 ---
 
@@ -39,8 +49,9 @@ PYTHONDONTWRITEBYTECODE=1 /home/shawn/miniconda3/envs/lerobot/bin/python \
 
 ### 2.2 运行单元测试
 ```bash
-CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 /home/shawn/miniconda3/envs/lerobot/bin/python \
-  "/home/shawn/Desktop/pi0.5微调实验记录/data_tools/test_strip_head_to_umi.py" -v
+cd "/home/shawn/Desktop/pi0.5微调实验记录" && \
+  CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 \
+  /home/shawn/miniconda3/envs/lerobot/bin/python -m pytest -W ignore -v data_tools
 ```
 
 ---

@@ -16,13 +16,19 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from common.geometry import axis_angle_to_rotmat, rotmat_to_rotvec
-
-STAGE_5_DIR = Path(__file__).resolve().parents[1]
-EXP_ROOT = STAGE_5_DIR.parent
-
+from common.geometry import (
+    axis_angle_to_rotmat,
+    quat_xyzw_to_rotmat,
+    rotmat_to_quat_xyzw,
+    rotmat_to_rotvec,
+)
+import e2e as e2e_pkg
+from e2e import dataset_loader, kinematics, playback as e2e, svg_report, validation
 from stage_2 import orientation as s21
+from stage_2 import se3_alignment as s23
 from stage_2 import translation as s22
+from stage_3 import action_delta as s3
+from stage_4 import state_camera as s4
 import stage_5
 from stage_5 import (
     DEFAULT_GRIPPER_MAPPER,
@@ -30,7 +36,6 @@ from stage_5 import (
     SafeMotionExecutor,
     SafetyConfig,
 )
-from e2e import playback as e2e
 
 
 def _has_module(name: str) -> bool:
@@ -285,14 +290,14 @@ def test_offline_synthetic_e2e_fuses_and_adversarial_mutations(tmp_path: Path) -
     _assert_svg_geometry_clean(fail_svg)
 
     # 4) 篡改 T_B_C_robot (+30mm) 必须被独立 URDF FK 交叉核验拦截（6.3 Ultra P1-4）
-    orig_cam = e2e.s4.compute_autolife_head_camera_pose
+    orig_cam = s4.compute_autolife_head_camera_pose
 
     def _corrupt_cam(*args, **kwargs):
         T = orig_cam(*args, **kwargs).copy()
         T[0, 3] += 0.03
         return T
 
-    with mock.patch.object(e2e.s4, "compute_autolife_head_camera_pose", side_effect=_corrupt_cam):
+    with mock.patch.object(s4, "compute_autolife_head_camera_pose", side_effect=_corrupt_cam):
         rep_cam, _ = e2e.run_stage_1_to_5_e2e(
             raw_episode_dir=None,
             lerobot_dataset_dir=None,
@@ -304,14 +309,14 @@ def test_offline_synthetic_e2e_fuses_and_adversarial_mutations(tmp_path: Path) -
     assert rep_cam["overall_status"] == "FAIL"
 
     # 5) 篡改 action 夹爪或注入 +20mm 共模平移必须被 Stage 3 拦截（6.3 Ultra P1-3 & Neon P1-1）
-    orig_syn = e2e._build_synthetic_e2e_episode
+    orig_syn = dataset_loader.build_synthetic_e2e_episode
 
     def _mut_grip(*args, **kwargs):
         d = orig_syn(*args, **kwargs)
         d["actions"][:, 9], d["actions"][:, 19] = d["actions"][:, 19].copy(), d["actions"][:, 9].copy()
         return d
 
-    with mock.patch.object(e2e, "_build_synthetic_e2e_episode", side_effect=_mut_grip):
+    with mock.patch.object(dataset_loader, "build_synthetic_e2e_episode", side_effect=_mut_grip):
         rep_mg, _ = e2e.run_stage_1_to_5_e2e(
             raw_episode_dir=None, lerobot_dataset_dir=None, start_offset_m=(0.0, 0.0, 0.0), allow_offline_synthetic=True, synthetic_frames=20
         )
@@ -323,7 +328,7 @@ def test_offline_synthetic_e2e_fuses_and_adversarial_mutations(tmp_path: Path) -
         d["actions"][0, 10] += 0.02
         return d
 
-    with mock.patch.object(e2e, "_build_synthetic_e2e_episode", side_effect=_mut_common_shift):
+    with mock.patch.object(dataset_loader, "build_synthetic_e2e_episode", side_effect=_mut_common_shift):
         rep_cs, _ = e2e.run_stage_1_to_5_e2e(
             raw_episode_dir=None, lerobot_dataset_dir=None, start_offset_m=(0.0, 0.0, 0.0), allow_offline_synthetic=True, synthetic_frames=20
         )
@@ -419,12 +424,12 @@ def test_lerobot_manifest_and_parquet_strict_mutations(tmp_path: Path) -> None:
 
     good = tmp_path / "good"
     _write_ds(good)
-    assert e2e._load_lerobot_episode_strict(good, episode_index=0)["manifest_mismatches"] == []
+    assert dataset_loader.load_lerobot_episode_strict(good, episode_index=0)["manifest_mismatches"] == []
 
     # total_frames mismatch / total_episodes mismatch
     bad_tot = tmp_path / "bad_tot"
     _write_ds(bad_tot, info_ov={"total_frames": 99, "total_episodes": 5})
-    mm = e2e._load_lerobot_episode_strict(bad_tot)["manifest_mismatches"]
+    mm = dataset_loader.load_lerobot_episode_strict(bad_tot)["manifest_mismatches"]
     assert any("total_frames" in m for m in mm) and any("total_episodes" in m for m in mm)
 
     # 1-frame episode rejected (BOTH selected and unselected!)
@@ -437,7 +442,7 @@ def test_lerobot_manifest_and_parquet_strict_mutations(tmp_path: Path) -> None:
         gl_col=pa.array([0, 1, 2, 3], type=pa.int64()),
     )
     with pytest.raises(ValueError, match="fewer than 2 frames"):
-        e2e._load_lerobot_episode_strict(bad_1f, episode_index=0)
+        dataset_loader.load_lerobot_episode_strict(bad_1f, episode_index=0)
     bad_unsel_1f = tmp_path / "bad_unsel_1f"
     _write_ds(
         bad_unsel_1f,
@@ -446,7 +451,7 @@ def test_lerobot_manifest_and_parquet_strict_mutations(tmp_path: Path) -> None:
         fr_col=pa.array([0, 1, 2, 0], type=pa.int64()),
         gl_col=pa.array([0, 1, 2, 3], type=pa.int64()),
     )
-    assert any("fewer than 2 frames" in m for m in e2e._load_lerobot_episode_strict(bad_unsel_1f, episode_index=0)["manifest_mismatches"])
+    assert any("fewer than 2 frames" in m for m in dataset_loader.load_lerobot_episode_strict(bad_unsel_1f, episode_index=0)["manifest_mismatches"])
 
     # Extra multi-file file-001.parquet scanned & flagged when manifest disagrees (6.3 R2 P1-1)
     bad_multi = tmp_path / "bad_multi"
@@ -462,7 +467,7 @@ def test_lerobot_manifest_and_parquet_strict_mutations(tmp_path: Path) -> None:
         }
     )
     pq.write_table(extra_tbl, bad_multi / "data/chunk-000/file-001.parquet")
-    mm_multi = e2e._load_lerobot_episode_strict(bad_multi, episode_index=0)["manifest_mismatches"]
+    mm_multi = dataset_loader.load_lerobot_episode_strict(bad_multi, episode_index=0)["manifest_mismatches"]
     assert any("total_frames" in m for m in mm_multi) and any("total_episodes" in m for m in mm_multi)
 
     # uint8 wrap-around detected (256 rows wrapping 255->0)
@@ -475,27 +480,27 @@ def test_lerobot_manifest_and_parquet_strict_mutations(tmp_path: Path) -> None:
         fr_col=pa.array([i % 256 for i in range(n_u8)], type=pa.uint8()),
         gl_col=pa.array([i % 256 for i in range(n_u8)], type=pa.uint8()),
     )
-    mm_u8 = e2e._load_lerobot_episode_strict(bad_u8, episode_index=0)["manifest_mismatches"]
+    mm_u8 = dataset_loader.load_lerobot_episode_strict(bad_u8, episode_index=0)["manifest_mismatches"]
     assert any("global index" in m for m in mm_u8) and any("frame_index" in m for m in mm_u8)
 
     # float/null/interleaved/out-of-order
     bad_float = tmp_path / "bad_float"
     _write_ds(bad_float, ep_col=pa.array([0.0, 0.5, 0.0, 1.0, 1.0, 1.0], type=pa.float64()))
     with pytest.raises(ValueError, match="must be integer"):
-        e2e._load_lerobot_episode_strict(bad_float)
+        dataset_loader.load_lerobot_episode_strict(bad_float)
 
     bad_null = tmp_path / "bad_null"
     _write_ds(bad_null, gl_col=pa.array([0, None, 2, 3, 4, 5], type=pa.int64()))
     with pytest.raises(ValueError, match="nulls"):
-        e2e._load_lerobot_episode_strict(bad_null)
+        dataset_loader.load_lerobot_episode_strict(bad_null)
 
 
 def test_svg_precision_scale_and_dynamic_banner(tmp_path: Path) -> None:
-    """验证 _fmt_pct 绝不将 2047/2048 圆整为 100%，SVG 线段-文本框零碰撞且动态展示 FAIL/E-Stop/Flip。"""
-    assert e2e._fmt_pct(1.0) == "100%"
-    assert e2e._fmt_pct(748.0 / 749.0) == "99.9%"
-    assert e2e._fmt_pct(2047.0 / 2048.0) == "99.95%"
-    assert "100" not in e2e._fmt_pct(math.nextafter(1.0, 0.0))
+    """验证 fmt_pct 绝不将 2047/2048 圆整为 100%，SVG 线段-文本框零碰撞且动态展示 FAIL/E-Stop/Flip。"""
+    assert svg_report.fmt_pct(1.0) == "100%"
+    assert svg_report.fmt_pct(748.0 / 749.0) == "99.9%"
+    assert svg_report.fmt_pct(2047.0 / 2048.0) == "99.95%"
+    assert "100" not in svg_report.fmt_pct(math.nextafter(1.0, 0.0))
 
     rep, trace = e2e.run_stage_1_to_5_e2e(
         raw_episode_dir=None, lerobot_dataset_dir=None, start_offset_m=(0.0, 0.0, 0.0), allow_offline_synthetic=True, synthetic_frames=24
@@ -671,7 +676,7 @@ def test_rerun_rrd_verify_pure_ascii_4curves_and_decode(tmp_path: Path) -> None:
         ):
             assert ent in pr.stdout, f"Missing expected entity {ent!r} in {rrd_file.name}"
         if rrd_file == e2e.DEFAULT_OUT_RRD:
-            for pose_j in (*e2e.AUTOLIFE_LEG_WAIST_JOINTS, *e2e.s4.AUTOLIFE_NECK_JOINTS):
+            for pose_j in (*e2e.AUTOLIFE_LEG_WAIST_JOINTS, *s4.AUTOLIFE_NECK_JOINTS):
                 assert f"autolife/anim_joints/{pose_j}" in pr.stdout, f"Missing synced body/neck joint {pose_j!r}"
     # 实际解析落盘 RRD chunk：校验全部 365x3 张 JPEG 解码、33 关节 26x365+7=9497 行、三时间轴精确落点及首尾帧全身 FK 一致性
     if e2e.DEFAULT_OUT_RRD.is_file():
@@ -775,7 +780,7 @@ def test_rerun_rrd_verify_pure_ascii_4curves_and_decode(tmp_path: Path) -> None:
         # 严格校验 7 个机身/颈部姿态关节恰好记录 1 行且三条时间轴均精确锚定首帧（pre-roll ds=-3.0s, sim=0），
         # 同时校验全部 26 个臂/爪运动关节在三条时间轴上逐帧严格单调递增（拦截任意中间帧如 13-14 重复时间戳）
         init_ds_ns = -int(round((float(e2e.DEFAULT_PREROLL_STEPS) / e2e.DEFAULT_CONTROL_HZ) * 1e9))
-        static_body_joints = set((*e2e.AUTOLIFE_LEG_WAIST_JOINTS, *e2e.s4.AUTOLIFE_NECK_JOINTS))
+        static_body_joints = set((*e2e.AUTOLIFE_LEG_WAIST_JOINTS, *s4.AUTOLIFE_NECK_JOINTS))
         for jn in static_body_joints:
             rows_j = joint_timeline_rows.get(jn, [])
             assert rows_j == [(0, init_ds_ns, 0)], f"Joint {jn} must be anchored at (0, {init_ds_ns}, 0), got {rows_j}"
@@ -814,7 +819,7 @@ def test_rerun_rrd_verify_pure_ascii_4curves_and_decode(tmp_path: Path) -> None:
             return T_tot
 
         init_data_rrd = e2e.load_rollout_init_pose_json(e2e.DEFAULT_INIT_POSE_JSON)
-        ep_gt = e2e._load_lerobot_episode_strict(e2e.DEFAULT_LEROBOT_DATASET, episode_index=0)
+        ep_gt = dataset_loader.load_lerobot_episode_strict(e2e.DEFAULT_LEROBOT_DATASET, episode_index=0)
         ik_gt = e2e.Autolife7DofArmIK(
             e2e.DEFAULT_URDF,
             neck_deg=init_data_rrd["neck_deg"],
@@ -822,17 +827,17 @@ def test_rerun_rrd_verify_pure_ascii_4curves_and_decode(tmp_path: Path) -> None:
             arm_rest_deg=init_data_rrd["arm_rest_deg"],
         )
         T_BC_gt = ik_gt.compute_independent_head_camera_optical_pose()
-        m0_gt = e2e.s4.map_camera_state_to_autolife_chest(ep_gt["states"][0], T_B_C_robot=T_BC_gt, reference="pad_bbox_center")
+        m0_gt = s4.map_camera_state_to_autolife_chest(ep_gt["states"][0], T_B_C_robot=T_BC_gt, reference="pad_bbox_center")
         expected_E_gt: dict[int, dict[str, np.ndarray]] = {0: {}, prep_end_fr: {}, last_fr: {}}
         for side in ("left", "right"):
-            expected_E_gt[0][side] = e2e.s23.autolife_wrist_to_canonical(
+            expected_E_gt[0][side] = s23.autolife_wrist_to_canonical(
                 init_data_rrd["measured_T_wrist"][side], side, reference="pad_bbox_center"
             )
             T_e_cur = m0_gt[side]["T_B_E_mapped"].copy()
             T_e_cur[:3, 3] += np.asarray(e2e.DEFAULT_READY_OFFSET_M, dtype=np.float64)
             expected_E_gt[prep_end_fr][side] = T_e_cur.copy()
             for t_k in range(ep_gt["n_frames"] - 1):
-                T_e_cur = T_e_cur @ e2e.s3.unpack_bimanual_action_20d(ep_gt["actions"][t_k])[side][0]
+                T_e_cur = T_e_cur @ s3.unpack_bimanual_action_20d(ep_gt["actions"][t_k])[side][0]
             expected_E_gt[last_fr][side] = T_e_cur.copy()
 
         arr_sim_ns = int(round((float(e2e.DEFAULT_PREROLL_STEPS) / e2e.DEFAULT_CONTROL_HZ) * 1e9))
@@ -849,8 +854,8 @@ def test_rerun_rrd_verify_pure_ascii_4curves_and_decode(tmp_path: Path) -> None:
                 assert float(np.linalg.norm(T_cam_rrd[:3, 3] - cam_origin_rrd) * 1000.0) < 0.01
                 for side in ("left", "right"):
                     T_w_rrd = _fk_rrd_on_timeline(f"autolife/Link_{side.capitalize()}_Wrist_Lower_to_Gripper", tl_idx, q_val)
-                    T_e_rrd = e2e.s23.autolife_wrist_to_canonical(T_w_rrd, side, reference="pad_bbox_center")
-                    pe_gt, re_gt = e2e._se3_error(expected_E_gt[q_fr][side], T_e_rrd)
+                    T_e_rrd = s23.autolife_wrist_to_canonical(T_w_rrd, side, reference="pad_bbox_center")
+                    pe_gt, re_gt = validation.se3_error(expected_E_gt[q_fr][side], T_e_rrd)
                     assert pe_gt < 0.01 and re_gt < 0.01, f"Frame {q_fr} tl={tl_idx} {side} GT err: {pe_gt}mm / {re_gt}deg"
                     assert float(np.linalg.norm(T_e_rrd[:3, 3] - e_star_by_frame[side][q_fr]) * 1000.0) < 0.01
 
@@ -892,11 +897,11 @@ def test_rollout_init_pose_json_sync_and_adversarial_mutations(tmp_path: Path) -
     )
     for side in ("left", "right"):
         T_fk = ik.fk(side, np.radians(data["arm_rest_deg"][side]))
-        pe_mm, re_deg = e2e._se3_error(data["measured_T_wrist"][side], T_fk)
+        pe_mm, re_deg = validation.se3_error(data["measured_T_wrist"][side], T_fk)
         assert pe_mm < 0.01 and re_deg < 0.01
-        pe_r, re_r = e2e._se3_error(data["raw_T_wrist"][side], T_fk)
+        pe_r, re_r = validation.se3_error(data["raw_T_wrist"][side], T_fk)
         assert pe_r < 0.01 and re_r < 0.01
-    pe_h, re_h = e2e._se3_error(data["measured_T_head"], ik.compute_independent_head_link_pose())
+    pe_h, re_h = validation.se3_error(data["measured_T_head"], ik.compute_independent_head_link_pose())
     assert pe_h < 0.05 and re_h < 0.05
 
     # 2) 非法/缺失/布尔/非单位四元数/通信掉线/半编辑冲突 JSON 均被严格拒收
@@ -1090,9 +1095,9 @@ def test_rollout_init_pose_json_sync_and_adversarial_mutations(tmp_path: Path) -
     assert rep_tp["stage_4_head_camera_and_state_loop"]["status"] == "FAIL" and rep_tp["overall_status"] == "FAIL"
 
     m_rot = json.loads(json.dumps(base_raw))
-    R_orig = e2e.quat_xyzw_to_rotmat(m_rot["stage5_observation"]["left_quat_xyzw"])
+    R_orig = quat_xyzw_to_rotmat(m_rot["stage5_observation"]["left_quat_xyzw"])
     R_pert = R_orig @ axis_angle_to_rotmat(np.array([0.0, 0.0, 1.0]), math.radians(0.06))
-    m_rot["stage5_observation"]["left_quat_xyzw"] = e2e.rotmat_to_quat_xyzw(R_pert).tolist()
+    m_rot["stage5_observation"]["left_quat_xyzw"] = rotmat_to_quat_xyzw(R_pert).tolist()
     p_rot = tmp_path / "tampered_rot_0p06deg.json"
     p_rot.write_text(json.dumps(m_rot), encoding="utf-8")
     rep_tr, _ = e2e.run_stage_1_to_5_e2e(
@@ -1193,3 +1198,36 @@ def test_stage5_c1_exports_intact() -> None:
     assert len(stage_5.__all__) == 65
     for sym in stage_5.__all__:
         assert hasattr(stage_5, sym), f"Missing C1 symbol {sym!r}"
+
+
+def test_e2e_package_exports_and_offline_rerun_smoke(tmp_path: Path) -> None:
+    """验证 e2e.kinematics / e2e / e2e.playback 公共导出一致（供 pika_studio 复用），并做离线 RRD 冒烟验收。"""
+    shared_kin_syms = (
+        "AUTOLIFE_LEG_WAIST_JOINTS",
+        "Autolife7DofArmIK",
+        "AutolifeGripperKinematics",
+        "load_rollout_init_pose_json",
+    )
+    for sym in shared_kin_syms:
+        obj = getattr(kinematics, sym)
+        assert getattr(e2e_pkg, sym) is obj
+        assert getattr(e2e, sym) is obj
+
+    if not HAS_RERUN:
+        return
+    rep, trace = e2e.run_stage_1_to_5_e2e(
+        raw_episode_dir=None,
+        lerobot_dataset_dir=None,
+        neck_deg=(0.0, 0.0, 0.0),
+        start_offset_m=(0.0, 0.0, 0.0),
+        allow_offline_synthetic=True,
+        synthetic_frames=16,
+    )
+    assert rep["overall_status"] == "PASS"
+    syn_rrd = tmp_path / "offline_smoke.rrd"
+    meta = e2e.generate_stage_1_to_5_rerun(syn_rrd, trace, stride=2, include_video=False)
+    assert meta["animated_urdf_joints_count"] == 26
+    rerun_bin = shutil.which("rerun") or str(Path(sys.executable).parent / "rerun")
+    if Path(rerun_bin).is_file():
+        chk = subprocess.run([rerun_bin, "rrd", "verify", str(syn_rrd)], capture_output=True, text=True, check=False)
+        assert chk.returncode == 0, f"rerun rrd verify failed: {chk.stderr}"

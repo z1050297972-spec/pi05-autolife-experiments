@@ -3,6 +3,7 @@
 from .protocol import (
     CAMERA_NAMES,
     CONTENT_TYPE_INFER,
+    DEFAULT_TOKEN_ENV,
     ENVELOPE_MAGIC,
     IMAGE_CHANNELS,
     IMAGE_HEIGHT,
@@ -33,6 +34,7 @@ __all__ = [
     "ActionSemantics",
     "CAMERA_NAMES",
     "CONTENT_TYPE_INFER",
+    "DEFAULT_TOKEN_ENV",
     "ENVELOPE_MAGIC",
     "HealthResponse",
     "IMAGE_CHANNELS",

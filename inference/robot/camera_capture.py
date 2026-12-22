@@ -1,16 +1,11 @@
-"""AutoLife 310 3-camera SHM capture wrapper and deterministic MockCameraRig.
+"""AutoLife 310 三路 SHM 硬件相机采集封装与确定性 Mock 相机（零 ML 依赖，仅依赖 ``numpy`` + ``cv2``）。
 
-Zero ``torch`` / ``lerobot`` dependencies (only ``numpy`` + ``cv2``).
+协议相机名与 AutoLife 310 硬件标签映射：
+- ``head``        → ``rgbd_head``
+- ``left_wrist``  → ``hand_left``
+- ``right_wrist`` → ``hand_right``
 
-Maps protocol camera names to AutoLife 310 hardware camera labels:
-- ``head``        -> ``rgbd_head``
-- ``left_wrist``  -> ``hand_left``
-- ``right_wrist`` -> ``hand_right``
-
-Each captured frame is converted ``BGR -> RGB`` and resized to ``224x224`` with
-aspect-ratio-preserving centered black letterbox padding + bilinear interpolation
-(matching ``PI05Policy``'s ``resize_with_pad_torch`` during training), accompanied
-by per-camera timestamps and freshness/skew metrics.
+纯图像 letterbox 预处理与时间戳新鲜度/偏差校验位于 ``camera_image.py``，本模块保留兼容导出名。
 """
 
 from __future__ import annotations
@@ -27,9 +22,14 @@ from typing import Any, Mapping, Protocol
 import cv2
 import numpy as np
 
-if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
+from inference.robot.camera_image import (
+    MAX_FUTURE_TIMESTAMP_MS,
+    CameraCaptureError,
+    bgr_to_rgb224,
+    compute_camera_skew_ms,
+    compute_frame_age_ms,
+    resize_with_pad_rgb,
+)
 from inference.shared.protocol import (
     CAMERA_NAMES,
     IMAGE_CHANNELS,
@@ -37,9 +37,27 @@ from inference.shared.protocol import (
     IMAGE_WIDTH,
 )
 
+__all__ = [
+    "AUTOLIFE_CAMERA_LABELS",
+    "AutoLifeCameraRig",
+    "CameraBundle",
+    "CameraCaptureError",
+    "CameraRig",
+    "MAX_FUTURE_TIMESTAMP_MS",
+    "MockCameraRig",
+    "bgr_to_rgb224",
+    "compute_camera_skew_ms",
+    "compute_frame_age_ms",
+    "resize_with_pad_rgb",
+]
+
+# 历史内部名兼容别名
+_compute_frame_age_ms = compute_frame_age_ms
+_compute_camera_skew_ms = compute_camera_skew_ms
+
 _LOGGER = logging.getLogger("inference.camera")
 
-# Legacy hand_camera_producer SHM format (matches void-cog run/camera/camera.py):
+# 传统 hand_camera_producer SHM 元数据布局（与 void-cog run/camera/camera.py 一致）：
 # timestamp_ns(i64) + width/height/channels/pixel_format/nbytes (i32 x 5)
 _LEGACY_META_FMT = "<qiiiii"
 _LEGACY_META_SIZE = struct.calcsize(_LEGACY_META_FMT)
@@ -50,17 +68,10 @@ AUTOLIFE_CAMERA_LABELS: dict[str, str] = {
     "right_wrist": "hand_right",
 }
 
-_ONE_HOUR_NS = 3_600_000_000_000
-MAX_FUTURE_TIMESTAMP_MS = 50.0
-
-
-class CameraCaptureError(RuntimeError):
-    """Raised when camera initialization, capture, or freshness validation fails."""
-
 
 @dataclass(slots=True)
 class CameraBundle:
-    """Synchronized snapshot from all 3 required cameras."""
+    """三路必选相机的同步快照。"""
 
     images: dict[str, np.ndarray]  # head, left_wrist, right_wrist -> (224,224,3) uint8 RGB
     timestamps_ns: dict[str, int]
@@ -70,7 +81,7 @@ class CameraBundle:
 
 
 class CameraRig(Protocol):
-    """Common interface implemented by ``AutoLifeCameraRig`` and ``MockCameraRig``."""
+    """``AutoLifeCameraRig`` 与 ``MockCameraRig`` 共同实现的采集接口。"""
 
     def health_check(
         self,
@@ -87,122 +98,8 @@ class CameraRig(Protocol):
     def close(self) -> None: ...
 
 
-def resize_with_pad_rgb(
-    rgb: np.ndarray,
-    target_h: int = IMAGE_HEIGHT,
-    target_w: int = IMAGE_WIDTH,
-) -> np.ndarray:
-    """Resize an RGB uint8 image to ``(target_h, target_w, 3)`` with centered black padding.
-
-    Matches OpenPI / LeRobot ``PI05Policy`` ``resize_with_pad_torch(..., mode="bilinear")``:
-    - Preserves aspect ratio (e.g. ``640x480`` -> ``224x168`` + ``28 px`` black bars top/bottom).
-    - Uses ``cv2.INTER_LINEAR`` (half-pixel bilinear matching ``F.interpolate(..., align_corners=False)``
-      to < 1 uint8 gray level, avoiding ``INTER_AREA`` edge discrepancies).
-    """
-    if not isinstance(rgb, np.ndarray) or rgb.ndim != 3 or rgb.shape[2] != 3:
-        raise CameraCaptureError(
-            f"Expected 3-channel RGB image array, got shape={getattr(rgb, 'shape', None)}"
-        )
-    if rgb.dtype != np.uint8:
-        raise CameraCaptureError(f"Expected uint8 RGB image, got dtype={rgb.dtype}")
-    h, w, _ = rgb.shape
-    if h <= 0 or w <= 0 or target_h <= 0 or target_w <= 0:
-        raise CameraCaptureError(f"Invalid image/target dimensions: {(h, w)} -> {(target_h, target_w)}")
-    if (h, w) == (target_h, target_w):
-        return np.ascontiguousarray(rgb, dtype=np.uint8)
-
-    ratio = max(w / float(target_w), h / float(target_h))
-    resized_h = max(1, min(target_h, int(h / ratio)))
-    resized_w = max(1, min(target_w, int(w / ratio)))
-    resized = cv2.resize(rgb, (resized_w, resized_h), interpolation=cv2.INTER_LINEAR)
-
-    if (resized_h, resized_w) == (target_h, target_w):
-        return np.ascontiguousarray(resized, dtype=np.uint8)
-
-    pad_h0, _ = divmod(target_h - resized_h, 2)
-    pad_w0, _ = divmod(target_w - resized_w, 2)
-    canvas = np.zeros((target_h, target_w, 3), dtype=np.uint8)
-    canvas[pad_h0 : pad_h0 + resized_h, pad_w0 : pad_w0 + resized_w] = resized
-    return canvas
-
-
-def bgr_to_rgb224(frame_bgr: np.ndarray, *, pad: bool = True) -> np.ndarray:
-    """Convert an input BGR(A) uint8 frame to contiguous RGB ``(224, 224, 3) uint8``.
-
-    When ``pad=True`` (default), applies centered black letterbox padding matching
-    ``PI05Policy._preprocess_images`` so ``4:3`` / ``16:9`` camera frames are never stretched.
-    """
-    if not isinstance(frame_bgr, np.ndarray) or frame_bgr.ndim != 3:
-        raise CameraCaptureError(
-            f"Expected 3D BGR image array, got {type(frame_bgr).__name__} "
-            f"shape={getattr(frame_bgr, 'shape', None)}"
-        )
-    if frame_bgr.dtype != np.uint8:
-        raise CameraCaptureError(f"Expected uint8 image, got dtype={frame_bgr.dtype}")
-    h, w, c = frame_bgr.shape
-    if h <= 0 or w <= 0:
-        raise CameraCaptureError(f"Invalid empty image shape: {frame_bgr.shape}")
-
-    if c == 3:
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-    elif c == 4:
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGRA2RGB)
-    else:
-        raise CameraCaptureError(f"Expected 3 or 4 channels, got {c}")
-
-    if pad:
-        return resize_with_pad_rgb(rgb, IMAGE_HEIGHT, IMAGE_WIDTH)
-    if (h, w) != (IMAGE_HEIGHT, IMAGE_WIDTH):
-        rgb = cv2.resize(rgb, (IMAGE_WIDTH, IMAGE_HEIGHT), interpolation=cv2.INTER_LINEAR)
-    return np.ascontiguousarray(rgb, dtype=np.uint8)
-
-
-def _compute_frame_age_ms(ts_ns: int, now_wall_ns: int, now_mono_ns: int) -> float | None:
-    """Compute age in milliseconds if ``ts_ns`` matches wall or monotonic clock.
-
-    Rejects unexplained future timestamps beyond ``MAX_FUTURE_TIMESTAMP_MS`` instead of
-    silently clamping them to ``0.0 ms``.
-    """
-    future_tol_ns = int(MAX_FUTURE_TIMESTAMP_MS * 1e6)
-    if abs(now_wall_ns - ts_ns) < _ONE_HOUR_NS:
-        delta_ns = now_wall_ns - ts_ns
-        if delta_ns < -future_tol_ns:
-            raise CameraCaptureError(
-                f"Camera timestamp is {-delta_ns / 1e6:.1f} ms in the future (limit {MAX_FUTURE_TIMESTAMP_MS:.1f} ms)"
-            )
-        return max(0.0, delta_ns / 1e6)
-    if abs(now_mono_ns - ts_ns) < _ONE_HOUR_NS:
-        delta_ns = now_mono_ns - ts_ns
-        if delta_ns < -future_tol_ns:
-            raise CameraCaptureError(
-                f"Camera monotonic timestamp is {-delta_ns / 1e6:.1f} ms in the future (limit {MAX_FUTURE_TIMESTAMP_MS:.1f} ms)"
-            )
-        return max(0.0, delta_ns / 1e6)
-    return None
-
-
-def _compute_camera_skew_ms(
-    timestamps_ns: Mapping[str, int],
-    *,
-    ages_ms: Sequence[float] | None = None,
-) -> float:
-    vals = list(timestamps_ns.values())
-    if len(vals) < 2:
-        return 0.0
-    span_ns = max(vals) - min(vals)
-    # If cameras mix monotonic and realtime epochs, compute skew from their clock-normalized ages
-    # instead of masking genuine inter-camera skew as 0 ms.
-    if span_ns > _ONE_HOUR_NS:
-        if ages_ms is not None and len(ages_ms) >= 2:
-            return max(0.0, float(max(ages_ms) - min(ages_ms)))
-        raise CameraCaptureError(
-            "Inter-camera timestamps span mixed clock epochs without comparable age estimates"
-        )
-    return float(span_ns) / 1e6
-
-
 class _LegacyShmReader:
-    """Direct reader for ``/dev/shm/camera_{metadata_struct,image_buffer}_<name>``."""
+    """直读 ``/dev/shm/camera_{metadata_struct,image_buffer}_<name>`` 的兼容读取器。"""
 
     def __init__(self, camera_label: str, shm_dir: str = "/dev/shm") -> None:
         self.camera_label = camera_label
@@ -229,7 +126,7 @@ class _LegacyShmReader:
             raw_img = self._buf_path.read_bytes()
             if len(raw_img) < nbytes:
                 return None
-            # Double-read metadata to detect torn buffer snapshots mid-write
+            # 双读元数据，防止读到写入中途被撕裂的帧缓冲
             raw_meta_after = self._meta_path.read_bytes()
             if raw_meta_after != raw_meta:
                 return None
@@ -245,11 +142,11 @@ class _LegacyShmReader:
 
 
 def _unpack_consumer_result(res: Any) -> tuple[Any, Any]:
-    """Unpack SDK SHM consumer ``get_latest(with_meta=True)`` 2-tuple or 3-tuple."""
+    """解包 SDK SHM consumer ``get_latest(with_meta=True)`` 的 2 元组或 3 元组。"""
     if not isinstance(res, tuple):
         return res, None
     if len(res) >= 3:
-        # Real autolife_robot_sdk returns (frame, frame_id: int, meta: dict)
+        # 真实 autolife_robot_sdk 返回 (frame, frame_id: int, meta: dict)
         return res[0], res[2]
     if len(res) == 2:
         return res[0], res[1]
@@ -257,12 +154,9 @@ def _unpack_consumer_result(res: Any) -> tuple[Any, Any]:
 
 
 def _extract_meta_ts_ns(meta: Any) -> int | None:
-    """Extract synchronized nanosecond timestamp from SDK SHM metadata dict.
-
-    Returns ``None`` if no valid producer timestamp is present (never fabricates wall time).
-    """
+    """从 SDK SHM 元数据字典提取纳秒级时间戳；缺失时返回 ``None``（绝不伪造挂钟时间）。"""
     if isinstance(meta, Mapping):
-        # Prefer publish_epoch_ns: uniform wall epoch_ns across head + hand cameras on 310.
+        # 优先 publish_epoch_ns：310 上头摄与腕摄共享的统一挂钟时间戳。
         for key in ("publish_epoch_ns", "timestamp_ns", "ts_ns", "pts_ns", "timestamp"):
             val = meta.get(key)
             if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
@@ -273,8 +167,52 @@ def _extract_meta_ts_ns(meta: Any) -> int | None:
     return None
 
 
+def _read_shm_consumers(
+    *,
+    color_consumer: Any,
+    jpeg_consumer: Any,
+    camera_label: str,
+    backend_tag: str,
+    is_rgb: bool = False,
+) -> tuple[np.ndarray, int] | None:
+    """依次尝试原始彩色与 JPEG SHM 消费者，返回带生产者时间戳的 BGR 帧。"""
+    if color_consumer is not None:
+        res = color_consumer.get_latest(nonblock=True, with_meta=True)
+        if res is not None:
+            frame, meta = _unpack_consumer_result(res)
+            if frame is not None:
+                ts_ns = _extract_meta_ts_ns(meta)
+                if ts_ns is None:
+                    raise CameraCaptureError(
+                        f"{backend_tag} color camera '{camera_label}' returned frame without producer timestamp"
+                    )
+                arr = np.asarray(frame)
+                if is_rgb and arr.ndim == 3 and arr.shape[2] == 3:
+                    arr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+                return arr, ts_ns
+    if jpeg_consumer is not None:
+        res = jpeg_consumer.get_latest(nonblock=True, with_meta=True)
+        if res is not None:
+            raw_jpeg, meta = _unpack_consumer_result(res)
+            if raw_jpeg is not None:
+                ts_ns = _extract_meta_ts_ns(meta)
+                if ts_ns is None:
+                    raise CameraCaptureError(
+                        f"{backend_tag} JPEG camera '{camera_label}' returned frame without producer timestamp"
+                    )
+                buf = (
+                    raw_jpeg
+                    if isinstance(raw_jpeg, np.ndarray)
+                    else np.frombuffer(bytes(raw_jpeg), dtype=np.uint8)
+                )
+                frame = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+                if frame is not None:
+                    return frame, ts_ns
+    return None
+
+
 class _AutolifeSdkCameraWrapper:
-    """Direct ``autolife_robot_sdk.utils`` SHM consumer (zero ``void-cog`` dependency)."""
+    """直连 ``autolife_robot_sdk.utils`` SHM 消费者（零 ``void-cog`` 依赖）。"""
 
     _LABEL_TO_MOD: dict[str, str] = {
         "rgbd_head": "mod_camera_rgbd_head",
@@ -323,45 +261,18 @@ class _AutolifeSdkCameraWrapper:
         if color_out is not None:
             self._color_consumer = open_camera_shm_consumer(color_out, name=camera_label)
             self._is_rgb = getattr(color_out, "pixel_format", "BGR") == "RGB"
-        # Open JPEG consumer alongside color consumer: some AutoLife hand cameras advertise
-        # decoded BGR but only produce frames on the JPEG output (matching void-cog camera.py).
+        # 部分 AutoLife 腕摄虽声明了 decoded BGR，但仅在 JPEG 输出通道产帧，故同时打开 JPEG 通道。
         if jpeg_out is not None:
             self._jpeg_consumer = open_camera_shm_consumer(jpeg_out, name=f"{camera_label}_jpeg")
 
     def read_bgr_with_ts(self) -> tuple[np.ndarray, int] | None:
-        if self._color_consumer is not None:
-            res = self._color_consumer.get_latest(nonblock=True, with_meta=True)
-            if res is not None:
-                frame, meta = _unpack_consumer_result(res)
-                if frame is not None:
-                    ts_ns = _extract_meta_ts_ns(meta)
-                    if ts_ns is None:
-                        raise CameraCaptureError(
-                            f"SDK color camera '{self.camera_label}' returned frame without producer timestamp"
-                        )
-                    arr = np.asarray(frame)
-                    if self._is_rgb and arr.ndim == 3 and arr.shape[2] == 3:
-                        arr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
-                    return arr, ts_ns
-        if self._jpeg_consumer is not None:
-            res = self._jpeg_consumer.get_latest(nonblock=True, with_meta=True)
-            if res is not None:
-                raw_jpeg, meta = _unpack_consumer_result(res)
-                if raw_jpeg is not None:
-                    ts_ns = _extract_meta_ts_ns(meta)
-                    if ts_ns is None:
-                        raise CameraCaptureError(
-                            f"SDK JPEG camera '{self.camera_label}' returned frame without producer timestamp"
-                        )
-                    buf = (
-                        raw_jpeg
-                        if isinstance(raw_jpeg, np.ndarray)
-                        else np.frombuffer(bytes(raw_jpeg), dtype=np.uint8)
-                    )
-                    frame = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-                    if frame is not None:
-                        return frame, ts_ns
-        return None
+        return _read_shm_consumers(
+            color_consumer=self._color_consumer,
+            jpeg_consumer=self._jpeg_consumer,
+            camera_label=self.camera_label,
+            backend_tag="SDK",
+            is_rgb=self._is_rgb,
+        )
 
     def close(self) -> None:
         for con in (self._color_consumer, self._jpeg_consumer):
@@ -375,7 +286,7 @@ class _AutolifeSdkCameraWrapper:
 
 
 class _VoidCogCameraWrapper:
-    """Thin wrapper around ``void-cog`` ``RgbdCamera`` preserving SHM timestamps."""
+    """``void-cog`` ``RgbdCamera`` 薄封装，强制保留生产者 SHM 时间戳。"""
 
     def __init__(
         self,
@@ -409,7 +320,9 @@ class _VoidCogCameraWrapper:
             ]
         )
         for r in raw_roots:
-            repo_root = r.parent.parent if (r.name == "autolife_s2" and r.parent.name == "robots") else r
+            repo_root = (
+                r.parent.parent if (r.name == "autolife_s2" and r.parent.name == "robots") else r
+            )
             if (repo_root / "robots" / "autolife_s2" / "run" / "camera" / "camera.py").is_file():
                 s = str(repo_root)
                 if s not in sys.path:
@@ -428,42 +341,21 @@ class _VoidCogCameraWrapper:
 
         return RgbdCamera
 
-    def _extract_ts(self, meta: Any) -> int:
-        ts_ns = _extract_meta_ts_ns(meta)
-        if ts_ns is None:
-            raise CameraCaptureError(
-                f"void-cog camera '{self.camera_label}' returned frame without producer timestamp"
-            )
-        return ts_ns
-
     def read_bgr_with_ts(self) -> tuple[np.ndarray, int] | None:
-        color_consumer = getattr(self._cam, "_color_consumer", None)
-        if color_consumer is not None:
-            res = color_consumer.get_latest(nonblock=True, with_meta=True)
-            if res is not None:
-                frame, meta = _unpack_consumer_result(res)
-                if frame is not None:
-                    return frame, self._extract_ts(meta)
-
-        jpeg_consumer = getattr(self._cam, "_jpeg_consumer", None)
-        if jpeg_consumer is not None:
-            res = jpeg_consumer.get_latest(nonblock=True, with_meta=True)
-            if res is not None:
-                raw_jpeg, meta = _unpack_consumer_result(res)
-                if raw_jpeg is not None:
-                    buf = (
-                        raw_jpeg
-                        if isinstance(raw_jpeg, np.ndarray)
-                        else np.frombuffer(bytes(raw_jpeg), dtype=np.uint8)
-                    )
-                    frame = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-                    if frame is not None:
-                        return frame, self._extract_ts(meta)
+        sample = _read_shm_consumers(
+            color_consumer=getattr(self._cam, "_color_consumer", None),
+            jpeg_consumer=getattr(self._cam, "_jpeg_consumer", None),
+            camera_label=self.camera_label,
+            backend_tag="void-cog",
+        )
+        if sample is not None:
+            return sample
 
         frame = self._cam.read()
         if frame is not None:
             raise CameraCaptureError(
-                f"void-cog camera '{self.camera_label}' has no timestamped SHM consumer; refusing untimestamped read()"
+                f"void-cog camera '{self.camera_label}' has no timestamped SHM consumer; "
+                "refusing untimestamped read()"
             )
         return None
 
@@ -472,7 +364,7 @@ class _VoidCogCameraWrapper:
 
 
 class AutoLifeCameraRig:
-    """AutoLife 310 synchronized 3-camera SHM rig (``rgbd_head``, ``hand_left``, ``hand_right``)."""
+    """AutoLife 310 三路同步 SHM 相机组（``rgbd_head``、``hand_left``、``hand_right``）。"""
 
     def __init__(
         self,
@@ -610,13 +502,12 @@ class AutoLifeCameraRig:
             images[cam_name] = bgr_to_rgb224(frame_bgr)
             timestamps_ns[cam_name] = int(ts_ns)
 
-        # Sample reference clocks AFTER all cameras are read so capture & retry latency
-        # is honestly accounted for in oldest-frame age.
+        # 所有相机读取完毕后再采样参考时钟，确保帧龄诚实计入采集与重试耗时。
         now_wall_ns = time.time_ns()
         now_mono_ns = time.monotonic_ns()
         for cam_name in CAMERA_NAMES:
             ts_ns = timestamps_ns[cam_name]
-            age = _compute_frame_age_ms(ts_ns, now_wall_ns, now_mono_ns)
+            age = compute_frame_age_ms(ts_ns, now_wall_ns, now_mono_ns)
             if age is None:
                 raise CameraCaptureError(
                     f"Camera '{cam_name}' ({self._labels[cam_name]}) timestamp {ts_ns} is >1h outside "
@@ -627,7 +518,7 @@ class AutoLifeCameraRig:
             ages_ms.append(age)
 
         max_age = max(ages_ms) if ages_ms else 0.0
-        skew_ms = _compute_camera_skew_ms(timestamps_ns, ages_ms=ages_ms)
+        skew_ms = compute_camera_skew_ms(timestamps_ns, ages_ms=ages_ms)
 
         if max_frame_age_ms is not None and max_age > max_frame_age_ms:
             raise CameraCaptureError(
@@ -656,7 +547,7 @@ class AutoLifeCameraRig:
 
 
 class MockCameraRig:
-    """Deterministic 3-camera mock rig (synthetic patterns or local image directory)."""
+    """确定性三路模拟相机组（合成渐变图或本地目录回放，供联调与单测）。"""
 
     _IMG_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
 
@@ -729,7 +620,7 @@ class MockCameraRig:
             img[:, :, 1] = 48
             img[:, :, 2] = x_shifted
 
-        # Draw a deterministic moving marker so sequential frames differ visually.
+        # 绘制随步进移动的确定性标记，便于肉眼与自动化测试区分连续帧。
         cx = 32 + ((step * 23) % (IMAGE_WIDTH - 64))
         cy = 32 + ((step * 13) % (IMAGE_HEIGHT - 64))
         cv2.circle(img, (cx, cy), 14, (255, 255, 255), -1)
@@ -797,7 +688,7 @@ class MockCameraRig:
             timestamps_ns[cam] = max(1, now_ns - age_ns - cam_offset_ns)
 
         max_age = max(0.0, (now_ns - min(timestamps_ns.values())) / 1e6)
-        skew_ms = _compute_camera_skew_ms(timestamps_ns)
+        skew_ms = compute_camera_skew_ms(timestamps_ns)
 
         if max_frame_age_ms is not None and max_age > max_frame_age_ms:
             raise CameraCaptureError(

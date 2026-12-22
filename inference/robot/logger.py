@@ -1,8 +1,7 @@
-"""Structured JSONL rollout logger and optional frame dumper for pi0.5 evaluation.
+"""结构化 JSONL 滚动推理遥测日志与可选 RGB 帧留存记录器。
 
-Records every synchronous control cycle into ``<log_dir>/session.jsonl`` using
-strict JSON (``allow_nan=False``) with immediate flushes, enabling quantitative
-comparison between uncalibrated ``pi05_base`` and fine-tuned checkpoints.
+每轮同步控制周期以严格 JSON（``allow_nan=False``）追加写入并实时落盘到
+``<log_dir>/session.jsonl``，便于定量对比基座与微调权重表现。
 """
 
 from __future__ import annotations
@@ -16,15 +15,10 @@ from typing import Any, Mapping
 import cv2
 import numpy as np
 
-import sys
-
-if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
 from inference.shared.protocol import CAMERA_NAMES
 
 def _to_jsonable(obj: Any) -> Any:
-    """Recursively convert dataclasses, enums, and numpy arrays to JSON-safe primitives."""
+    """递归将 dataclass、枚举和 numpy 数组转为严格 JSON 基础类型。"""
     if obj is None or isinstance(obj, (bool, int, float, str)):
         return obj
     if hasattr(obj, "to_dict") and callable(obj.to_dict):
@@ -45,7 +39,7 @@ def _to_jsonable(obj: Any) -> Any:
 
 
 class RolloutLogger:
-    """Append-only ``session.jsonl`` telemetry logger with optional RGB frame saving."""
+    """追加写 ``session.jsonl`` 遥测记录器，并支持按步保存三路 RGB 帧。"""
 
     def __init__(
         self,

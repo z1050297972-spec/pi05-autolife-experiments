@@ -20,8 +20,17 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from common.contract import HEAD_CAM_KEY, LEFT_WRIST_CAM_KEY, RIGHT_WRIST_CAM_KEY
+from common.contract import (
+    HEAD_CAM_KEY,
+    LEFT_WRIST_CAM_KEY,
+    RIGHT_WRIST_CAM_KEY,
+    VALID_STATE_MODES,
+)
 from common.geometry import rot6d_col_major_to_rotmat, rotmat_to_rot6d_col_major, rpy_to_rotmat
+
+# 纯 UMI 模式下左爪恒定为精确单位阵 I_4: [p(3), R 第 0 列(3), R 第 1 列(3)]
+_IDENTITY_POSE9D_F64 = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=np.float64)
+_IDENTITY_POSE9D_F64.setflags(write=False)
 
 
 @dataclass(frozen=True)
@@ -128,7 +137,7 @@ def expand_state_stats_for_domain_adapt(
     depth/shift bound expansion MUST be skipped to preserve exact ``I_4`` normalization and 256-bin
     quantization resolution.
     """
-    if mode not in ("umi_ego", "umi"):
+    if mode not in VALID_STATE_MODES:
         raise ValueError(f"Unsupported mode={mode!r} for expand_state_stats_for_domain_adapt.")
     out = {k: np.array(v, copy=True) for k, v in state_stats.items()}
     if mode == "umi":
@@ -215,6 +224,56 @@ def _affine_crop_rotate_chw(
     return warped
 
 
+def _recolor_head_black_grippers_chw(x: torch.Tensor, rng: np.random.Generator) -> None:
+    """Soft-masked lifting of dark neutral plastic pixels in bottom 44% (black Pika grippers -> white/light-gray).
+
+    Strictly excludes green bottle and warm brown wood pixels; mutates ``x`` in-place.
+    """
+    _, h, _ = x.shape
+    y_cut = int(round(h * 0.56))
+    bot = x[:, y_cut:, :]
+    c_max = bot.max(dim=0).values
+    c_min = bot.min(dim=0).values
+    c_mean = bot.mean(dim=0)
+    sat = c_max - c_min
+    not_green = ((bot[1] - bot[0]) < 0.03) & ((bot[1] - bot[2]) < 0.03)
+    not_warm = (bot[0] - bot[2]) < 0.06
+    w_dark = ((0.25 - c_mean) / 0.10).clamp(0.0, 1.0)
+    w_gray = ((0.08 - sat) / 0.04).clamp(0.0, 1.0)
+    alpha = (w_dark * w_gray) * (not_green & not_warm).to(dtype=torch.float32)
+    if float(alpha.max().item()) > 0.05:
+        lift = float(rng.uniform(0.48, 0.74))
+        tint = torch.tensor(
+            [lift * float(rng.uniform(0.97, 1.03)) for _ in range(3)],
+            dtype=torch.float32,
+            device=x.device,
+        ).view(3, 1, 1)
+        lifted = (bot + tint).clamp(0.0, 0.92)
+        x[:, y_cut:, :] = bot * (1.0 - alpha.unsqueeze(0)) + lifted * alpha.unsqueeze(0)
+
+
+def _recolor_wrist_black_corners_chw(x: torch.Tensor, rng: np.random.Generator) -> None:
+    """Soft-masked neutralization of residual black Pika finger tips strictly in bottom outer corners."""
+    _, h, w = x.shape
+    y_cut = int(round(h * 0.72))
+    x_l = int(round(w * 0.26))
+    x_r = int(round(w * 0.74))
+    bg = x[:, int(round(h * 0.45)) : int(round(h * 0.65)), :].mean(dim=(1, 2), keepdim=True)
+    bg = (bg * float(rng.uniform(0.85, 1.12))).clamp(0.18, 0.82)
+    for xs, xe in ((0, x_l), (x_r, w)):
+        patch = x[:, y_cut:, xs:xe]
+        c_max = patch.max(dim=0).values
+        c_min = patch.min(dim=0).values
+        c_mean = patch.mean(dim=0)
+        sat = c_max - c_min
+        not_green = ((patch[1] - patch[0]) < 0.02) & ((patch[1] - patch[2]) < 0.02)
+        w_dark = ((0.16 - c_mean) / 0.07).clamp(0.0, 1.0)
+        w_gray = ((0.06 - sat) / 0.03).clamp(0.0, 1.0)
+        alpha = (w_dark * w_gray) * not_green.to(dtype=torch.float32) * 0.85
+        if float(alpha.max().item()) > 0.05:
+            x[:, y_cut:, xs:xe] = patch * (1.0 - alpha.unsqueeze(0)) + bg.expand_as(patch) * alpha.unsqueeze(0)
+
+
 def _apply_photometric_chw(
     img: torch.Tensor,
     rng: np.random.Generator,
@@ -227,50 +286,10 @@ def _apply_photometric_chw(
     x = img.to(dtype=torch.float32) / 255.0 if was_uint8 else img.clone().to(dtype=torch.float32)
 
     if recolor_bottom_black_grippers and float(rng.random()) < cfg.gripper_recolor_prob:
-        # Soft-masked lifting of dark neutral plastic pixels in bottom 44% (black Pika grippers -> white/light-gray),
-        # strictly excluding green bottle and warm brown wood pixels.
-        _, h, _ = x.shape
-        y_cut = int(round(h * 0.56))
-        bot = x[:, y_cut:, :]
-        c_max = bot.max(dim=0).values
-        c_min = bot.min(dim=0).values
-        c_mean = bot.mean(dim=0)
-        sat = c_max - c_min
-        not_green = ((bot[1] - bot[0]) < 0.03) & ((bot[1] - bot[2]) < 0.03)
-        not_warm = (bot[0] - bot[2]) < 0.06
-        w_dark = ((0.25 - c_mean) / 0.10).clamp(0.0, 1.0)
-        w_gray = ((0.08 - sat) / 0.04).clamp(0.0, 1.0)
-        alpha = (w_dark * w_gray) * (not_green & not_warm).to(dtype=torch.float32)
-        if float(alpha.max().item()) > 0.05:
-            lift = float(rng.uniform(0.48, 0.74))
-            tint = torch.tensor(
-                [lift * float(rng.uniform(0.97, 1.03)) for _ in range(3)],
-                dtype=torch.float32,
-                device=x.device,
-            ).view(3, 1, 1)
-            lifted = (bot + tint).clamp(0.0, 0.92)
-            x[:, y_cut:, :] = bot * (1.0 - alpha.unsqueeze(0)) + lifted * alpha.unsqueeze(0)
+        _recolor_head_black_grippers_chw(x, rng)
 
     if recolor_wrist_black_corners and float(rng.random()) < cfg.wrist_corner_recolor_prob:
-        # Soft-masked neutralization of residual black Pika finger tips strictly in bottom outer corners
-        _, h, w = x.shape
-        y_cut = int(round(h * 0.72))
-        x_l = int(round(w * 0.26))
-        x_r = int(round(w * 0.74))
-        bg = x[:, int(round(h * 0.45)) : int(round(h * 0.65)), :].mean(dim=(1, 2), keepdim=True)
-        bg = (bg * float(rng.uniform(0.85, 1.12))).clamp(0.18, 0.82)
-        for xs, xe in ((0, x_l), (x_r, w)):
-            patch = x[:, y_cut:, xs:xe]
-            c_max = patch.max(dim=0).values
-            c_min = patch.min(dim=0).values
-            c_mean = patch.mean(dim=0)
-            sat = c_max - c_min
-            not_green = ((patch[1] - patch[0]) < 0.02) & ((patch[1] - patch[2]) < 0.02)
-            w_dark = ((0.16 - c_mean) / 0.07).clamp(0.0, 1.0)
-            w_gray = ((0.06 - sat) / 0.03).clamp(0.0, 1.0)
-            alpha = (w_dark * w_gray) * not_green.to(dtype=torch.float32) * 0.85
-            if float(alpha.max().item()) > 0.05:
-                x[:, y_cut:, xs:xe] = patch * (1.0 - alpha.unsqueeze(0)) + bg.expand_as(patch) * alpha.unsqueeze(0)
+        _recolor_wrist_black_corners_chw(x, rng)
 
     if float(rng.random()) < cfg.color_jitter_prob:
         contrast = float(rng.uniform(*cfg.contrast_range))
@@ -294,6 +313,66 @@ def _apply_photometric_chw(
     return x
 
 
+def _augment_state_20d(
+    st: torch.Tensor,
+    cfg: AutolifeDomainAdaptConfig,
+    g: np.random.Generator,
+    *,
+    mode: str,
+) -> torch.Tensor:
+    """State augmentation for 20D proprioception.
+
+    - ``umi_ego`` (``canonical_c_e_star_20d``): shared rigid camera-frame SE(3) aug + proprioception noise.
+    - ``umi`` (``canonical_inter_hand_e_star_20d``): lock ``[0:9]`` to exact ``I_4`` and skip camera-frame
+      SE(3) shift/rot (``T_{E*_L<-E*_R}`` is camera-invariant); apply small proprioception jitter only
+      to right inter-hand position ``[10:13]`` and grippers ``[9, 19]``.
+    """
+    st_np = st.detach().cpu().numpy().astype(np.float64, copy=True)
+
+    if mode == "umi":
+        st_np[0:9] = _IDENTITY_POSE9D_F64
+        if cfg.state_xyz_noise_std_m > 0.0:
+            st_np[10:13] += g.normal(0.0, cfg.state_xyz_noise_std_m, size=3)
+        if cfg.state_gripper_noise_std > 0.0:
+            st_np[9] = float(np.clip(st_np[9] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
+            st_np[19] = float(np.clip(st_np[19] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
+    else:
+        if float(g.random()) < cfg.state_rot_prob:
+            dR = rpy_to_rotmat(
+                *(math.radians(float(g.uniform(-lim, lim))) for lim in cfg.state_rot_deg_xyz[:3])
+            )
+            for offset in (0, 10):
+                st_np[offset : offset + 3] = dR @ st_np[offset : offset + 3]
+                R_cur = rot6d_col_major_to_rotmat(st_np[offset + 3 : offset + 9])
+                st_np[offset + 3 : offset + 9] = rotmat_to_rot6d_col_major(dR @ R_cur)
+
+        if cfg.state_xyz_dropout_prob > 0.0 and float(g.random()) < cfg.state_xyz_dropout_prob:
+            st_np[0:3] = np.asarray(cfg.state_xyz_dropout_left_m, dtype=np.float64)
+            st_np[10:13] = np.asarray(cfg.state_xyz_dropout_right_m, dtype=np.float64)
+        else:
+            if float(g.random()) < cfg.state_shift_prob:
+                dp = np.array(
+                    [
+                        float(g.uniform(*cfg.state_dx_range_m)),
+                        float(g.uniform(*cfg.state_dy_range_m)),
+                        float(g.uniform(*cfg.state_dz_range_m)),
+                    ],
+                    dtype=np.float64,
+                )
+                st_np[0:3] += dp
+                st_np[10:13] += dp
+
+            if cfg.state_xyz_noise_std_m > 0.0:
+                st_np[0:3] += g.normal(0.0, cfg.state_xyz_noise_std_m, size=3)
+                st_np[10:13] += g.normal(0.0, cfg.state_xyz_noise_std_m, size=3)
+
+        if cfg.state_gripper_noise_std > 0.0:
+            st_np[9] = float(np.clip(st_np[9] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
+            st_np[19] = float(np.clip(st_np[19] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
+
+    return torch.from_numpy(st_np.astype(np.float32)).to(dtype=st.dtype, device=st.device)
+
+
 def apply_autolife_domain_adapt_sample(
     item: dict[str, Any],
     cfg: AutolifeDomainAdaptConfig,
@@ -303,7 +382,7 @@ def apply_autolife_domain_adapt_sample(
     mode: str = "umi_ego",
 ) -> dict[str, Any]:
     """Apply calibrated AutoLife 310 FOV alignment + domain randomization to one training sample."""
-    if mode not in ("umi_ego", "umi"):
+    if mode not in VALID_STATE_MODES:
         raise ValueError(f"Unsupported mode={mode!r} for apply_autolife_domain_adapt_sample.")
     g = rng if rng is not None else np.random.default_rng()
     out = dict(item)
@@ -345,57 +424,10 @@ def apply_autolife_domain_adapt_sample(
                 )
             out[cam_key] = img
 
-    # 3. State augmentation:
-    #    - umi_ego (canonical_c_e_star_20d): shared rigid camera-frame SE(3) aug + proprioception noise
-    #    - umi (canonical_inter_hand_e_star_20d): keep [0:9] locked to exact I_4 and skip camera-frame
-    #      SE(3) shift/rot (T_{E*_L<-E*_R} is camera-invariant); apply small proprioception jitter only
-    #      to right inter-hand position [10:13] and grippers [9, 19].
+    # 3. 20D state augmentation (head-frame SE(3) randomization in umi_ego; locked I_4 + wrist jitter in umi)
     if not deterministic_eval and "observation.state" in out and isinstance(out["observation.state"], torch.Tensor):
         st = out["observation.state"]
         if st.ndim == 1 and st.shape[0] == 20:
-            st_np = st.detach().cpu().numpy().astype(np.float64, copy=True)
-
-            if mode == "umi":
-                st_np[0:9] = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=np.float64)
-                if cfg.state_xyz_noise_std_m > 0.0:
-                    st_np[10:13] += g.normal(0.0, cfg.state_xyz_noise_std_m, size=3)
-                if cfg.state_gripper_noise_std > 0.0:
-                    st_np[9] = float(np.clip(st_np[9] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
-                    st_np[19] = float(np.clip(st_np[19] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
-            else:
-                if float(g.random()) < cfg.state_rot_prob:
-                    dR = rpy_to_rotmat(
-                        *(math.radians(float(g.uniform(-lim, lim))) for lim in cfg.state_rot_deg_xyz[:3])
-                    )
-                    for offset in (0, 10):
-                        st_np[offset : offset + 3] = dR @ st_np[offset : offset + 3]
-                        R_cur = rot6d_col_major_to_rotmat(st_np[offset + 3 : offset + 9])
-                        st_np[offset + 3 : offset + 9] = rotmat_to_rot6d_col_major(dR @ R_cur)
-
-                if cfg.state_xyz_dropout_prob > 0.0 and float(g.random()) < cfg.state_xyz_dropout_prob:
-                    st_np[0:3] = np.asarray(cfg.state_xyz_dropout_left_m, dtype=np.float64)
-                    st_np[10:13] = np.asarray(cfg.state_xyz_dropout_right_m, dtype=np.float64)
-                else:
-                    if float(g.random()) < cfg.state_shift_prob:
-                        dp = np.array(
-                            [
-                                float(g.uniform(*cfg.state_dx_range_m)),
-                                float(g.uniform(*cfg.state_dy_range_m)),
-                                float(g.uniform(*cfg.state_dz_range_m)),
-                            ],
-                            dtype=np.float64,
-                        )
-                        st_np[0:3] += dp
-                        st_np[10:13] += dp
-
-                    if cfg.state_xyz_noise_std_m > 0.0:
-                        st_np[0:3] += g.normal(0.0, cfg.state_xyz_noise_std_m, size=3)
-                        st_np[10:13] += g.normal(0.0, cfg.state_xyz_noise_std_m, size=3)
-
-                if cfg.state_gripper_noise_std > 0.0:
-                    st_np[9] = float(np.clip(st_np[9] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
-                    st_np[19] = float(np.clip(st_np[19] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
-
-            out["observation.state"] = torch.from_numpy(st_np.astype(np.float32)).to(dtype=st.dtype, device=st.device)
+            out["observation.state"] = _augment_state_20d(st, cfg, g, mode=mode)
 
     return out

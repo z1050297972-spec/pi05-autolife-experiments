@@ -1,22 +1,36 @@
 # Stage 3：20 维局部相对 $SE(3)$ 动作对齐、方案 A 块锚定抗漂移与跨底座不变性验证
 
-本阶段彻底消除 **训练侧 Lighthouse 基站世界系 $W$** 与 **真机 AutoLife 310 底座系 $B$** 的外部参考系差异：模型不预测世界/底座绝对坐标，只预测规范指尖系 $E^*$ 下的 **20 维局部相对增量**（左右各 9D 列优先 6D 旋转 + 1D 绝对夹爪开合度 $g \in [0, 1]$），并完整打通 **导出器 (`pika_to_lerobot_pi05.py`) ↔ Stage 3 (`stage_3_action_delta.py`) ↔ Stage 5 真机安全接口 (`stage_5/safety_interface.py`)** 三方方案 A 契约。
+本阶段彻底消除 **训练侧 Lighthouse 基站世界系 $W$** 与 **真机 AutoLife 310 底座系 $B$** 的外部参考系差异：模型不预测世界/底座绝对坐标，只预测规范指尖系 $E^*$ 下的 **20 维局部相对增量**（左右各 9D 列优先 6D 旋转 + 1D 绝对夹爪开合度 $g \in [0, 1]$），并完整打通 **导出器 (`pika_to_lerobot_pi05.py`) ↔ Stage 3 (`stage_3.action_delta`) ↔ Stage 5 真机安全接口 (`stage_5/safety_interface.py`)** 三方方案 A 契约。
 
-- **独立只读审计状态**：已通过 `gpt-6.3-astra (ultra)` 三轮只读终审 **`PASS`**（0 项 P1/P2 残留，全部 8 项自动化测试通过，RRD/SVG/JSON 均独立复现一致）。
+- **独立只读审计状态**：已通过 `gpt-6.3-astra (ultra)` 三轮只读终审 **`PASS`**（0 项 P1/P2 残留，全部自动化测试通过，RRD/SVG/JSON 均独立复现一致）。
 
 ---
 
-## 文件清单与逐文件说明
+## 模块地图（代码与门面结构）
+
+下游 `stage_4`、`e2e` 与外部脚本统一通过门面模块 `stage_3.action_delta` 访问全部公共符号与 CLI；底层按「几何编码 / 往返与不变性验证 / 数据集与跨契约核验 / 可视化」拆分为 4 个纯库子模块 + 1 个轻量 CLI 门面：
+
+| 模块 | 职责 |
+| :--- | :--- |
+| [`encoding.py`](encoding.py) | 20D 双臂动作几何编解码（`normalize_gripper_01`、9D 列优先 `SE(3)` 互转、20D 打包/拆包、单步/块锚定编码、方案 A 逆分解与 AutoLife 手腕推理还原） |
+| [`roundtrip_checks.py`](roundtrip_checks.py) | 原始轨迹按头摄 30Hz 对齐加载、门禁 1–2（无噪声闭环往返与加噪 Gram-Schmidt 抗漂移验证）、门禁 3（6 种任意底座姿态参考系不变性验证） |
+| [`dataset_checks.py`](dataset_checks.py) | LeRobot v3.0 Parquet 加载、门禁 4（双清单元数据、chunk 统计量独立重算、双臂 $SE(3)$ 几何闭合、`pika_to_lerobot_pi05.py` 与 `stage_5/safety_interface.py` 跨代码契约核验）及总控 `verify_stage_3_action_alignment` |
+| [`viz.py`](viz.py) | 同步头摄 AV1 视频帧解码、Stage 3 Rerun 3D 回放台（`generate_stage_3_rerun`）与双联量化证明 SVG 图（`generate_stage_3_proof_svg`） |
+| [`action_delta.py`](action_delta.py) | Stage 3 命令行入口 `main()` 与全部公共函数/常量的向后兼容门面重导出 |
+
+---
+
+## 产物、测试与常用命令
 
 | 文件 / 目录 | 作用 | 常用查看 / 运行命令 |
 | :--- | :--- | :--- |
-| [`README.md`](README.md) | 本目录说明文档 | 查阅各文件定位、核心验收指标与一键复现命令 |
-| [`stage_3_verify.ipynb`](stage_3_verify.ipynb) | **Stage 3 完整验证报告（推荐先看）** | 结论先行、100% 逐行中文注释、0 报错 / 0 stderr，含无噪声闭环、50 步加噪漂移对比、6 种底座不变性、双臂 $SE(3)$ 闭合与三方契约对齐表 |
-| [`stage_3_action_delta.py`](stage_3_action_delta.py) | **Stage 3 核心 20D 动作编解码、方案 A 互转、推理还原与 5 门禁 CLI** | 全量验收 + 生成 RRD/SVG/JSON：`/home/shawn/miniconda3/envs/lerobot/bin/python stage_3_action_delta.py`<br>显式离线合成自检：`/home/shawn/miniconda3/envs/lerobot/bin/python stage_3_action_delta.py --offline-synthetic --skip-rerun` |
-| [`test_stage_3_action_delta.py`](test_stage_3_action_delta.py) | Stage 3 自动化单元与负向变异回归测试（8 项全过，覆盖大尺度共线 `rot6d`、双清单字段冲突、夹爪错行、双臂位姿列互换、起始手腕互换、统计量 `NaN`/错长、短轨迹/短视界与缺失路径防御） | `lerobot` 全量 8 项：`PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 /home/shawn/miniconda3/envs/lerobot/bin/python -c "import sys; sys.path.append('/usr/lib/python3/dist-packages'); import pytest; raise SystemExit(pytest.main(['-v', '-p', 'no:cacheprovider', 'test_stage_3_action_delta.py']))"`<br>系统纯数学 5 项：`PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 /usr/bin/pytest -v -p no:cacheprovider test_stage_3_action_delta.py` |
-| [`stage_3_report.json`](stage_3_report.json) | Stage 3 严格 JSON 量化报告（`allow_nan=False`） | 完整记录 749 帧闭环往返、50 步漂移曲线、6 种底座不变性、3 条真实 episode 校验（94,250 条 chunk 样本）及双端代码对齐精度 |
-| [`stage_3_verify.rrd`](stage_3_verify.rrd) | **Stage 3 Rerun 3D 交互式轨迹回放台（23.31 MB，183 帧 URDF + 183 帧同步头摄 RGB 视频，0 告警）** | `/home/shawn/miniconda3/envs/lerobot/bin/rerun "/home/shawn/Desktop/pi0.5微调实验记录/stage_3/stage_3_verify.rrd"` |
-| [`images/stage_3_roundtrip_and_invariance.svg`](images/stage_3_roundtrip_and_invariance.svg) | 50 步加噪抗漂移对比与 6 种任意底座姿态不变性双联矢量图 | 嵌入于 `stage_3_verify.ipynb` |
+| [`README.md`](README.md) | 本目录说明文档 | 查阅模块地图、核心验收指标与一键复现命令 |
+| [`action_delta.py`](action_delta.py) | Stage 3 门面与 CLI 验证入口 | 全量验收 + 生成 RRD/SVG/JSON：<br>`/home/shawn/miniconda3/envs/lerobot/bin/python stage_3/action_delta.py`<br>显式离线合成自检：<br>`/home/shawn/miniconda3/envs/lerobot/bin/python stage_3/action_delta.py --offline-synthetic --skip-rerun` |
+| [`tests/test_action_delta.py`](tests/test_action_delta.py) | Stage 3 自动化单元与负向变异回归测试（覆盖大尺度共线 `rot6d`、双清单字段冲突、夹爪错行、双臂位姿列互换、起始手腕互换、统计量 `NaN`/错长、短轨迹/短视界与缺失路径防御） | `CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 /home/shawn/miniconda3/envs/lerobot/bin/python -m pytest -W ignore stage_3` |
+| [`artifacts/stage_3_verify.ipynb`](artifacts/stage_3_verify.ipynb) | **Stage 3 完整验证报告（推荐先看）** | 结论先行、逐行中文注释，含无噪声闭环、50 步加噪漂移对比、6 种底座不变性、双臂 $SE(3)$ 闭合与三方契约对齐表 |
+| [`artifacts/stage_3_report.json`](artifacts/stage_3_report.json) | Stage 3 严格 JSON 量化报告（`allow_nan=False`） | 完整记录 749 帧闭环往返、50 步漂移曲线、6 种底座不变性、3 条真实 episode 校验（94,250 条 chunk 样本）及双端代码对齐精度 |
+| [`artifacts/stage_3_verify.rrd`](artifacts/stage_3_verify.rrd) | **Stage 3 Rerun 3D 交互式轨迹回放台（183 帧 URDF + 183 帧同步头摄 RGB 视频，0 告警）** | `/home/shawn/miniconda3/envs/lerobot/bin/rerun "/home/shawn/Desktop/pi0.5微调实验记录/stage_3/artifacts/stage_3_verify.rrd"` |
+| [`artifacts/images/stage_3_roundtrip_and_invariance.svg`](artifacts/images/stage_3_roundtrip_and_invariance.svg) | 50 步加噪抗漂移对比与 6 种任意底座姿态不变性双联矢量图 | 嵌入于 `artifacts/stage_3_verify.ipynb` |
 
 ---
 
@@ -36,4 +50,4 @@
      - 逐帧动作夹爪 vs 下一帧状态夹爪误差 **`0.0`**（含末帧原地保持）；
      - 双臂间 $SE(3)$ 几何闭合 $H_{t+1} = \Delta_L^{-1} H_t \Delta_R$ 最大误差 **`1.00e-7 m / 6.25e-6°`**；
      - `pika_to_lerobot_pi05.py` 连乘误差 **`2.98e-8`**；Stage 5 `CanonicalEStar20DAdapter` 对齐误差 **`1.11e-16 m / 2.43e-14° / 0.0`**；
-   - **Rerun 3D URDF + 同步头摄视频回放**：`stage_3_verify.rrd`（`183` 帧 URDF + `183` 帧头摄 RGB，`chunk_vs_step = 0.0 µm`），已通过 `rerun rrd verify`。
+   - **Rerun 3D URDF + 同步头摄视频回放**：`artifacts/stage_3_verify.rrd`（`183` 帧 URDF + `183` 帧头摄 RGB，`chunk_vs_step = 0.0 µm`），已通过 `rerun rrd verify`。

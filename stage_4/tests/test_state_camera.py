@@ -25,6 +25,7 @@ STAGE_4_DIR = Path(__file__).resolve().parents[1]
 from stage_2 import orientation as s21
 from stage_2 import se3_alignment as s23
 from stage_3 import action_delta as s3
+from stage_4 import encoding as s4_enc
 from stage_4 import state_camera as s4
 
 
@@ -69,16 +70,16 @@ def test_autolife_head_camera_optical_axes_and_live_snapshot(
     assert live["stage5_robot_observation_compat"]["mismatches"] == []
 
     # 负向变异 1：将 R_LINK_FROM_OPTICAL 篡改为错误旋转 R_z(-90 deg) 或 I_3，必须立刻判 FAIL
-    orig_R = s4.R_LINK_FROM_OPTICAL
+    orig_R = s4_enc.R_LINK_FROM_OPTICAL
     for wrong_R in (s21.rpy_to_rotmat(0.0, 0.0, math.radians(-90.0)), np.eye(3, dtype=np.float64)):
-        monkeypatch.setattr(s4, "R_LINK_FROM_OPTICAL", wrong_R)
+        monkeypatch.setattr(s4_enc, "R_LINK_FROM_OPTICAL", wrong_R)
         bad_res = s4.verify_autolife_head_camera_and_live_snapshot()
         assert bad_res["status"] == "FAIL"
         assert bad_res["q_zero"]["status"] == "FAIL"
-    monkeypatch.setattr(s4, "R_LINK_FROM_OPTICAL", orig_R)
+    monkeypatch.setattr(s4_enc, "R_LINK_FROM_OPTICAL", orig_R)
 
     # 负向变异 2：篡改 compute_autolife_head_camera_pose 把 -46.763 deg 替换成 -55 deg，独立 head_pose 核验必须判 FAIL
-    orig_cam_fn = s4.compute_autolife_head_camera_pose
+    orig_cam_fn = s4_enc.compute_autolife_head_camera_pose
 
     def _buggy_minus55_cam(urdf_path=s4.DEFAULT_URDF, neck_deg=(0.0, 0.0, 0.0), **kw):
         nk = list(neck_deg)
@@ -86,12 +87,12 @@ def test_autolife_head_camera_optical_axes_and_live_snapshot(
             nk[1] = -55.0
         return orig_cam_fn(urdf_path, tuple(nk), **kw)
 
-    monkeypatch.setattr(s4, "compute_autolife_head_camera_pose", _buggy_minus55_cam)
+    monkeypatch.setattr(s4_enc, "compute_autolife_head_camera_pose", _buggy_minus55_cam)
     bad_fk = s4.verify_autolife_head_camera_and_live_snapshot()
     assert bad_fk["status"] == "FAIL"
     assert bad_fk["live_snapshot"]["status"] == "FAIL"
     assert bad_fk["live_snapshot"]["live_cam_vs_head_pose_rot_err_deg"] > 5.0
-    monkeypatch.setattr(s4, "compute_autolife_head_camera_pose", orig_cam_fn)
+    monkeypatch.setattr(s4_enc, "compute_autolife_head_camera_pose", orig_cam_fn)
 
     # 负向变异 3：篡改 Stage 5 bridge（返回 -25 deg 颈角或 0.0 左夹爪），Gate 2 必须立刻判 FAIL
     from stage_5 import ros2_bridge as s5_bridge
@@ -266,17 +267,17 @@ def test_state_20d_invariance_chest_roundtrip_and_mutations(monkeypatch: pytest.
         s4.encode_robot_observation_state_20d(bad_bool_obs, mode="umi_ego")
 
     # 负向变异 1：交换左右臂后，Gate 1 胸前往返与不变性必须判 FAIL
-    orig_map = s4.map_camera_state_to_autolife_chest
+    orig_map = s4_enc.map_camera_state_to_autolife_chest
 
     def _buggy_swapped_arms_map(state_20d: object, *, T_B_C_robot: object, reference: str = "pad_bbox_center", clip_gripper: bool = False):
         out = orig_map(state_20d, T_B_C_robot=T_B_C_robot, reference=reference, clip_gripper=clip_gripper)
         return {"left": out["right"], "right": out["left"]}
 
-    monkeypatch.setattr(s4, "map_camera_state_to_autolife_chest", _buggy_swapped_arms_map)
+    monkeypatch.setattr(s4_enc, "map_camera_state_to_autolife_chest", _buggy_swapped_arms_map)
     g1_swap = s4.verify_frame_invariance_and_roundtrip(T_Wh, T_hC, T_WEl, gl, T_WEr, gr)
     assert g1_swap["status"] == "FAIL"
     assert g1_swap["chest_mapping_roundtrip"]["max_pos_err_m"] > 0.05
-    monkeypatch.setattr(s4, "map_camera_state_to_autolife_chest", orig_map)
+    monkeypatch.setattr(s4_enc, "map_camera_state_to_autolife_chest", orig_map)
 
     # 负向变异 2：仅交换 T_B_E_mapped 左右臂（保留 T_B_robot_mapped 不动），Gate 1 仍必须立即判 FAIL
     def _buggy_swapped_tip_only_map(state_20d: object, *, T_B_C_robot: object, reference: str = "pad_bbox_center", clip_gripper: bool = False):
@@ -287,11 +288,11 @@ def test_state_20d_invariance_chest_roundtrip_and_mutations(monkeypatch: pytest.
         )
         return out
 
-    monkeypatch.setattr(s4, "map_camera_state_to_autolife_chest", _buggy_swapped_tip_only_map)
+    monkeypatch.setattr(s4_enc, "map_camera_state_to_autolife_chest", _buggy_swapped_tip_only_map)
     g1_tip_swap = s4.verify_frame_invariance_and_roundtrip(T_Wh, T_hC, T_WEl, gl, T_WEr, gr)
     assert g1_tip_swap["status"] == "FAIL"
     assert g1_tip_swap["chest_mapping_roundtrip"]["mapped_tip_consistency_pos_err_m"] > 0.05
-    monkeypatch.setattr(s4, "map_camera_state_to_autolife_chest", orig_map)
+    monkeypatch.setattr(s4_enc, "map_camera_state_to_autolife_chest", orig_map)
 
 
 # ---------------------------------------------------------------------------

@@ -14,21 +14,18 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
-import itertools
 import json
 import math
 from pathlib import Path
-import struct
+import sys
 from typing import Any, Literal
-import xml.etree.ElementTree as ET
 
 import numpy as np
-import sys
 
 if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from common.autolife import AUTOLIFE_R_ROBOT_FROM_E_STAR as R_AUTOLIFE_FROM_CANONICAL
 from common.geometry import (
     axis_angle_to_rotmat,
     geodesic_angle_deg,
@@ -39,6 +36,30 @@ from common.geometry import (
     validate_rotation_matrix,
 )
 from common.paths import HANDEYE_YAML, STAGE_1_FILTER_PLAN_JSON, URDF_PATH
+from stage_2.axxb_handeye import (
+    R_CANONICAL_FROM_WRIST_OPTICAL,
+    _load_pose_json,
+    _octahedral_signed_permutations,
+    _select_episode_from_plan,
+    _slerp_rotmat,
+    _solve_park_martin_X,
+    collect_upstream_uncertainty_warnings,
+    solve_axxb_rotation_pairs,
+    verify_pika_static_axes,
+    verify_pika_wrist_handeye_axxb,
+)
+from stage_2.orientation_viz import (
+    _project_points_cv2,
+    draw_pika_canonical_axes_on_head_rgb,
+    generate_stage_2_1_rerun,
+)
+from stage_2.urdf_kinematics import (
+    UrdfJointSpec,
+    UrdfKinematics,
+    compute_urdf_fk,
+    load_urdf_kinematics,
+    read_binary_stl_vertices,
+)
 
 ArmSide = Literal["left", "right"]
 
@@ -54,33 +75,6 @@ THREE_LOCATOR_BAKED_TRANS_M: tuple[float, float, float] = (0.172, 0.0, -0.076)
 
 R_PIKA_FROM_CANONICAL: np.ndarray = np.eye(3, dtype=np.float64)
 R_PIKA_FROM_CANONICAL.setflags(write=False)
-
-# Pika Sense 正面腕部 D405 相机光学系 C_w (+X右, +Y下, +Z前) -> 规范朝向 E* (+X前, +Y左, +Z上)
-# 按列排成 R_{E* <- C_w}：+X_c=-Y_E, +Y_c=-Z_E, +Z_c=+X_E
-R_CANONICAL_FROM_WRIST_OPTICAL: np.ndarray = np.array(
-    [
-        [0.0, 0.0, 1.0],
-        [-1.0, 0.0, 0.0],
-        [0.0, -1.0, 0.0],
-    ],
-    dtype=np.float64,
-)
-R_CANONICAL_FROM_WRIST_OPTICAL.setflags(write=False)
-
-# AutoLife 310 (S2 / robot_v2_2.urdf) 左右手腕 Link_{Left,Right}_Wrist_Lower_to_Gripper：
-#   +X_robot 沿手指正前方  -> 对应 E* 的 +X = [1, 0, 0]^T
-#   +Z_robot 沿两指开合向左 -> 对应 E* 的 +Y = [0, 0, 1]^T
-#   -Y_robot 为夹爪正上方  -> 对应 E* 的 +Z = [0, -1, 0]^T（满足右手定则 +X × +Y = +Z）
-# 按列排成 R_{robot <- E*} = Rx(+90°)。左右手腕局部轴向一致。
-R_AUTOLIFE_FROM_CANONICAL: np.ndarray = np.array(
-    [
-        [1.0, 0.0, 0.0],
-        [0.0, 0.0, -1.0],
-        [0.0, 1.0, 0.0],
-    ],
-    dtype=np.float64,
-)
-R_AUTOLIFE_FROM_CANONICAL.setflags(write=False)
 
 # AutoLife S2 ROS 2 关节反馈字段到 URDF 关节名的精确映射（见 void-cog/robots/autolife_s2/asset/test_pkl_actions.py）
 AUTOLIFE_JOINT_GROUPS: dict[str, tuple[str, ...]] = {
@@ -154,21 +148,6 @@ def _geodesic_angle_deg_unchecked(R_a: np.ndarray, R_b: np.ndarray) -> float:
     return math.degrees(math.atan2(sin_theta, cos_theta))
 
 
-def _octahedral_signed_permutations() -> list[tuple[str, np.ndarray]]:
-    """生成 SO(3) 全部 24 个正交轴置换矩阵，用于非循环轴向唯一性检验。"""
-    axes = "XYZ"
-    perms: list[tuple[str, np.ndarray]] = []
-    for perm in itertools.permutations(range(3)):
-        for signs in itertools.product((-1, 1), repeat=3):
-            M = np.zeros((3, 3), dtype=np.float64)
-            for col_idx, (row_idx, sgn) in enumerate(zip(perm, signs)):
-                M[row_idx, col_idx] = float(sgn)
-            if np.linalg.det(M) > 0.5:
-                name = ",".join(f"{'+' if sgn > 0 else '-'}{axes[row_idx]}" for row_idx, sgn in zip(perm, signs))
-                perms.append((name, M))
-    return perms
-
-
 # ---------------------------------------------------------------------------
 # Stage 2.1 核心朝向对齐接口
 # ---------------------------------------------------------------------------
@@ -226,179 +205,8 @@ def apply_canonical_delta_rotation(
 
 
 # ---------------------------------------------------------------------------
-# AutoLife URDF + STL 几何朝向验证（含 mimic 关节传播）& 真机反馈核对
+# AutoLife URDF 几何朝向验证 & 真机 EEF 反馈核对
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class UrdfJointSpec:
-    name: str
-    joint_type: str
-    parent: str
-    child: str
-    origin_xyz: np.ndarray
-    origin_rpy: np.ndarray
-    axis: np.ndarray
-    mimic_joint: str | None = None
-    mimic_multiplier: float = 1.0
-    mimic_offset: float = 0.0
-
-
-@dataclass(frozen=True)
-class UrdfKinematics:
-    root_link: str
-    joints_by_child: dict[str, UrdfJointSpec]
-    joints_by_name: dict[str, UrdfJointSpec]
-    all_links: frozenset[str]
-    known_joints: frozenset[str]
-
-    def _resolve_joint_value(self, joint_name: str, q_vals: dict[str, float]) -> float:
-        """解析关节当前值（旋转关节单位：度；平移关节单位：米），自动沿 <mimic> 链传播。"""
-        if joint_name in q_vals:
-            val = float(q_vals[joint_name])
-            if not math.isfinite(val):
-                raise ValueError(f"Non-finite joint value for {joint_name!r}: {q_vals[joint_name]}.")
-            return val
-        spec = self.joints_by_name[joint_name]
-        if spec.mimic_joint is None:
-            return 0.0
-        master_val = self._resolve_joint_value(spec.mimic_joint, q_vals)
-        offset = math.degrees(spec.mimic_offset) if spec.joint_type in ("revolute", "continuous") else spec.mimic_offset
-        return spec.mimic_multiplier * master_val + offset
-
-    def fk(
-        self,
-        target_link: str,
-        joint_values_deg: dict[str, float] | None = None,
-        *,
-        base_link: str | None = None,
-    ) -> np.ndarray:
-        """计算 base_link（默认根节点）到 target_link 的 4x4 正运动学矩阵。"""
-        if target_link not in self.all_links:
-            raise KeyError(f"Target link {target_link!r} not found in URDF.")
-        q_vals = joint_values_deg or {}
-        unknown = set(q_vals.keys()) - self.known_joints
-        if unknown:
-            raise KeyError(f"Unknown URDF joint names: {sorted(unknown)}.")
-
-        def _fk_from_root(link: str) -> np.ndarray:
-            chain: list[UrdfJointSpec] = []
-            cur = link
-            while cur != self.root_link:
-                spec = self.joints_by_child[cur]
-                chain.append(spec)
-                cur = spec.parent
-            T_acc = np.eye(4, dtype=np.float64)
-            for spec in reversed(chain):
-                T_j = np.eye(4, dtype=np.float64)
-                T_j[:3, :3] = rpy_to_rotmat(*spec.origin_rpy)
-                T_j[:3, 3] = spec.origin_xyz
-                val = self._resolve_joint_value(spec.name, q_vals)
-                if val != 0.0:
-                    if spec.joint_type in ("revolute", "continuous"):
-                        T_m = np.eye(4, dtype=np.float64)
-                        T_m[:3, :3] = axis_angle_to_rotmat(spec.axis, math.radians(val))
-                        T_j = T_j @ T_m
-                    elif spec.joint_type == "prismatic":
-                        T_m = np.eye(4, dtype=np.float64)
-                        T_m[:3, 3] = spec.axis * val
-                        T_j = T_j @ T_m
-                T_acc = T_acc @ T_j
-            return T_acc
-
-        T_root_target = _fk_from_root(target_link)
-        if base_link is None or base_link == self.root_link:
-            return T_root_target
-        if base_link not in self.all_links:
-            raise KeyError(f"Base link {base_link!r} not found in URDF.")
-        return np.linalg.inv(_fk_from_root(base_link)) @ T_root_target
-
-
-def load_urdf_kinematics(urdf_path: Path) -> UrdfKinematics:
-    """解析 URDF 文件的连杆运动学树（含 mimic 耦合关节），返回可复用的 UrdfKinematics 对象。"""
-    tree = ET.parse(urdf_path)
-    root = tree.getroot()
-    joints_by_child: dict[str, UrdfJointSpec] = {}
-    joints_by_name: dict[str, UrdfJointSpec] = {}
-    parents: set[str] = set()
-    for j in root.findall("joint"):
-        name = j.attrib["name"]
-        jtype = j.attrib["type"]
-        parent = j.find("parent").attrib["link"]  # type: ignore[union-attr]
-        child = j.find("child").attrib["link"]  # type: ignore[union-attr]
-        orig = j.find("origin")
-        xyz = np.array(
-            [float(v) for v in (orig.attrib.get("xyz", "0 0 0") if orig is not None else "0 0 0").split()],
-            dtype=np.float64,
-        )
-        rpy = np.array(
-            [float(v) for v in (orig.attrib.get("rpy", "0 0 0") if orig is not None else "0 0 0").split()],
-            dtype=np.float64,
-        )
-        ax_el = j.find("axis")
-        axis = np.array(
-            [float(v) for v in (ax_el.attrib.get("xyz", "0 0 0") if ax_el is not None else "0 0 0").split()],
-            dtype=np.float64,
-        )
-        mimic_el = j.find("mimic")
-        mimic_joint = mimic_el.attrib["joint"] if mimic_el is not None else None
-        mimic_mult = float(mimic_el.attrib.get("multiplier", "1.0")) if mimic_el is not None else 1.0
-        mimic_off = float(mimic_el.attrib.get("offset", "0.0")) if mimic_el is not None else 0.0
-        spec = UrdfJointSpec(
-            name=name,
-            joint_type=jtype,
-            parent=parent,
-            child=child,
-            origin_xyz=xyz,
-            origin_rpy=rpy,
-            axis=axis,
-            mimic_joint=mimic_joint,
-            mimic_multiplier=mimic_mult,
-            mimic_offset=mimic_off,
-        )
-        joints_by_child[child] = spec
-        joints_by_name[name] = spec
-        parents.add(parent)
-    roots = sorted(parents - set(joints_by_child.keys()))
-    if len(roots) != 1:
-        raise ValueError(f"Expected exactly 1 URDF root link, found {roots}.")
-    root_link = roots[0]
-    all_links = frozenset({root_link} | set(joints_by_child.keys()))
-    known_joints = frozenset(joints_by_name.keys())
-    return UrdfKinematics(
-        root_link=root_link,
-        joints_by_child=joints_by_child,
-        joints_by_name=joints_by_name,
-        all_links=all_links,
-        known_joints=known_joints,
-    )
-
-
-def compute_urdf_fk(
-    urdf_path: Path,
-    target_link: str,
-    joint_values_deg: dict[str, float] | None = None,
-    *,
-    base_link: str | None = None,
-) -> np.ndarray:
-    """一次性解析 URDF 并计算 base_link 到 target_link 的 4x4 正运动学矩阵。"""
-    return load_urdf_kinematics(urdf_path).fk(target_link, joint_values_deg, base_link=base_link)
-
-
-def read_binary_stl_vertices(stl_path: Path) -> np.ndarray:
-    """读取二进制 STL 网格顶点数组，返回形状为 (N, 3) 的 float64 坐标。"""
-    data = stl_path.read_bytes()
-    if len(data) < 84:
-        raise ValueError(f"STL file too short: {stl_path}")
-    n_tri = struct.unpack("<I", data[80:84])[0]
-    expected_bytes = 84 + 50 * n_tri
-    if len(data) != expected_bytes:
-        raise ValueError(
-            f"Unsupported or corrupted binary STL {stl_path}: size={len(data)}, expected={expected_bytes}."
-        )
-    dtype = np.dtype([("n", "<3f4"), ("v1", "<3f4"), ("v2", "<3f4"), ("v3", "<3f4"), ("attr", "<u2")])
-    tris = np.frombuffer(data[84:], dtype=dtype, count=n_tri)
-    return np.vstack([tris["v1"], tris["v2"], tris["v3"]]).astype(np.float64)
 
 
 def verify_autolife_urdf_orientation(urdf_path: Path) -> dict[str, Any]:
@@ -629,896 +437,12 @@ def verify_autolife_eef_feedback(
     }
 
 
-# ---------------------------------------------------------------------------
-# Stage 1 计划匹配 + 上游不确定性显式汇总
-# ---------------------------------------------------------------------------
-
-
-def _select_episode_from_plan(plan: dict[str, Any], episode_dir: Path) -> dict[str, Any]:
-    """按解析后的绝对路径精确匹配 Stage 1 筛选计划中的对应 episode（不做 basename 模糊回退）。"""
-    episodes = plan.get("episodes")
-    if not isinstance(episodes, list) or not episodes:
-        raise ValueError("Filter plan contains no 'episodes' entries.")
-    target_resolved = episode_dir.resolve()
-    exact = [ep for ep in episodes if Path(ep["episode_dir"]).resolve() == target_resolved]
-    if len(exact) != 1:
-        avail = [ep.get("episode_dir") for ep in episodes]
-        raise ValueError(f"Episode {target_resolved} not uniquely matched by resolved path in filter plan; available={avail}.")
-    ep_rep = exact[0]
-    seg_files = ep_rep.get("segment_matched_files")
-    if not isinstance(seg_files, list) or not seg_files or sum(len(s.get("localization/pose/pika_l", [])) for s in seg_files) == 0:
-        raise ValueError(f"Episode {target_resolved} has no retained segments in filter plan.")
-    return ep_rep
-
-
-def collect_upstream_uncertainty_warnings(
-    episode_dir: Path,
-    filter_plan_path: Path,
-    extrinsics_yaml: Path | None = None,
-) -> dict[str, Any]:
-    """显式汇总 Stage 1 保留片段内残留跳变与头盔手眼标定误差，避免下游报告掩盖或夸大上游不确定性。"""
-    plan = json.loads(Path(filter_plan_path).read_text(encoding="utf-8"))
-    ep_rep = _select_episode_from_plan(plan, Path(episode_dir))
-    kept_segments = ep_rep.get("kept_segments", [])
-    pose_jump_breaks = ep_rep.get("pose_jump_breaks", [])
-
-    def _inside_kept(frame_from: int, frame_to: int) -> bool:
-        return any(int(seg["start"]) <= frame_from and frame_to < int(seg["end"]) for seg in kept_segments)
-
-    raw_counts = {pr["channel"]: len(pr.get("jump_events", [])) for pr in ep_rep.get("pose_reports", [])}
-    retained_residual_counts = {
-        ch: sum(
-            1
-            for b in pose_jump_breaks
-            if b.get("channel") == ch
-            and not b.get("applied_split", False)
-            and _inside_kept(int(b["frame_from"]), int(b["frame_to"]))
-        )
-        for ch in raw_counts
-    }
-    warnings_out: dict[str, Any] = {
-        "stage1_verdict": ep_rep.get("verdict"),
-        "stage1_verdict_reasons": list(ep_rep.get("verdict_reasons", [])),
-        "stage1_raw_pose_jump_counts": raw_counts,
-        "stage1_retained_residual_jump_counts": retained_residual_counts,
-        "note_on_pika_axxb_independence": (
-            "腕部 D405 RGB-D 的 AX=XB 独立朝向验证仅使用本手腕相机与本手定位器，"
-            "完全不依赖 pika_h 头盔定位器与 ego_extrinsics.yaml，不受上述头部跳变与标定误差影响；"
-            "但头部 RGB 画面 2D 投影可视化会叠加这些上游误差。"
-        ),
-    }
-    if extrinsics_yaml is not None and Path(extrinsics_yaml).exists():
-        import yaml
-
-        ext = yaml.safe_load(Path(extrinsics_yaml).read_text(encoding="utf-8"))
-        metrics = ext.get("T_tracker_to_camera_h_color_optical", {}).get("metrics", {})
-        warnings_out["handeye_extrinsics_path"] = str(Path(extrinsics_yaml).resolve())
-        warnings_out["handeye_quality_summary"] = ext.get("quality_summary")
-        warnings_out["handeye_reproj_rmse_px"] = metrics.get("reproj_rmse_px")
-        warnings_out["handeye_inlier_reproj_rmse_px"] = metrics.get("inlier_reproj_rmse_px")
-        warnings_out["handeye_loocv_reproj_rmse_px"] = metrics.get("loocv_reproj_rmse_px")
-    return warnings_out
-
-
-def _load_pose_json(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    """读取松灵单帧位姿 JSON，校验位置与旋转有限性，返回 (p_world[3], R_world_pika[3,3])。"""
-    d = json.loads(path.read_text(encoding="utf-8"))
-    p = np.array([float(d["x"]), float(d["y"]), float(d["z"])], dtype=np.float64)
-    if not np.all(np.isfinite(p)):
-        raise ValueError(f"Non-finite pose position in {path}: {p!r}.")
-    R = rpy_to_rotmat(float(d["roll"]), float(d["pitch"]), float(d["yaw"]))
-    return p, R
-
-
-# ---------------------------------------------------------------------------
-# Pika 非循环独立物理朝向验证：腕部 D405 RGB-D 手眼 AX = XB
-# ---------------------------------------------------------------------------
-
-
-def _slerp_rotmat(R0: np.ndarray, R1: np.ndarray, alpha: float) -> np.ndarray:
-    """在 SO(3) 上沿最短测地线将 R0 插值到 R1（alpha in [0, 1]）。"""
-    rvec = rotmat_to_rotvec(R0.T @ R1)
-    angle = float(np.linalg.norm(rvec))
-    if angle < 1e-12:
-        return R0.copy()
-    return R0 @ axis_angle_to_rotmat(rvec / angle, angle * alpha)
-
-
-def _solve_park_martin_X(WA: np.ndarray, WB: np.ndarray) -> np.ndarray:
-    """求解 Park-Martin 方程 WA ≈ WB @ X^T（即 w_A = X w_B）的最优 SO(3) 矩阵 X。"""
-    U, _, Vt = np.linalg.svd(WB.T @ WA)
-    X = Vt.T @ U.T
-    if np.linalg.det(X) < 0.0:
-        Vt[-1] *= -1.0
-        X = Vt.T @ U.T
-    return X
-
-
-def solve_axxb_rotation_pairs(
-    pairs_AB: list[tuple[np.ndarray, np.ndarray]],
-    *,
-    candidate_R_pika_from_canonical: np.ndarray | None = None,
-    max_candidate_err_deg: float = 5.0,
-    max_pair_residual_median_deg: float = 2.5,
-    max_pair_residual_p90_deg: float = 5.0,
-    max_split_half_deg: float = 4.0,
-    min_second_singular_value: float = 0.20,
-    min_axis_perm_margin_deg: float = 60.0,
-) -> dict[str, Any]:
-    """从配对相对旋转 (R_A, R_B) 求解 AX = XB 并按可观测性、拟合残差、稳定性与轴唯一性严格判定。
-
-    Park-Martin 可观测性定理：至少 2 根非平行旋转轴（即奇异值 sv[1] >= min_second_singular_value）
-    即可唯一确定 X ∈ SO(3)，无需过度要求 3 轴全激励。
-    """
-    R_cand = (
-        R_PIKA_FROM_CANONICAL.copy()
-        if candidate_R_pika_from_canonical is None
-        else validate_rotation_matrix(candidate_R_pika_from_canonical)
-    )
-    if len(pairs_AB) < 4:
-        raise ValueError(f"Need at least 4 rotation pairs for AX=XB verification, got {len(pairs_AB)}.")
-
-    validated_pairs = [(validate_rotation_matrix(RA), validate_rotation_matrix(RB)) for RA, RB in pairs_AB]
-    WA = np.array([rotmat_to_rotvec(RA) for RA, _ in validated_pairs], dtype=np.float64)
-    WB = np.array([rotmat_to_rotvec(RB) for _, RB in validated_pairs], dtype=np.float64)
-
-    X = _solve_park_martin_X(WA, WB)
-    keep = np.ones(len(validated_pairs), dtype=bool)
-    for _ in range(3):
-        errs = np.array([_geodesic_angle_deg_unchecked(RA @ X, X @ RB) for RA, RB in validated_pairs])
-        thr = max(2.5, float(np.median(errs)) * 2.0)
-        new_keep = errs < thr
-        if int(new_keep.sum()) < 4:
-            break
-        keep = new_keep
-        X = _solve_park_martin_X(WA[keep], WB[keep])
-
-    WA_in = WA[keep]
-    WB_in = WB[keep]
-    errs_in = np.array([_geodesic_angle_deg_unchecked(RA @ X, X @ RB) for (RA, RB), k in zip(validated_pairs, keep) if k])
-    med_res = float(np.median(errs_in))
-    p90_res = float(np.percentile(errs_in, 90))
-    sv_A = np.linalg.svd(WA_in, compute_uv=False)
-    sv_B = np.linalg.svd(WB_in, compute_uv=False)
-    # 双向 Park-Martin 可观测性：定位器与相机两路旋转流都必须具备 >= 2 根非平行轴激励
-    observable_2axis = bool(
-        len(sv_A) >= 2
-        and len(sv_B) >= 2
-        and float(sv_A[1]) >= min_second_singular_value
-        and float(sv_B[1]) >= min_second_singular_value
-    )
-
-    # 稳定性检验：同时评估「奇偶拆半」与「前后时序拆半」两个划分（不早停，防止掩盖时序漂移）
-    def _eval_split(idx_a: slice, idx_b: slice) -> float | None:
-        wa_a, wb_a = WA_in[idx_a], WB_in[idx_a]
-        wa_b, wb_b = WA_in[idx_b], WB_in[idx_b]
-        if len(wa_a) < 2 or len(wa_b) < 2:
-            return None
-        sv_Aa = np.linalg.svd(wa_a, compute_uv=False)
-        sv_Ba = np.linalg.svd(wb_a, compute_uv=False)
-        sv_Ab = np.linalg.svd(wa_b, compute_uv=False)
-        sv_Bb = np.linalg.svd(wb_b, compute_uv=False)
-        if (
-            len(sv_Aa) >= 2
-            and len(sv_Ba) >= 2
-            and len(sv_Ab) >= 2
-            and len(sv_Bb) >= 2
-            and min(float(sv_Aa[1]), float(sv_Ba[1]), float(sv_Ab[1]), float(sv_Bb[1])) >= 0.05
-        ):
-            return _geodesic_angle_deg_unchecked(
-                _solve_park_martin_X(wa_a, wb_a),
-                _solve_park_martin_X(wa_b, wb_b),
-            )
-        return None
-
-    mid_idx = len(WA_in) // 2
-    split_even_odd = _eval_split(slice(0, None, 2), slice(1, None, 2))
-    split_chrono = _eval_split(slice(0, mid_idx), slice(mid_idx, None))
-    evaluated_splits = [d for d in (split_even_odd, split_chrono) if d is not None]
-    split_half_diff: float | None = max(evaluated_splits) if evaluated_splits else None
-
-    R_pika_from_E_meas = X @ R_CANONICAL_FROM_WRIST_OPTICAL.T
-    cand_err_deg = _geodesic_angle_deg_unchecked(R_pika_from_E_meas, R_cand)
-    r_err, p_err, y_err = rotmat_to_rpy_deg(R_cand.T @ R_pika_from_E_meas)
-
-    perm_scores = sorted(
-        ((_geodesic_angle_deg_unchecked(R_pika_from_E_meas, M), nm) for nm, M in _octahedral_signed_permutations()),
-        key=lambda item: item[0],
-    )
-    best_perm_err, best_perm_name = perm_scores[0]
-    second_perm_err, second_perm_name = perm_scores[1]
-    margin_deg = second_perm_err - best_perm_err
-
-    fit_quality_ok = (med_res <= max_pair_residual_median_deg) and (p90_res <= max_pair_residual_p90_deg)
-    stability_ok = (split_half_diff is None) or (split_half_diff <= max_split_half_deg)
-    axis_unique_ok = (best_perm_name == "+X,+Y,+Z") and (margin_deg >= min_axis_perm_margin_deg)
-    candidate_ok = cand_err_deg <= max_candidate_err_deg
-
-    reasons: list[str] = []
-    if not observable_2axis:
-        reasons.append(
-            f"旋转激励不足（定位器 sv_A[1]={float(sv_A[1]):.3f}, 相机 sv_B[1]={float(sv_B[1]):.3f}，需均 >= {min_second_singular_value}）"
-        )
-    if not fit_quality_ok:
-        reasons.append(f"拟合残差超限（median={med_res:.2f}°>{max_pair_residual_median_deg}° 或 p90={p90_res:.2f}°>{max_pair_residual_p90_deg}°）")
-    if not stability_ok:
-        reasons.append(
-            f"拆半稳定性超限（even_odd={split_even_odd if split_even_odd is None else round(split_even_odd, 2)}°, "
-            f"chronological={split_chrono if split_chrono is None else round(split_chrono, 2)}°, 上限 {max_split_half_deg}°）"
-        )
-    if not axis_unique_ok:
-        reasons.append(f"粗轴向置换未唯一命中 +X,+Y,+Z（最优={best_perm_name}, 裕度={margin_deg:.1f}°）")
-    if not candidate_ok:
-        reasons.append(
-            f"实测相对候选矩阵存在 {cand_err_deg:.2f}° 偏差（roll={r_err:+.2f}°, pitch={p_err:+.2f}°, yaw={y_err:+.2f}° > {max_candidate_err_deg}°）"
-        )
-
-    if not reasons:
-        status = "PASS"
-        note = "独立 AX=XB 旋转激励充分、残差低且稳定，实测与候选矩阵吻合。"
-    elif not fit_quality_ok or not observable_2axis or not axis_unique_ok:
-        status = "FAIL"
-        note = "；".join(reasons) + "。"
-    else:
-        status = "WARN"
-        note = (
-            "；".join(reasons)
-            + "。粗轴向顺序与符号已以大裕度确认，建议补采一段慢速多轴旋转片段复测并核对物理安装公差。"
-        )
-
-    return {
-        "total_pairs": len(validated_pairs),
-        "inlier_pairs": int(keep.sum()),
-        "rotation_excitation_singular_values_A": [round(float(v), 3) for v in sv_A],
-        "rotation_excitation_singular_values_B": [round(float(v), 3) for v in sv_B],
-        "observable_2axis": observable_2axis,
-        "pair_residual_median_deg": round(med_res, 2),
-        "pair_residual_p90_deg": round(p90_res, 2),
-        "fit_quality_ok": fit_quality_ok,
-        "split_half_even_odd_deg": round(split_even_odd, 2) if split_even_odd is not None else None,
-        "split_half_chronological_deg": round(split_chrono, 2) if split_chrono is not None else None,
-        "split_half_diff_deg": round(split_half_diff, 2) if split_half_diff is not None else None,
-        "stability_ok": stability_ok,
-        "measured_R_pika_from_wrist_optical": X.tolist(),
-        "measured_R_pika_from_canonical": R_pika_from_E_meas.tolist(),
-        "candidate_error_deg": round(cand_err_deg, 2),
-        "candidate_error_rpy_deg": [round(r_err, 2), round(p_err, 2), round(y_err, 2)],
-        "best_signed_axis_perm": best_perm_name,
-        "best_perm_error_deg": round(best_perm_err, 2),
-        "second_best_axis_perm": second_perm_name,
-        "margin_to_second_perm_deg": round(margin_deg, 2),
-        "status": status,
-        "reasons": reasons,
-        "note": note,
-    }
-
-
-def verify_pika_wrist_handeye_axxb(
-    episode_dir: Path,
-    filter_plan_path: Path,
-    *,
-    candidate_R_pika_from_canonical: np.ndarray | None = None,
-    frame_stride: int = 3,
-    max_pair_gap: int = 48,
-    min_rot_deg: float = 8.0,
-    max_rot_deg: float = 50.0,
-    depth_min_m: float = 0.30,
-    depth_max_m: float = 1.50,
-    max_candidate_err_deg: float = 5.0,
-    max_pair_residual_median_deg: float = 2.5,
-    max_pair_residual_p90_deg: float = 5.0,
-    max_split_half_deg: float = 4.0,
-    min_second_singular_value: float = 0.20,
-) -> dict[str, Any]:
-    """非循环物理朝向验证：去畸变腕部 D405 PnP-RANSAC + 250 Hz 原始定位器 SLERP 对齐 + Park-Martin AX=XB。
-
-    关键精度保障：
-    1) 对每只手腕相机自身的 RGB 时间戳，在原始 250 Hz pika_{l,r} 位姿流上做 SO(3) SLERP 测地插值
-       （对齐文件时间戳，不能据此保证设备采样时延小于 0.5 ms）；
-    2) 使用每颗 D405 相机 config.json 的精确内参 K 与畸变系数 D 做 cv2.undistortPoints 去畸变与
-       solvePnPRansac + 迭代 LM 精修，避免深度噪声放大；
-    3) 完全不依赖 pika_h 头盔定位器与 ego_extrinsics.yaml，并假设 D405 光学系与 Pika 夹爪正前/左/上对齐。
-    """
-    import cv2
-
-    R_cand = (
-        R_PIKA_FROM_CANONICAL.copy()
-        if candidate_R_pika_from_canonical is None
-        else validate_rotation_matrix(candidate_R_pika_from_canonical)
-    )
-    if frame_stride < 1 or max_pair_gap < frame_stride:
-        raise ValueError(f"Invalid sampling params: frame_stride={frame_stride}, max_pair_gap={max_pair_gap}.")
-
-    episode_dir = Path(episode_dir).resolve()
-    plan = json.loads(Path(filter_plan_path).read_text(encoding="utf-8"))
-    ep_rep = _select_episode_from_plan(plan, episode_dir)
-    seg_files: list[dict[str, list[str]]] = ep_rep["segment_matched_files"]
-
-    orb = cv2.ORB_create(2000)
-    bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
-
-    arms_out: dict[str, Any] = {}
-    for side, pose_ch, cam_name in (
-        ("left", "localization/pose/pika_l", "pikaDepthCamera_l"),
-        ("right", "localization/pose/pika_r", "pikaDepthCamera_r"),
-    ):
-        cfg = json.loads((episode_dir / "camera/color" / cam_name / "config.json").read_text(encoding="utf-8"))
-        K = np.array(cfg["K"], dtype=np.float64).reshape(3, 3)
-        D = np.array(cfg["D"], dtype=np.float64)
-        d_dir = episode_dir / "camera/depth" / cam_name
-        d_files = sorted(f.name for f in d_dir.iterdir() if f.suffix == ".png")
-        d_ts = np.array([float(f[:-4]) for f in d_files], dtype=np.float64)
-
-        p_dir = episode_dir / pose_ch
-        p_files = sorted(f.name for f in p_dir.iterdir() if f.suffix == ".json" and f.name != "config.json")
-        p_ts = np.array([float(f[:-5]) for f in p_files], dtype=np.float64)
-        pose_cache: dict[int, np.ndarray] = {}
-
-        def _interp_pose(t_query: float) -> np.ndarray | None:
-            pos_i = int(np.searchsorted(p_ts, t_query))
-            if pos_i <= 0 or pos_i >= len(p_ts):
-                return None
-            i0, i1 = pos_i - 1, pos_i
-            dt = float(p_ts[i1] - p_ts[i0])
-            if dt <= 0.0 or dt > 0.020:
-                return None
-            for k in (i0, i1):
-                if k not in pose_cache:
-                    _, pose_cache[k] = _load_pose_json(p_dir / p_files[k])
-            return _slerp_rotmat(pose_cache[i0], pose_cache[i1], (t_query - float(p_ts[i0])) / dt)
-
-        pairs_AB: list[tuple[np.ndarray, np.ndarray]] = []
-        for seg in seg_files:
-            c_names = seg[f"camera/color/{cam_name}"]
-            cache: dict[int, tuple[Any, np.ndarray, np.ndarray, np.ndarray]] = {}
-            for idx in range(0, len(c_names), frame_stride):
-                t_c = float(c_names[idx][:-4])
-                R_wp = _interp_pose(t_c)
-                if R_wp is None:
-                    continue
-                dk = int(np.argmin(np.abs(d_ts - t_c)))
-                if abs(float(d_ts[dk]) - t_c) > 0.025:
-                    continue
-                im = cv2.imread(str(episode_dir / "camera/color" / cam_name / c_names[idx]), cv2.IMREAD_GRAYSCALE)
-                dp = cv2.imread(str(d_dir / d_files[dk]), cv2.IMREAD_UNCHANGED)
-                if im is None or dp is None:
-                    continue
-                mask = np.full_like(im, 255, dtype=np.uint8)
-                mask[int(im.shape[0] * 0.72) :, :] = 0
-                kp, des = orb.detectAndCompute(im, mask)
-                if des is not None and len(kp) >= 30:
-                    cache[idx] = (kp, des, dp, R_wp)
-
-            valid_idxs = sorted(cache.keys())
-            for a_i, i in enumerate(valid_idxs):
-                kp1, des1, dp1, R1 = cache[i]
-                for j in valid_idxs[a_i + 1 :]:
-                    if j - i > max_pair_gap:
-                        break
-                    kp2, des2, _, R2 = cache[j]
-                    R_A = R1.T @ R2
-                    ang_A = _geodesic_angle_deg_unchecked(np.eye(3), R_A)
-                    if ang_A < min_rot_deg or ang_A > max_rot_deg:
-                        continue
-                    matches = bf.match(des1, des2)
-                    uv1: list[list[float]] = []
-                    uv2: list[list[float]] = []
-                    z1s: list[float] = []
-                    h_d, w_d = dp1.shape[:2]
-                    for m in matches:
-                        u1, v1 = kp1[m.queryIdx].pt
-                        u2, v2 = kp2[m.trainIdx].pt
-                        iv1, iu1 = int(round(v1)), int(round(u1))
-                        if not (0 <= iv1 < h_d and 0 <= iu1 < w_d):
-                            continue
-                        z1 = float(dp1[iv1, iu1]) * 0.001
-                        if depth_min_m < z1 < depth_max_m:
-                            uv1.append([u1, v1])
-                            uv2.append([u2, v2])
-                            z1s.append(z1)
-                    if len(uv1) < 30:
-                        continue
-                    xy1 = cv2.undistortPoints(np.asarray(uv1, dtype=np.float64).reshape(-1, 1, 2), K, D).reshape(-1, 2)
-                    z1a = np.asarray(z1s, dtype=np.float64)
-                    obj_pts1 = np.column_stack([xy1[:, 0] * z1a, xy1[:, 1] * z1a, z1a])
-                    img_pts2 = np.asarray(uv2, dtype=np.float64)
-                    ok, rvec, tvec, inl = cv2.solvePnPRansac(
-                        obj_pts1,
-                        img_pts2,
-                        K,
-                        D,
-                        iterationsCount=200,
-                        reprojectionError=2.5,
-                        confidence=0.995,
-                        flags=cv2.SOLVEPNP_EPNP,
-                    )
-                    if not ok or inl is None or len(inl) < 25:
-                        continue
-                    ok2, rvec, tvec = cv2.solvePnP(
-                        obj_pts1[inl[:, 0]],
-                        img_pts2[inl[:, 0]],
-                        K,
-                        D,
-                        rvec,
-                        tvec,
-                        useExtrinsicGuess=True,
-                        flags=cv2.SOLVEPNP_ITERATIVE,
-                    )
-                    if not ok2:
-                        continue
-                    R21, _ = cv2.Rodrigues(rvec)
-                    R_B = R21.T
-                    ang_B = _geodesic_angle_deg_unchecked(np.eye(3), R_B)
-                    if abs(ang_A - ang_B) > 1.5:
-                        continue
-                    pairs_AB.append((R_A, R_B))
-
-        arm_res = solve_axxb_rotation_pairs(
-            pairs_AB,
-            candidate_R_pika_from_canonical=R_cand,
-            max_candidate_err_deg=max_candidate_err_deg,
-            max_pair_residual_median_deg=max_pair_residual_median_deg,
-            max_pair_residual_p90_deg=max_pair_residual_p90_deg,
-            max_split_half_deg=max_split_half_deg,
-            min_second_singular_value=min_second_singular_value,
-        )
-        arm_res["wrist_camera"] = cam_name
-        arms_out[side] = arm_res
-
-    return {
-        "method": (
-            "Independent Wrist D405 Undistorted PnP-RANSAC + 250Hz SLERP Pose Alignment + "
-            "Park-Martin AX=XB (zero head-tracker dependency; assumes D405 optical axes align with Pika housing)"
-        ),
-        "episode_dir": str(episode_dir),
-        "frame_stride": frame_stride,
-        "candidate_R_pika_from_canonical": R_cand.tolist(),
-        "max_candidate_err_deg": max_candidate_err_deg,
-        "arms": arms_out,
-    }
-
-
-# ---------------------------------------------------------------------------
-# 补充运动学一致性诊断：Pika 样本单轴运动窗口扫描
-# ---------------------------------------------------------------------------
-
-
-def verify_pika_static_axes(
-    episode_dir: Path,
-    filter_plan_path: Path,
-    *,
-    window_step: int = 15,
-    min_disp_m: float = 0.05,
-    max_rot_drift_deg: float = 25.0,
-) -> dict[str, Any]:
-    """在 Stage 1 干净分段中扫描单轴主导运动窗口（作为 AX=XB 之外的补充运动学核查）。
-
-    窗口语义：window_step = j - i = 15（跨越 15 个采样间隔 / 16 个连续帧，30 Hz 下约 0.5 s）。
-    注意：本诊断仅展示样本中各规范轴向的主导平移区间与对应 RGB 首尾画面，
-    不单独作为 R_{pika <- E*} 的唯一物理证明（独立证明由 verify_pika_wrist_handeye_axxb 提供）。
-    """
-    if window_step < 1:
-        raise ValueError(f"window_step must be >= 1, got {window_step}.")
-    if not (math.isfinite(min_disp_m) and min_disp_m > 0.0):
-        raise ValueError(f"min_disp_m must be finite and > 0, got {min_disp_m}.")
-    if not (math.isfinite(max_rot_drift_deg) and max_rot_drift_deg >= 0.0):
-        raise ValueError(f"max_rot_drift_deg must be finite and >= 0, got {max_rot_drift_deg}.")
-
-    episode_dir = Path(episode_dir).resolve()
-    plan = json.loads(Path(filter_plan_path).read_text(encoding="utf-8"))
-    ep_rep = _select_episode_from_plan(plan, episode_dir)
-    seg_files: list[dict[str, list[str]]] = ep_rep["segment_matched_files"]
-    kept_ranges: list[dict[str, Any]] = ep_rep["kept_segments"]
-
-    axis_specs = [
-        ("+X", 0, +1.0, "夹爪正前方"),
-        ("-X", 0, -1.0, "夹爪正后方"),
-        ("+Y", 1, +1.0, "夹爪正左方"),
-        ("-Y", 1, -1.0, "夹爪正右方"),
-        ("+Z", 2, +1.0, "夹爪正上方"),
-        ("-Z", 2, -1.0, "夹爪正下方"),
-    ]
-
-    report: dict[str, Any] = {
-        "role": "Supplementary kinematic motion-window diagnostic (use verify_pika_wrist_handeye_axxb for non-circular proof)",
-        "episode_dir": str(episode_dir),
-        "filter_plan_path": str(Path(filter_plan_path).resolve()),
-        "window_step_intervals": window_step,
-        "window_sample_count": window_step + 1,
-        "min_disp_m": min_disp_m,
-        "max_rot_drift_deg": max_rot_drift_deg,
-        "R_pika_from_canonical": R_PIKA_FROM_CANONICAL.tolist(),
-        "arms": {},
-    }
-
-    for side, ch_pose, ch_wrist_cam in (
-        ("left", "localization/pose/pika_l", "camera/color/pikaDepthCamera_l"),
-        ("right", "localization/pose/pika_r", "camera/color/pikaDepthCamera_r"),
-    ):
-        R_pe = get_pika_canonical_rotation(side)
-        best_raw: dict[str, tuple[float, dict[str, Any]] | None] = {a[0]: None for a in axis_specs}
-        all_z_dots: list[float] = []
-
-        for seg_idx, seg in enumerate(seg_files):
-            pose_names = seg[ch_pose]
-            head_names = seg.get("camera/color/pikaDepthCamera_h", [])
-            wrist_names = seg[ch_wrist_cam]
-            n = len(pose_names)
-            ps = np.empty((n, 3), dtype=np.float64)
-            Rs_E = np.empty((n, 3, 3), dtype=np.float64)
-            for i, fn in enumerate(pose_names):
-                p, R_raw = _load_pose_json(episode_dir / ch_pose / fn)
-                ps[i] = p
-                Rs_E[i] = R_raw @ R_pe
-            all_z_dots.extend(Rs_E[:, 2, 2].tolist())
-
-            for i in range(0, n - window_step):
-                j = i + window_step
-                dp_w = ps[j] - ps[i]
-                dist = float(np.linalg.norm(dp_w))
-                if dist < min_disp_m:
-                    continue
-                mid = (i + j) // 2
-                # 使用无重复校验的高速测地夹角（输入矩阵在读取阶段已一次性构造/校验完毕）
-                end_to_end_drift = _geodesic_angle_deg_unchecked(Rs_E[i], Rs_E[j])
-                if end_to_end_drift > max_rot_drift_deg:
-                    continue
-                max_mid_drift = max(_geodesic_angle_deg_unchecked(Rs_E[k], Rs_E[mid]) for k in range(i, j + 1))
-                if max_mid_drift > max_rot_drift_deg:
-                    continue
-                dp_E = Rs_E[mid].T @ dp_w
-                for ax_name, ax_idx, sgn, desc in axis_specs:
-                    cos_val = float(sgn * dp_E[ax_idx] / dist)
-                    cur = best_raw[ax_name]
-                    # 严格比较未四舍五入的原始浮点余弦值，仅在序列化时统一取整
-                    if cur is None or cos_val > cur[0]:
-                        best_raw[ax_name] = (
-                            cos_val,
-                            {
-                                "axis": ax_name,
-                                "meaning": desc,
-                                "segment_index": seg_idx,
-                                "local_start": i,
-                                "local_end": j,
-                                "ref_start": int(kept_ranges[seg_idx]["start"]) + i,
-                                "ref_end": int(kept_ranges[seg_idx]["start"]) + j,
-                                "distance_cm": round(dist * 100.0, 2),
-                                "disp_in_canonical_cm": [round(float(v) * 100.0, 2) for v in dp_E],
-                                "cosine": round(cos_val, 4),
-                                "angle_to_axis_deg": round(math.degrees(math.acos(max(-1.0, min(1.0, cos_val)))), 2),
-                                "rot_drift_deg": round(end_to_end_drift, 2),
-                                "max_mid_rot_drift_deg": round(max_mid_drift, 2),
-                                "head_rgb_start": head_names[i] if head_names else None,
-                                "head_rgb_end": head_names[j] if head_names else None,
-                                "wrist_rgb_start": wrist_names[i],
-                                "wrist_rgb_end": wrist_names[j],
-                            },
-                        )
-
-        z_arr = np.asarray(all_z_dots, dtype=np.float64)
-        z_med = float(np.median(z_arr))
-        report["arms"][side] = {
-            "pose_channel": ch_pose,
-            "total_clean_frames": int(len(z_arr)),
-            "median_local_Z_dot_world_Z": round(z_med, 4),
-            "median_tilt_from_vertical_deg": round(math.degrees(math.acos(max(-1.0, min(1.0, z_med)))), 2),
-            "best_motion_windows": {ax: (entry[1] if entry is not None else None) for ax, entry in best_raw.items()},
-        }
-
-    return report
-
-
-# ---------------------------------------------------------------------------
-# 头相机 2D 坐标轴投影与 Rerun AutoLife URDF 3D 验证台生成
-# ---------------------------------------------------------------------------
-
-
-def _project_points_cv2(pts_cam: np.ndarray, K: np.ndarray, D: np.ndarray) -> np.ndarray:
-    """使用针孔内参 K 与畸变系数 D 将相机系 3D 点投影到像素平面 (N, 2)。"""
-    import cv2
-
-    pts = np.asarray(pts_cam, dtype=np.float64).reshape(-1, 1, 3)
-    img_pts, _ = cv2.projectPoints(
-        pts,
-        np.zeros(3, dtype=np.float64),
-        np.zeros(3, dtype=np.float64),
-        np.asarray(K, dtype=np.float64),
-        np.asarray(D, dtype=np.float64),
-    )
-    return img_pts.reshape(-1, 2)
-
-
-def draw_pika_canonical_axes_on_head_rgb(
-    img_bgr: np.ndarray,
-    T_world_head: np.ndarray,
-    T_head_cam: np.ndarray,
-    K: np.ndarray,
-    D: np.ndarray,
-    poses_world: dict[ArmSide, tuple[np.ndarray, np.ndarray]],
-    *,
-    axis_len_m: float = 0.10,
-) -> np.ndarray:
-    """在头部 RGB 画面上绘制左右手 Pika 规范朝向三轴（红+X前 / 绿+Y左 / 蓝+Z上）。"""
-    import cv2
-
-    canvas = img_bgr.copy()
-    T_cam_world = np.linalg.inv(T_world_head @ T_head_cam)
-    R_cw = T_cam_world[:3, :3]
-    t_cw = T_cam_world[:3, 3]
-
-    axis_colors = [
-        ((0, 0, 255), "+X"),
-        ((0, 220, 0), "+Y"),
-        ((255, 80, 0), "+Z"),
-    ]
-    for side, (p_w, R_wp) in poses_world.items():
-        R_we = pika_rot_to_canonical(R_wp, side=side)
-        o_c = R_cw @ p_w + t_cw
-        if o_c[2] <= 0.05:
-            continue
-        pts_c = np.vstack(
-            [
-                o_c,
-                o_c + axis_len_m * (R_cw @ R_we[:, 0]),
-                o_c + axis_len_m * (R_cw @ R_we[:, 1]),
-                o_c + axis_len_m * (R_cw @ R_we[:, 2]),
-            ]
-        )
-        if np.any(pts_c[:, 2] <= 0.02):
-            continue
-        uv = _project_points_cv2(pts_c, K, D)
-        po = (int(round(uv[0, 0])), int(round(uv[0, 1])))
-        tag = "L" if side == "left" else "R"
-        cv2.circle(canvas, po, 5, (0, 255, 255), -1)
-        cv2.putText(canvas, tag, (po[0] + 6, po[1] - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 2, cv2.LINE_AA)
-        for k, (bgr, ax_lbl) in enumerate(axis_colors, start=1):
-            pe = (int(round(uv[k, 0])), int(round(uv[k, 1])))
-            cv2.arrowedLine(canvas, po, pe, bgr, 3, tipLength=0.22, line_type=cv2.LINE_AA)
-            cv2.putText(canvas, f"{tag}{ax_lbl}", pe, cv2.FONT_HERSHEY_SIMPLEX, 0.45, bgr, 2, cv2.LINE_AA)
-    return canvas
-
-
-def generate_stage_2_1_rerun(
-    urdf_path: Path,
-    episode_dir: Path,
-    filter_plan_path: Path,
-    extrinsics_yaml: Path,
-    out_rrd_path: Path,
-    *,
-    pika_stride: int = 3,
-) -> dict[str, Any]:
-    """生成 Stage 2.1 Rerun 3D 可视化文件：AutoLife URDF 朝向对比台 + 全部 3 段 Pika 三轴验证。"""
-    import cv2
-    import rerun as rr
-    import rerun.blueprint as rrb
-    import yaml
-
-    urdf_path = Path(urdf_path).resolve()
-    episode_dir = Path(episode_dir).resolve()
-    out_rrd_path = Path(out_rrd_path).resolve()
-    out_rrd_path.parent.mkdir(parents=True, exist_ok=True)
-
-    ext = yaml.safe_load(Path(extrinsics_yaml).read_text(encoding="utf-8"))
-    T_h_C = np.array(ext["T_tracker_to_camera_h_color_optical"]["matrix_4x4"], dtype=np.float64)
-    cfg_h = json.loads((episode_dir / "camera/color/pikaDepthCamera_h/config.json").read_text(encoding="utf-8"))
-    K = np.array(cfg_h["K"], dtype=np.float64).reshape(3, 3)
-    D = np.array(cfg_h["D"], dtype=np.float64)
-
-    plan = json.loads(Path(filter_plan_path).read_text(encoding="utf-8"))
-    ep_rep = _select_episode_from_plan(plan, episode_dir)
-    seg_files: list[dict[str, list[str]]] = ep_rep["segment_matched_files"]
-
-    # 串联全部有效分段（seg0 + seg1 + seg2），覆盖左右手全部前/左/上运动与完整视觉视野
-    timeline_items: list[tuple[int, int, dict[str, list[str]]]] = []
-    stride = max(1, pika_stride)
-    for seg_idx, seg in enumerate(seg_files):
-        n_seg = len(seg["localization/pose/pika_l"])
-        for local_idx in range(0, n_seg, stride):
-            timeline_items.append((seg_idx, local_idx, seg))
-
-    bp = rrb.Blueprint(
-        rrb.Horizontal(
-            rrb.Spatial3DView(
-                origin="autolife",
-                name="1. AutoLife S2 URDF: Raw Wrist vs Canonical E* Axes",
-            ),
-            rrb.Vertical(
-                rrb.Spatial2DView(
-                    origin="pika/head_rgb_with_E_axes",
-                    name="2. Pika Head RGB (All 3 Segs): E* Axes (R=+X Fwd, G=+Y Left, B=+Z Up)",
-                ),
-                rrb.Spatial3DView(
-                    origin="pika_world",
-                    name="3. Pika 3D Canonical E* Pose (libsurvive_world)",
-                ),
-                row_shares=[3, 2],
-            ),
-            column_shares=[3, 2],
-        ),
-        collapse_panels=True,
-    )
-
-    rec = rr.RecordingStream("stage_2_1_orientation_verify")
-    rec.save(out_rrd_path, default_blueprint=bp)
-
-    tree = rr.urdf.UrdfTree.from_file_path(
-        urdf_path,
-        entity_path_prefix="autolife",
-        frame_prefix="autolife/",
-    )
-    tree.log_urdf_to_recording(rec)
-    rec.log("autolife", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
-    rec.log("pika_world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
-
-    for side in ("left", "right"):
-        Side = side.capitalize()
-        wrist_frame = f"autolife/Link_{Side}_Wrist_Lower_to_Gripper"
-        canon_frame = f"autolife/{side}_canonical_E_star_orient"
-        rec.log(
-            f"autolife/orient_compare/{side}_wrist_raw_axes",
-            rr.CoordinateFrame(wrist_frame),
-            rr.TransformAxes3D(0.10),
-            rr.Arrows3D(
-                origins=[[0, 0, 0]] * 3,
-                vectors=[[0.11, 0, 0], [0, 0.11, 0], [0, 0, 0.11]],
-                colors=[[180, 90, 90], [90, 180, 90], [90, 120, 200]],
-                labels=[f"{Side[0]}_wrist+X", f"{Side[0]}_wrist+Y", f"{Side[0]}_wrist+Z"],
-                radii=0.0025,
-            ),
-            static=True,
-        )
-        rec.log(
-            f"autolife/orient_compare/{side}_canonical_E_star",
-            rr.Transform3D(
-                mat3x3=R_AUTOLIFE_FROM_CANONICAL,
-                parent_frame=wrist_frame,
-                child_frame=canon_frame,
-            ),
-            rr.CoordinateFrame(canon_frame),
-            rr.TransformAxes3D(0.18),
-            rr.Arrows3D(
-                origins=[[0, 0, 0]] * 3,
-                vectors=[[0.19, 0, 0], [0, 0.19, 0], [0, 0, 0.19]],
-                colors=[[255, 30, 30], [30, 235, 60], [30, 130, 255]],
-                labels=[f"{Side[0]}_E*+X(Fwd)", f"{Side[0]}_E*+Y(Left)", f"{Side[0]}_E*+Z(Up)"],
-                radii=0.005,
-            ),
-            static=True,
-        )
-
-    rec.log(
-        "autolife/orient_compare/base_zero_axes",
-        rr.CoordinateFrame("autolife/Link_Zero_Point"),
-        rr.Arrows3D(
-            origins=[[0, 0, 0]] * 3,
-            vectors=[[0.28, 0, 0], [0, 0.28, 0], [0, 0, 0.28]],
-            colors=[[255, 80, 80], [80, 230, 80], [80, 150, 255]],
-            labels=["Base+X(Fwd)", "Base+Y(Left)", "Base+Z(Up)"],
-            radii=0.006,
-        ),
-        static=True,
-    )
-
-    kin = load_urdf_kinematics(urdf_path)
-    j_le = tree.get_joint_by_name("Joint_Left_Elbow")
-    j_re = tree.get_joint_by_name("Joint_Right_Elbow")
-    n_steps = len(timeline_items)
-
-    for step, (seg_idx, idx, seg) in enumerate(timeline_items):
-        rec.set_time("step", sequence=step)
-
-        # 前 30 步双肘从 0° 平滑抬至 90° 平伸，之后在平伸态下演示绕 E* +Z 的纯旋转相似变换
-        elbow_deg = 90.0 * min(1.0, step / 29.0)
-        rec.log("autolife/anim/left_elbow", j_le.compute_transform(math.radians(elbow_deg)))
-        rec.log("autolife/anim/right_elbow", j_re.compute_transform(math.radians(-elbow_deg)))
-
-        # 从 step=0 起始终记录 demo_rot_z 坐标系与有效变换路径，彻底杜绝 Rerun "No transform path" 告警
-        if step < 30:
-            angle_rad = 0.0
-        else:
-            phase = (step - 30) / max(1, n_steps - 31)
-            angle_rad = math.radians(45.0 * math.sin(2.0 * math.pi * phase))
-        dR = axis_angle_to_rotmat((0.0, 0.0, 1.0), angle_rad)
-        for side in ("left", "right"):
-            Side = side.capitalize()
-            wrist_link = f"Link_{Side}_Wrist_Lower_to_Gripper"
-            T_B_w = kin.fk(
-                wrist_link,
-                {"Joint_Left_Elbow": elbow_deg, "Joint_Right_Elbow": -elbow_deg},
-                base_link="Link_Zero_Point",
-            )
-            R_cmd_robot = apply_canonical_delta_rotation(T_B_w[:3, :3], dR, side=side)
-            R_cmd_E = autolife_rot_to_canonical(R_cmd_robot, side=side)
-            demo_pos = T_B_w[:3, 3] + np.array([0.30, 0.0, 0.0])
-            demo_frame = f"autolife/demo_rot_z_{side}_E"
-            rec.log(
-                f"autolife/demo_rot_z/{side}_target_E",
-                rr.Transform3D(
-                    translation=demo_pos,
-                    mat3x3=R_cmd_E,
-                    parent_frame="autolife/Link_Zero_Point",
-                    child_frame=demo_frame,
-                ),
-                rr.CoordinateFrame(demo_frame),
-                rr.TransformAxes3D(0.12),
-            )
-
-        p_h, R_h = _load_pose_json(episode_dir / "localization/pose/pika_h" / seg["localization/pose/pika_h"][idx])
-        p_l, R_l = _load_pose_json(episode_dir / "localization/pose/pika_l" / seg["localization/pose/pika_l"][idx])
-        p_r, R_r = _load_pose_json(episode_dir / "localization/pose/pika_r" / seg["localization/pose/pika_r"][idx])
-        T_wh = np.eye(4, dtype=np.float64)
-        T_wh[:3, :3] = R_h
-        T_wh[:3, 3] = p_h
-
-        head_img_path = episode_dir / "camera/color/pikaDepthCamera_h" / seg["camera/color/pikaDepthCamera_h"][idx]
-        img_bgr = cv2.imread(str(head_img_path), cv2.IMREAD_COLOR)
-        if img_bgr is not None:
-            overlay_bgr = draw_pika_canonical_axes_on_head_rgb(
-                img_bgr,
-                T_wh,
-                T_h_C,
-                K,
-                D,
-                {"left": (p_l, R_l), "right": (p_r, R_r)},
-            )
-            cv2.putText(
-                overlay_bgr,
-                f"seg{seg_idx}[{idx}] | E* axes (R=+X fwd, G=+Y left, B=+Z up)",
-                (10, 24),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                (255, 255, 255),
-                2,
-                cv2.LINE_AA,
-            )
-            ok_enc, jpg_buf = cv2.imencode(".jpg", overlay_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
-            if ok_enc:
-                rec.log("pika/head_rgb_with_E_axes", rr.EncodedImage(contents=jpg_buf.tobytes(), media_type="image/jpeg"))
-
-        rec.log(
-            "pika_world/pika_l_E_star",
-            rr.Transform3D(translation=p_l, mat3x3=pika_rot_to_canonical(R_l, "left")),
-            rr.TransformAxes3D(0.12),
-        )
-        rec.log(
-            "pika_world/pika_r_E_star",
-            rr.Transform3D(translation=p_r, mat3x3=pika_rot_to_canonical(R_r, "right")),
-            rr.TransformAxes3D(0.12),
-        )
-        rec.log(
-            "pika_world/pika_h_cam",
-            rr.Transform3D(translation=(T_wh @ T_h_C)[:3, 3], mat3x3=(T_wh @ T_h_C)[:3, :3]),
-            rr.TransformAxes3D(0.08),
-        )
-
-    rec.flush()
-    rec.disconnect()
-    return {
-        "rrd_path": str(out_rrd_path),
-        "rrd_size_mb": round(out_rrd_path.stat().st_size / (1024.0 * 1024.0), 2),
-        "frames_logged": n_steps,
-        "segments_included": len(seg_files),
-    }
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 2.1: 末端三轴朝向统一与独立验证工具")
-    parser.add_argument(
-        "--urdf",
-        type=Path,
-        default=URDF_PATH,
-    )
+    parser.add_argument("--urdf", type=Path, default=URDF_PATH)
     parser.add_argument("--episode", type=Path, default=Path("/home/shawn/pika_datasets/test/episode0"))
-    parser.add_argument(
-        "--filter-plan",
-        type=Path,
-        default=STAGE_1_FILTER_PLAN_JSON,
-    )
-    parser.add_argument(
-        "--extrinsics",
-        type=Path,
-        default=HANDEYE_YAML,
-    )
+    parser.add_argument("--filter-plan", type=Path, default=STAGE_1_FILTER_PLAN_JSON)
+    parser.add_argument("--extrinsics", type=Path, default=HANDEYE_YAML)
     parser.add_argument("--out-rrd", type=Path, default=None, help="若提供路径，则生成 Rerun 3D 可视化文件")
     parser.add_argument("--out-json", type=Path, default=None, help="若提供路径，则导出严格 JSON 报告")
     args = parser.parse_args()
@@ -1569,6 +493,51 @@ def main() -> None:
         rv = summary["rerun_visualization"]
         print(f"[Rerun] 已生成 {rv['rrd_path']} ({rv['rrd_size_mb']} MB, {rv['frames_logged']} 帧, 含全 {rv['segments_included']} 段)")
 
+
+__all__ = [
+    "AUTOLIFE_JOINT_GROUPS",
+    "ArmSide",
+    "HANDEYE_YAML",
+    "R_AUTOLIFE_FROM_CANONICAL",
+    "R_CANONICAL_FROM_WRIST_OPTICAL",
+    "R_PIKA_FROM_CANONICAL",
+    "STAGE_1_FILTER_PLAN_JSON",
+    "THREE_LOCATOR_BAKED_RPY_DEG",
+    "THREE_LOCATOR_BAKED_TRANS_M",
+    "URDF_PATH",
+    "UrdfJointSpec",
+    "UrdfKinematics",
+    "apply_canonical_delta_rotation",
+    "autolife_rot_to_canonical",
+    "autolife_sync_skew_sec",
+    "axis_angle_to_rotmat",
+    "canonical_rot_to_autolife",
+    "canonical_rot_to_pika",
+    "collect_upstream_uncertainty_warnings",
+    "compute_urdf_fk",
+    "draw_pika_canonical_axes_on_head_rgb",
+    "generate_stage_2_1_rerun",
+    "geodesic_angle_deg",
+    "get_autolife_canonical_rotation",
+    "get_pika_canonical_rotation",
+    "load_urdf_kinematics",
+    "main",
+    "parse_autolife_joints_status",
+    "pika_rot_to_canonical",
+    "quat_xyzw_to_rotmat",
+    "read_binary_stl_vertices",
+    "rotmat_to_quat_xyzw",
+    "rotmat_to_rotvec",
+    "rotmat_to_rpy_deg",
+    "rpy_to_rotmat",
+    "solve_axxb_rotation_pairs",
+    "validate_rotation_matrix",
+    "validate_side",
+    "verify_autolife_eef_feedback",
+    "verify_autolife_urdf_orientation",
+    "verify_pika_static_axes",
+    "verify_pika_wrist_handeye_axxb",
+]
 
 if __name__ == "__main__":
     main()

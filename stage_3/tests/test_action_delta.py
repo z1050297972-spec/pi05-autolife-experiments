@@ -29,6 +29,7 @@ STAGE_2_DIR = STAGE_3_DIR.parent / "stage_2"
 from stage_2 import orientation as s21
 from stage_2 import se3_alignment as s23
 from stage_3 import action_delta as s3
+from stage_3 import roundtrip_checks as s3_rt
 
 
 def test_rot6d_col_major_order_gram_schmidt_and_rejections() -> None:
@@ -168,12 +169,12 @@ def test_scheme_a_roundtrip_batched_compose_and_tail_hold(monkeypatch: pytest.Mo
         out[:, [9, 19]] = out[:, [19, 9]]
         return out
 
-    monkeypatch.setattr(s3, "decompose_chunk_anchored_to_step_deltas", _buggy_swapped_grip_decomp)
+    monkeypatch.setattr(s3_rt, "decompose_chunk_anchored_to_step_deltas", _buggy_swapped_grip_decomp)
     rt_bad = s3.verify_roundtrip_and_noise_stress(Tl, gl, Tr, gr, chunk_size=20)
     assert rt_bad["status"] == "FAIL"
     assert rt_bad["scheme_a_step_chunk_bijection"]["passed"] is False
     assert rt_bad["scheme_a_step_chunk_bijection"]["decompose_roundtrip_max_grip_err"] > 0.1
-    monkeypatch.setattr(s3, "decompose_chunk_anchored_to_step_deltas", orig_decomp)
+    monkeypatch.setattr(s3_rt, "decompose_chunk_anchored_to_step_deltas", orig_decomp)
 
     # 3D 批量连乘与单条连乘严格等价；末帧 I_4 重复补帧保持位姿完全静止
     steps = s3.encode_trajectory_step_actions_20d(Tl, gl, Tr, gr)
@@ -236,11 +237,11 @@ def test_base_frame_invariance_all_six_poses(monkeypatch: pytest.MonkeyPatch) ->
         swapped[:, :10], swapped[:, 10:] = swapped[:, 10:].copy(), swapped[:, :10].copy()
         return orig_rollout(T_l0, T_r0, swapped, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(s3, "rollout_action_chunk_on_autolife", _buggy_swapped_arms_rollout)
+    monkeypatch.setattr(s3_rt, "rollout_action_chunk_on_autolife", _buggy_swapped_arms_rollout)
     inv_bad = s3.verify_base_frame_invariance(chunk, urdf_path=s23.DEFAULT_URDF, reference="pad_bbox_center")
     assert inv_bad["status"] == "FAIL"
     assert any(c["real_chunk_max_pos_err_m"] > 0.01 for c in inv_bad["cases"])
-    monkeypatch.setattr(s3, "rollout_action_chunk_on_autolife", orig_rollout)
+    monkeypatch.setattr(s3_rt, "rollout_action_chunk_on_autolife", orig_rollout)
 
     # 回归验证：若 rollout 内部把左右起始手腕互换 (T_r0, T_l0)，即使动作不变也必须直接判 FAIL
     def _buggy_swapped_start_wrists_rollout(
@@ -251,11 +252,11 @@ def test_base_frame_invariance_all_six_poses(monkeypatch: pytest.MonkeyPatch) ->
     ) -> dict[str, dict[str, object]]:
         return orig_rollout(T_r0, T_l0, actions_20d, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(s3, "rollout_action_chunk_on_autolife", _buggy_swapped_start_wrists_rollout)
+    monkeypatch.setattr(s3_rt, "rollout_action_chunk_on_autolife", _buggy_swapped_start_wrists_rollout)
     inv_bad_start = s3.verify_base_frame_invariance(chunk, urdf_path=s23.DEFAULT_URDF, reference="pad_bbox_center")
     assert inv_bad_start["status"] == "FAIL"
     assert any(c["real_chunk_max_pos_err_m"] > 0.1 for c in inv_bad_start["cases"])
-    monkeypatch.setattr(s3, "rollout_action_chunk_on_autolife", orig_rollout)
+    monkeypatch.setattr(s3_rt, "rollout_action_chunk_on_autolife", orig_rollout)
 
 
 def test_verify_stage_3_offline_opt_in_strict_paths_and_svg_clearance(tmp_path: Path) -> None:

@@ -29,6 +29,15 @@ import sys
 if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from common.geometry import (
+    axis_angle_to_rotmat,
+    geodesic_angle_deg,
+    quat_xyzw_to_rotmat,
+    rotmat_to_quat_xyzw,
+    rotmat_to_rotvec,
+    rpy_to_rotmat,
+    validate_rotation_matrix,
+)
 from common.paths import HANDEYE_YAML, STAGE_1_FILTER_PLAN_JSON, URDF_PATH
 
 ArmSide = Literal["left", "right"]
@@ -119,43 +128,6 @@ def validate_side(side: str) -> ArmSide:
     return side  # type: ignore[return-value]
 
 
-def validate_rotation_matrix(R: np.ndarray, *, atol: float = 1e-5) -> np.ndarray:
-    """校验输入是否为合法 3x3 右手正交旋转矩阵 SO(3)，返回 float64 副本。"""
-    arr = np.asarray(R, dtype=np.float64)
-    if arr.shape != (3, 3):
-        raise ValueError(f"Expected 3x3 rotation matrix, got shape {arr.shape}.")
-    if not np.all(np.isfinite(arr)):
-        raise ValueError("Rotation matrix contains non-finite values (NaN or Inf).")
-    ortho_err = float(np.max(np.abs(arr.T @ arr - np.eye(3))))
-    if ortho_err > atol:
-        raise ValueError(f"Matrix is not orthonormal: max|R^T R - I| = {ortho_err:.3e} > {atol}.")
-    det = float(np.linalg.det(arr))
-    if abs(det - 1.0) > atol:
-        raise ValueError(f"Matrix determinant must be +1 (proper rotation), got det = {det:.6f}.")
-    return arr.copy()
-
-
-def rpy_to_rotmat(roll: float, pitch: float, yaw: float) -> np.ndarray:
-    """将欧拉角 (roll, pitch, yaw，弧度) 按外旋 XYZ / 内旋 ZYX (Rz @ Ry @ Rx) 转为 3x3 旋转矩阵。
-
-    与 URDF <origin rpy="r p y"/> 及松灵 pika_ros 约定完全一致。
-    """
-    r, p, y = float(roll), float(pitch), float(yaw)
-    if not (math.isfinite(r) and math.isfinite(p) and math.isfinite(y)):
-        raise ValueError(f"Non-finite Euler angles: ({roll}, {pitch}, {yaw}).")
-    cr, sr = math.cos(r), math.sin(r)
-    cp, sp = math.cos(p), math.sin(p)
-    cy, sy = math.cos(y), math.sin(y)
-    return np.array(
-        [
-            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
-            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
-            [-sp, cp * sr, cp * cr],
-        ],
-        dtype=np.float64,
-    )
-
-
 def rotmat_to_rpy_deg(R: np.ndarray) -> tuple[float, float, float]:
     """将 3x3 旋转矩阵分解为外旋 XYZ / 内旋 ZYX 欧拉角 (roll, pitch, yaw，度)。"""
     m = validate_rotation_matrix(R)
@@ -170,85 +142,6 @@ def rotmat_to_rpy_deg(R: np.ndarray) -> tuple[float, float, float]:
     return (math.degrees(roll), math.degrees(pitch), math.degrees(yaw))
 
 
-def axis_angle_to_rotmat(axis: np.ndarray | tuple[float, float, float], angle_rad: float) -> np.ndarray:
-    """使用罗德里格斯公式将单位转轴 + 转角（弧度）转为 3x3 旋转矩阵。"""
-    theta = float(angle_rad)
-    if not math.isfinite(theta):
-        raise ValueError(f"Non-finite rotation angle: {angle_rad}.")
-    if theta == 0.0:
-        return np.eye(3, dtype=np.float64)
-    a = np.asarray(axis, dtype=np.float64)
-    if a.shape != (3,) or not np.all(np.isfinite(a)):
-        raise ValueError(f"Axis must be a finite 3-vector, got {axis!r}.")
-    norm = float(np.linalg.norm(a))
-    if norm <= 1e-12:
-        raise ValueError("Rotation axis norm is zero for a non-zero angle.")
-    x, y, z = a / norm
-    c = math.cos(theta)
-    s = math.sin(theta)
-    omc = 1.0 - c
-    return np.array(
-        [
-            [c + x * x * omc, x * y * omc - z * s, x * z * omc + y * s],
-            [y * x * omc + z * s, c + y * y * omc, y * z * omc - x * s],
-            [z * x * omc - y * s, z * y * omc + x * s, c + z * z * omc],
-        ],
-        dtype=np.float64,
-    )
-
-
-def quat_xyzw_to_rotmat(quat_xyzw: np.ndarray | tuple[float, float, float, float]) -> np.ndarray:
-    """将 [qx, qy, qz, qw] 四元数（同 AutoLife ROS 2 / scipy 顺序）转为 3x3 旋转矩阵。"""
-    q = np.asarray(quat_xyzw, dtype=np.float64)
-    if q.shape != (4,) or not np.all(np.isfinite(q)):
-        raise ValueError(f"Quaternion must be a finite 4-vector [qx, qy, qz, qw], got {quat_xyzw!r}.")
-    norm = float(np.linalg.norm(q))
-    if norm <= 1e-12:
-        raise ValueError("Quaternion norm is zero.")
-    x, y, z, w = q / norm
-    return np.array(
-        [
-            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
-            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
-            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
-        ],
-        dtype=np.float64,
-    )
-
-
-def rotmat_to_quat_xyzw(R: np.ndarray) -> np.ndarray:
-    """使用 Shepperd 数值稳定算法将 3x3 旋转矩阵转为单位四元数 [qx, qy, qz, qw]。"""
-    m = validate_rotation_matrix(R)
-    trace = m[0, 0] + m[1, 1] + m[2, 2]
-    if trace > 0.0:
-        s = 2.0 * math.sqrt(trace + 1.0)
-        w = 0.25 * s
-        x = (m[2, 1] - m[1, 2]) / s
-        y = (m[0, 2] - m[2, 0]) / s
-        z = (m[1, 0] - m[0, 1]) / s
-    elif m[0, 0] >= m[1, 1] and m[0, 0] >= m[2, 2]:
-        s = 2.0 * math.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2])
-        w = (m[2, 1] - m[1, 2]) / s
-        x = 0.25 * s
-        y = (m[0, 1] + m[1, 0]) / s
-        z = (m[0, 2] + m[2, 0]) / s
-    elif m[1, 1] >= m[2, 2]:
-        s = 2.0 * math.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2])
-        w = (m[0, 2] - m[2, 0]) / s
-        x = (m[0, 1] + m[1, 0]) / s
-        y = 0.25 * s
-        z = (m[1, 2] + m[2, 1]) / s
-    else:
-        s = 2.0 * math.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1])
-        w = (m[1, 0] - m[0, 1]) / s
-        x = (m[0, 2] + m[2, 0]) / s
-        y = (m[1, 2] + m[2, 1]) / s
-        z = 0.25 * s
-    q = np.array([x, y, z, w], dtype=np.float64)
-    q /= np.linalg.norm(q)
-    return q
-
-
 def _geodesic_angle_deg_unchecked(R_a: np.ndarray, R_b: np.ndarray) -> float:
     """内部高速 SO(3) 测地夹角（调用方已保证 R_a, R_b 为有效旋转矩阵）。"""
     R_err = R_a.T @ R_b
@@ -259,14 +152,6 @@ def _geodesic_angle_deg_unchecked(R_a: np.ndarray, R_b: np.ndarray) -> float:
     sin_theta = float(np.linalg.norm(sin_vec))
     cos_theta = 0.5 * (float(np.trace(R_err)) - 1.0)
     return math.degrees(math.atan2(sin_theta, cos_theta))
-
-
-def geodesic_angle_deg(R_a: np.ndarray, R_b: np.ndarray) -> float:
-    """计算两个 3x3 旋转矩阵之间的 SO(3) 真实 3D 最小夹角（单位：度）。
-
-    采用 atan2(||vee(R_err - R_err^T)/2||, (tr(R_err) - 1)/2)，在 0° 和 180° 附近均保持满精度。
-    """
-    return _geodesic_angle_deg_unchecked(validate_rotation_matrix(R_a), validate_rotation_matrix(R_b))
 
 
 def _octahedral_signed_permutations() -> list[tuple[str, np.ndarray]]:
@@ -830,26 +715,9 @@ def _load_pose_json(path: Path) -> tuple[np.ndarray, np.ndarray]:
 # ---------------------------------------------------------------------------
 
 
-def _rotmat_to_rotvec(R: np.ndarray) -> np.ndarray:
-    """将有效 3x3 旋转矩阵映射为 SO(3) 旋转向量 (axis * angle_rad)。"""
-    sin_vec = 0.5 * np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]], dtype=np.float64)
-    sin_theta = float(np.linalg.norm(sin_vec))
-    cos_theta = 0.5 * (float(np.trace(R)) - 1.0)
-    theta = math.atan2(sin_theta, cos_theta)
-    if theta < 1e-12:
-        return np.zeros(3, dtype=np.float64)
-    if sin_theta > 1e-8:
-        return (theta / sin_theta) * sin_vec
-    # 180° 奇异分支：取 R + I 最大范数列作为旋转轴
-    B = R + np.eye(3, dtype=np.float64)
-    col_norms = np.linalg.norm(B, axis=0)
-    axis = B[:, int(np.argmax(col_norms))]
-    return theta * (axis / np.linalg.norm(axis))
-
-
 def _slerp_rotmat(R0: np.ndarray, R1: np.ndarray, alpha: float) -> np.ndarray:
     """在 SO(3) 上沿最短测地线将 R0 插值到 R1（alpha in [0, 1]）。"""
-    rvec = _rotmat_to_rotvec(R0.T @ R1)
+    rvec = rotmat_to_rotvec(R0.T @ R1)
     angle = float(np.linalg.norm(rvec))
     if angle < 1e-12:
         return R0.copy()
@@ -891,8 +759,8 @@ def solve_axxb_rotation_pairs(
         raise ValueError(f"Need at least 4 rotation pairs for AX=XB verification, got {len(pairs_AB)}.")
 
     validated_pairs = [(validate_rotation_matrix(RA), validate_rotation_matrix(RB)) for RA, RB in pairs_AB]
-    WA = np.array([_rotmat_to_rotvec(RA) for RA, _ in validated_pairs], dtype=np.float64)
-    WB = np.array([_rotmat_to_rotvec(RB) for _, RB in validated_pairs], dtype=np.float64)
+    WA = np.array([rotmat_to_rotvec(RA) for RA, _ in validated_pairs], dtype=np.float64)
+    WB = np.array([rotmat_to_rotvec(RB) for _, RB in validated_pairs], dtype=np.float64)
 
     X = _solve_park_martin_X(WA, WB)
     keep = np.ones(len(validated_pairs), dtype=bool)

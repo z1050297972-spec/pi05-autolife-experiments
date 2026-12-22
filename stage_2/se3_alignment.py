@@ -32,62 +32,14 @@ if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录�
 
 from stage_2 import orientation as s21
 from stage_2 import translation as s22
+from common.autolife import AUTOLIFE_CANONICAL_TRANSLATION_M
+from common.contract import VALID_GRIPPER_REFS, GripperRef
+from common.geometry import reject_booleans
 from common.paths import artifacts_dir
 
 ARTIFACTS_DIR = artifacts_dir("stage_2")
 
 ArmSide = s21.ArmSide
-GripperRef = Literal["pad_bbox_center", "pad_area_centroid", "distal_tip"]
-
-VALID_GRIPPER_REFS: tuple[GripperRef, ...] = (
-    "pad_bbox_center",
-    "pad_area_centroid",
-    "distal_tip",
-)
-
-# ---------------------------------------------------------------------------
-# 已由 Stage 2.2 URDF + 实机 SHA-256 一致 STL 精确提取的 AutoLife 310 刚体平移外参（米）
-# 在 Link_{Left,Right}_Wrist_Lower_to_Gripper 手腕坐标系下表达；
-# verify_stage_2_3_alignment() 会与实时 URDF+STL 重算做 < 1e-9 m 逐项比对。
-# ---------------------------------------------------------------------------
-
-AUTOLIFE_CANONICAL_TRANSLATION_M: dict[ArmSide, dict[GripperRef, tuple[float, float, float]]] = {
-    "left": {
-        "pad_bbox_center": (
-            0.22907424175898206,
-            -0.00015571863955842532,
-            -0.030346590809375563,
-        ),
-        "pad_area_centroid": (
-            0.2269606598535814,
-            -0.00016311606529709286,
-            -0.030346619606097233,
-        ),
-        "distal_tip": (
-            0.24157912753873617,
-            -0.00015571863955842532,
-            -0.0303464163866801,
-        ),
-    },
-    "right": {
-        "pad_bbox_center": (
-            0.22907953667163328,
-            3.4392409222535475e-07,
-            -0.030349602039538143,
-        ),
-        "pad_area_centroid": (
-            0.2269621659939862,
-            3.8777724394155214e-07,
-            -0.03034960949103057,
-        ),
-        "distal_tip": (
-            0.2415795779260545,
-            3.4392409222535475e-07,
-            -0.030349556124463405,
-        ),
-    },
-}
-
 DEFAULT_URDF = s22.DEFAULT_URDF
 DEFAULT_STAGE_2_3_DIR = Path(__file__).resolve().parent
 DEFAULT_SAMPLE_EPISODE = Path("/home/shawn/pika_datasets/bottle_transfer_3camera_1/episode3")
@@ -98,23 +50,8 @@ DEFAULT_SAMPLE_EPISODE = Path("/home/shawn/pika_datasets/bottle_transfer_3camera
 # ---------------------------------------------------------------------------
 
 
-def _reject_booleans(obj: Any, name: str) -> None:
-    if isinstance(obj, bool) or isinstance(obj, np.bool_):
-        raise ValueError(f"{name} must be numeric, not boolean.")
-    if isinstance(obj, np.ndarray):
-        if obj.dtype == np.bool_:
-            raise ValueError(f"{name} must have numeric dtype, not bool.")
-        if obj.dtype == object:
-            for item in obj.flat:
-                _reject_booleans(item, name)
-        return
-    if isinstance(obj, (list, tuple)):
-        for item in obj:
-            _reject_booleans(item, name)
-
-
 def _parse_vec3(vec: Any, name: str = "vector") -> np.ndarray:
-    _reject_booleans(vec, name)
+    reject_booleans(vec, name)
     try:
         arr = np.asarray(vec, dtype=np.float64)
     except (TypeError, ValueError) as exc:
@@ -127,7 +64,7 @@ def _parse_vec3(vec: Any, name: str = "vector") -> np.ndarray:
 
 
 def _parse_finite_scalar(val: Any, name: str) -> float:
-    _reject_booleans(val, name)
+    reject_booleans(val, name)
     if not isinstance(val, (int, float, np.integer, np.floating)):
         raise ValueError(f"{name} must be a finite real number, got {type(val).__name__}.")
     fv = float(val)
@@ -144,7 +81,7 @@ def validate_gripper_ref(reference: str) -> GripperRef:
 
 def validate_se3(T: Any, *, atol: float = 1e-5) -> np.ndarray:
     """校验输入是否为合法 4x4 SE(3) 齐次变换矩阵，返回 float64 副本。"""
-    _reject_booleans(T, "SE(3) matrix")
+    reject_booleans(T, "SE(3) matrix")
     try:
         arr = np.asarray(T, dtype=np.float64)
     except (TypeError, ValueError) as exc:
@@ -164,7 +101,7 @@ def validate_se3(T: Any, *, atol: float = 1e-5) -> np.ndarray:
 
 def make_se3(R: Any, t: Any) -> np.ndarray:
     """由合法 SO(3) 旋转矩阵 R 与有限 3 维平移向量 t 构造 4x4 SE(3) 矩阵。"""
-    _reject_booleans(R, "rotation matrix R")
+    reject_booleans(R, "rotation matrix R")
     Rm = s21.validate_rotation_matrix(R)
     tv = _parse_vec3(t, "translation vector t")
     T = np.eye(4, dtype=np.float64)

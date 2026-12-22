@@ -16,7 +16,7 @@ import torch
 TRAIN_DIR = Path(__file__).resolve().parents[1]
 EXP_ROOT = TRAIN_DIR.parent
 
-from stage_3 import action_delta as s3
+from common import action, contract
 from train import train_pi05_scheme_a as tsa
 
 REAL_DATASET_DIR = Path("/home/shawn/pika_datasets/2_lerobot_pi05")
@@ -28,7 +28,7 @@ def _make_valid_meta_dir(
     mode: str = "umi_ego",
     chunk_size: int = 50,
     action_semantics: str = "canonical_e_star_20d",
-    parquet_storage: str = s3.EXPECTED_PARQUET_ACTION_STORAGE,
+    parquet_storage: str = contract.EXPECTED_PARQUET_ACTION_STORAGE,
 ) -> Path:
     meta = root / "meta"
     meta.mkdir(parents=True, exist_ok=True)
@@ -53,13 +53,13 @@ def _make_valid_meta_dir(
     deploy_meta = {
         "schema_version": "1.0",
         "action_semantics": action_semantics,
-        "action_chunk_representation": s3.EXPECTED_ACTION_CHUNK_REPRESENTATION,
+        "action_chunk_representation": contract.EXPECTED_ACTION_CHUNK_REPRESENTATION,
         "parquet_action_storage": parquet_storage,
         "expected_state_format": expected_state_format,
         "mode": mode,
         "state_dim": 20,
         "action_dim": 20,
-        "rotation_6d_order": tsa.EXPECTED_ROT6D_ORDER,
+        "rotation_6d_order": contract.EXPECTED_ROTATION_6D_ORDER,
         "control_hz": 30.0,
         "chunk_size": chunk_size,
         "calibration_fingerprint": "deadbeef1234",
@@ -80,9 +80,9 @@ def _make_valid_meta_dir(
         "observation.state": stat_block,
         "action": {**stat_block, "q01": [-0.25] * 20, "q99": [0.25] * 20},
         "_meta": {
-            "schema": s3.EXPECTED_CHUNK_STATS_SCHEMA,
+            "schema": contract.EXPECTED_CHUNK_STATS_SCHEMA,
             "chunk_size": chunk_size,
-            "action_chunk_representation": s3.EXPECTED_ACTION_CHUNK_REPRESENTATION,
+            "action_chunk_representation": contract.EXPECTED_ACTION_CHUNK_REPRESENTATION,
             "state_dim": 20,
             "action_dim": 20,
         },
@@ -200,7 +200,7 @@ class TestSchemeATrainingWrapper(unittest.TestCase):
             # 2) 验证 __getitem__ 实时连乘与 stage_3_action_delta 逐元素一致
             item = wrapped[0]
             comp = item["action"].numpy()
-            ref = s3.compose_step_deltas_to_chunk_anchored(step_delta, clip_gripper=False).astype(np.float32)
+            ref = action.compose_step_deltas_to_chunk_anchored(step_delta, clip_gripper=False).astype(np.float32)
             np.testing.assert_allclose(comp, ref, atol=1e-6)
 
             # 3) 验证右臂第 6 步累积位移为 -0.030 m，且尾帧 pad 6..9 严格原地保持

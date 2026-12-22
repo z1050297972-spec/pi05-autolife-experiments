@@ -31,7 +31,16 @@ import numpy as np
 if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from common.geometry import reject_booleans
 from common.paths import HANDEYE_YAML, LIVE_SNAPSHOT_EEF_JSON, LIVE_SNAPSHOT_JOINTS_JSON, artifacts_dir
+from common.action import parse_gripper_01
+from common.contract import (
+    ACTION_20D_NAMES,
+    EXPECTED_CHUNK_STATS_SCHEMA,
+    EXPECTED_ROTATION_6D_ORDER,
+    STATE_20D_NAMES,
+)
+from common.geometry import as_float_array, so3_orthogonality_metrics
 
 ARTIFACTS_DIR = artifacts_dir("stage_4")
 
@@ -49,8 +58,6 @@ StateMode = Literal["umi_ego", "umi"]
 
 VALID_STATE_MODES: tuple[StateMode, ...] = ("umi_ego", "umi")
 
-STATE_20D_NAMES: tuple[str, ...] = s3.STATE_20D_NAMES
-ACTION_20D_NAMES: tuple[str, ...] = s3.ACTION_20D_NAMES
 
 DEFAULT_URDF = s23.DEFAULT_URDF
 DEFAULT_PIKA_MAX_OPEN_M = s3.DEFAULT_PIKA_MAX_OPEN_M
@@ -143,8 +150,8 @@ def _pack_state_20d_from_se3(
 ) -> np.ndarray:
     p_l = s3.se3_to_pose9d_col_major(T_state_l)
     p_r = s3.se3_to_pose9d_col_major(T_state_r)
-    gl, _ = s3._parse_gripper_01(g_l_01, "g_l_01", clip=clip_gripper)
-    gr, _ = s3._parse_gripper_01(g_r_01, "g_r_01", clip=clip_gripper)
+    gl, _ = parse_gripper_01(g_l_01, "g_l_01", clip=clip_gripper)
+    gr, _ = parse_gripper_01(g_r_01, "g_r_01", clip=clip_gripper)
     out = np.empty(20, dtype=np.float64)
     out[0:9] = p_l
     out[9] = gl
@@ -191,7 +198,7 @@ def load_ego_extrinsics_se3(
                 f"Hand-eye YAML {path} {key}.translation_xyz_m disagrees with matrix_4x4 by {t_diff:.3e} m."
             )
     if "quaternion_xyzw" in entry and entry["quaternion_xyzw"] is not None:
-        s23._reject_booleans(entry["quaternion_xyzw"], f"{key}.quaternion_xyzw")
+        reject_booleans(entry["quaternion_xyzw"], f"{key}.quaternion_xyzw")
         R_q = s21.quat_xyzw_to_rotmat(entry["quaternion_xyzw"])
         r_diff = float(s21.geodesic_angle_deg(R_q, T[:3, :3]))
         if r_diff > 1e-2:
@@ -219,8 +226,8 @@ def load_camera_intrinsics(config_json_path: Path | str) -> dict[str, Any]:
     h_raw = cfg.get("height")
     if K_raw is None or D_raw is None:
         raise ValueError(f"Camera config {path} missing 'K' or 'D'.")
-    s23._reject_booleans(K_raw, "K")
-    s23._reject_booleans(D_raw, "D")
+    reject_booleans(K_raw, "K")
+    reject_booleans(D_raw, "D")
     K = np.asarray(K_raw, dtype=np.float64).reshape(3, 3)
     D = np.asarray(D_raw, dtype=np.float64).reshape(-1)
     if not (np.all(np.isfinite(K)) and np.all(np.isfinite(D))):
@@ -282,11 +289,11 @@ def unpack_state_20d(
     eps: float = 1e-8,
 ) -> dict[ArmSide, tuple[np.ndarray, float]]:
     """拆包 20D observation.state，经 Gram-Schmidt 还原为严格 SE(3) 与绝对夹爪开合度。"""
-    arr = s3._parse_float_array(state_20d, (20,), "state_20d")
+    arr = as_float_array(state_20d, (20,), "state_20d")
     T_l = s3.pose9d_col_major_to_se3(arr[0:9], eps=eps)
-    g_l, _ = s3._parse_gripper_01(arr[9], "left_gripper", clip=clip_gripper)
+    g_l, _ = parse_gripper_01(arr[9], "left_gripper", clip=clip_gripper)
     T_r = s3.pose9d_col_major_to_se3(arr[10:19], eps=eps)
-    g_r, _ = s3._parse_gripper_01(arr[19], "right_gripper", clip=clip_gripper)
+    g_r, _ = parse_gripper_01(arr[19], "right_gripper", clip=clip_gripper)
     return {"left": (T_l, g_l), "right": (T_r, g_r)}
 
 
@@ -391,8 +398,8 @@ def encode_robot_observation_state_20d(
     """直接将 stage_5 / inference 的 RobotObservation 编码为 20D observation.state。"""
     T_B_wl = s23.make_se3(s21.quat_xyzw_to_rotmat(obs.left_quat_xyzw), obs.left_pos)
     T_B_wr = s23.make_se3(s21.quat_xyzw_to_rotmat(obs.right_quat_xyzw), obs.right_pos)
-    g_l, _ = s3._parse_gripper_01(obs.left_gripper_01, "obs.left_gripper_01", clip=clip_gripper)
-    g_r, _ = s3._parse_gripper_01(obs.right_gripper_01, "obs.right_gripper_01", clip=clip_gripper)
+    g_l, _ = parse_gripper_01(obs.left_gripper_01, "obs.left_gripper_01", clip=clip_gripper)
+    g_r, _ = parse_gripper_01(obs.right_gripper_01, "obs.right_gripper_01", clip=clip_gripper)
     neck_use = None
     if mode == "umi_ego" and T_B_C_robot is None:
         obs_neck = getattr(obs, "neck_deg", None)
@@ -459,8 +466,8 @@ def project_canonical_axes_to_head_image(
     if title_ascii is not None:
         _assert_pure_ascii(title_ascii, "title_ascii")
 
-    Km = s3._parse_float_array(K, (3, 3), "K")
-    s23._reject_booleans(D, "D")
+    Km = as_float_array(K, (3, 3), "K")
+    reject_booleans(D, "D")
     Dm = np.asarray(D, dtype=np.float64).reshape(-1)
     if not np.all(np.isfinite(Dm)):
         raise ValueError("Distortion vector D contains non-finite values.")
@@ -967,7 +974,7 @@ def verify_autolife_head_camera_and_live_snapshot(
     valid_ref = s23.validate_gripper_ref(reference)
     kin = s21.load_urdf_kinematics(up)
 
-    orth = s3.so3_orthogonality_metrics(R_LINK_FROM_OPTICAL)
+    orth = so3_orthogonality_metrics(R_LINK_FROM_OPTICAL)
     R_z90_ref = s21.rpy_to_rotmat(0.0, 0.0, math.radians(90.0))
     r_z90_diff = float(s21.geodesic_angle_deg(R_LINK_FROM_OPTICAL, R_z90_ref))
 
@@ -1401,7 +1408,7 @@ def _cross_check_intrinsics_vs_handeye_yaml(
     k_diff: float | None = None
     d_diff: float | None = None
     try:
-        s23._reject_booleans(d405.get("K"), "d405_intrinsics.K")
+        reject_booleans(d405.get("K"), "d405_intrinsics.K")
         K_y = np.asarray(d405.get("K"), dtype=np.float64).reshape(3, 3)
         if not np.all(np.isfinite(K_y)):
             raise ValueError("non-finite K")
@@ -1412,7 +1419,7 @@ def _cross_check_intrinsics_vs_handeye_yaml(
         mismatches.append(f"invalid d405_intrinsics.K: {exc}")
 
     try:
-        s23._reject_booleans(d405.get("D"), "d405_intrinsics.D")
+        reject_booleans(d405.get("D"), "d405_intrinsics.D")
         D_y = np.asarray(d405.get("D"), dtype=np.float64).reshape(-1)
         D_cfg = np.asarray(intr["D"], dtype=np.float64).reshape(-1)
         if not np.all(np.isfinite(D_y)):
@@ -2034,9 +2041,9 @@ def verify_lerobot_state_and_umi_ablation(
         manifest_mismatches.append(
             f"autolife_deploy_meta.expected_state_format={deploy_meta.get('expected_state_format')!r} != {expected_fmt!r}"
         )
-    if deploy_meta.get("rotation_6d_order") != s3.EXPECTED_ROTATION_6D_ORDER:
+    if deploy_meta.get("rotation_6d_order") != EXPECTED_ROTATION_6D_ORDER:
         manifest_mismatches.append(
-            f"autolife_deploy_meta.rotation_6d_order={deploy_meta.get('rotation_6d_order')!r} != {s3.EXPECTED_ROTATION_6D_ORDER!r}"
+            f"autolife_deploy_meta.rotation_6d_order={deploy_meta.get('rotation_6d_order')!r} != {EXPECTED_ROTATION_6D_ORDER!r}"
         )
     if not _is_exact_int(deploy_meta.get("state_dim"), 20):
         manifest_mismatches.append(f"autolife_deploy_meta.state_dim={deploy_meta.get('state_dim')!r} != 20")
@@ -2063,13 +2070,13 @@ def verify_lerobot_state_and_umi_ablation(
         if mode == "umi" and "observation.images.base_0_rgb" in features:
             manifest_mismatches.append("Pure umi dataset info.json must not include observation.images.base_0_rgb")
 
-    if stats_meta.get("schema") != s3.EXPECTED_CHUNK_STATS_SCHEMA:
+    if stats_meta.get("schema") != EXPECTED_CHUNK_STATS_SCHEMA:
         manifest_mismatches.append(
-            f"pi05_chunk_anchored_stats._meta.schema={stats_meta.get('schema')!r} != {s3.EXPECTED_CHUNK_STATS_SCHEMA!r}"
+            f"pi05_chunk_anchored_stats._meta.schema={stats_meta.get('schema')!r} != {EXPECTED_CHUNK_STATS_SCHEMA!r}"
         )
-    if stats_meta.get("rotation_6d_order") != s3.EXPECTED_ROTATION_6D_ORDER:
+    if stats_meta.get("rotation_6d_order") != EXPECTED_ROTATION_6D_ORDER:
         manifest_mismatches.append(
-            f"pi05_chunk_anchored_stats._meta.rotation_6d_order={stats_meta.get('rotation_6d_order')!r} != {s3.EXPECTED_ROTATION_6D_ORDER!r}"
+            f"pi05_chunk_anchored_stats._meta.rotation_6d_order={stats_meta.get('rotation_6d_order')!r} != {EXPECTED_ROTATION_6D_ORDER!r}"
         )
     if not _is_exact_int(stats_meta.get("state_dim"), 20):
         manifest_mismatches.append(f"pi05_chunk_anchored_stats._meta.state_dim={stats_meta.get('state_dim')!r} != 20")
@@ -2165,7 +2172,7 @@ def verify_lerobot_state_and_umi_ablation(
                 stat_diffs[key] = None
                 continue
             try:
-                s23._reject_booleans(raw_vec, f"observation.state.{key}")
+                reject_booleans(raw_vec, f"observation.state.{key}")
                 stored_vec = np.asarray(raw_vec, dtype=np.float64)
             except (TypeError, ValueError) as exc:
                 stats_mismatches.append(f"observation.state.{key} invalid numeric values: {exc}")
@@ -2255,7 +2262,7 @@ def verify_lerobot_state_and_umi_ablation(
                 finite_ok = False
                 continue
             for Tm in (T_l, T_r):
-                m = s3.so3_orthogonality_metrics(Tm[:3, :3])
+                m = so3_orthogonality_metrics(Tm[:3, :3])
                 max_orth_err = max(max_orth_err, m["orthogonality_fro_err"])
                 max_det_err = max(max_det_err, m["det_err"])
 

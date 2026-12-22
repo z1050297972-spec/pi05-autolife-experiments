@@ -34,6 +34,8 @@ import numpy as np
 if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from common.autolife import get_autolife_T_robot_from_e_star
+from common.geometry import quat_xyzw_to_rotmat
 from inference.configs.loader import apply_config_defaults_to_parser
 from inference.robot.camera_capture import (
     AutoLifeCameraRig,
@@ -66,10 +68,8 @@ from inference.robot.stage5_adapter import (
     build_stage5_executor,
     canonical_c_state_to_autolife_wrist_targets,
     evaluate_state_distribution,
-    get_autolife_T_robot_from_e_star,
     load_stage5_api,
     observation_to_state_vector,
-    quat_xyzw_to_rotmat,
     resolve_head_camera_pose_from_obs,
 )
 

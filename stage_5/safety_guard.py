@@ -24,6 +24,13 @@ from typing import Any, Callable, Iterator, Literal, Mapping, Sequence
 
 import numpy as np
 
+from common.geometry import (
+    align_quat_hemisphere, as_finite_float, as_finite_vec, normalize_quat_xyzw,
+    quat_geodesic_angle_deg, quat_geodesic_angle_rad, quat_mul_xyzw, quat_slerp_xyzw,
+    quat_xyzw_to_rotmat, rotmat_to_quat_xyzw, rotvec_to_quat_xyzw,
+)
+from common.geometry import rot6d_col_major_to_rotmat as _rot6d_col_major_to_rotmat
+
 from .gripper_mapper import DEFAULT_GRIPPER_MAPPER, GripperMapper
 
 ArmSide = Literal["left", "right"]
@@ -66,35 +73,10 @@ def _as_strict_bool(value: object, name: str) -> bool:
         raise TypeError(f"{name} must be bool, got {type(value).__name__}: {value!r}")
     return value
 
-def _as_finite_float(value: object, name: str) -> float:
-    if isinstance(value, (bool, np.bool_, np.timedelta64, np.datetime64, complex, np.complexfloating, str, bytes)) or value is np.ma.masked:
-        raise ValueError(f"{name} must be finite real, got {type(value).__name__}: {value!r}")
-    try:
-        out = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"{name} must be finite real, got {type(value).__name__}: {value!r}") from exc
-    if not math.isfinite(out):
-        raise ValueError(f"{name} must be finite, got {value!r}")
-    return out
-
 def _as_strict_int(value: object, name: str) -> int:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
         raise TypeError(f"{name} must be int, got {type(value).__name__}: {value!r}")
     return int(value)
-
-def _as_finite_vec(value: object, length: int, name: str) -> np.ndarray:
-    if isinstance(value, np.ma.MaskedArray):
-        raise ValueError(f"{name} must not be a MaskedArray.")
-    if not isinstance(value, np.ndarray):
-        if not isinstance(value, (list, tuple)) or len(value) != length:
-            raise ValueError(f"{name} must be 1D numeric len {length}.")
-        return np.array([_as_finite_float(x, f"{name}[{i}]") for i, x in enumerate(value)], dtype=np.float64)
-    if value.dtype.kind not in ("i", "u", "f") or value.dtype == np.bool_ or value.ndim != 1 or value.shape[0] != length:
-        raise ValueError(f"{name} must be 1D numeric len {length}, got shape={value.shape}, dtype={value.dtype}")
-    out = value.astype(np.float64, copy=True)
-    if not np.all(np.isfinite(out)):
-        raise ValueError(f"{name} contains non-finite values.")
-    return out
 
 def _as_strict_float_array(value: object, *, expected_ndim: int, name: str) -> np.ndarray:
     if isinstance(value, np.ma.MaskedArray):
@@ -107,108 +89,9 @@ def _as_strict_float_array(value: object, *, expected_ndim: int, name: str) -> n
         raise ValueError(f"{name} contains NaN or Inf.")
     return out
 
-def normalize_quat_xyzw(quat: Sequence[float] | np.ndarray, *, name: str = "quat_xyzw") -> np.ndarray:
-    q = _as_finite_vec(quat, 4, name)
-    scale = float(np.max(np.abs(q)))
-    if scale < 1e-12:
-        raise ValueError(f"{name} has near-zero norm: {q.tolist()}")
-    qs = q / scale
-    n = float(np.linalg.norm(qs))
-    if not math.isfinite(n) or n < 1e-12:
-        raise ValueError(f"{name} has invalid norm.")
-    return (qs / n).astype(np.float64)
-
-def align_quat_hemisphere(q_ref: np.ndarray, q_target: np.ndarray) -> tuple[np.ndarray, bool]:
-    qr, qt = normalize_quat_xyzw(q_ref, name="q_ref"), normalize_quat_xyzw(q_target, name="q_target")
-    return ((-qt).astype(np.float64), True) if float(np.dot(qr, qt)) < 0.0 else (qt, False)
-
-def quat_geodesic_angle_rad(q1: np.ndarray, q2: np.ndarray) -> float:
-    a, b = normalize_quat_xyzw(q1, name="q1"), normalize_quat_xyzw(q2, name="q2")
-    if float(np.dot(a, b)) < 0.0:
-        b = -b
-    return float(4.0 * math.atan2(float(np.linalg.norm(a - b)), float(np.linalg.norm(a + b))))
-
-def quat_geodesic_angle_deg(q1: np.ndarray, q2: np.ndarray) -> float:
-    return math.degrees(quat_geodesic_angle_rad(q1, q2))
-
-def quat_slerp_xyzw(q1: np.ndarray, q2: np.ndarray, t: float) -> np.ndarray:
-    alpha = _as_finite_float(t, "t")
-    if not (0.0 <= alpha <= 1.0):
-        raise ValueError(f"SLERP t must be in [0, 1], got {alpha}")
-    a = normalize_quat_xyzw(q1, name="q1")
-    b, _ = align_quat_hemisphere(a, q2)
-    dot = max(-1.0, min(1.0, float(np.dot(a, b))))
-    if dot > 0.9995:
-        return normalize_quat_xyzw((1.0 - alpha) * a + alpha * b, name="slerp_nlerp")
-    theta = math.acos(dot)
-    sin_t = math.sin(theta)
-    if sin_t < 1e-8:
-        q_rel = quat_mul_xyzw(b, np.array([-a[0], -a[1], -a[2], a[3]], dtype=np.float64))
-        an = float(np.linalg.norm(q_rel[:3]))
-        axis = q_rel[:3] / an if an > 1e-12 else np.array([1.0, 0.0, 0.0], dtype=np.float64)
-        for c in axis:
-            if abs(float(c)) > 1e-12:
-                axis = -axis if c < 0.0 else axis
-                break
-        return align_quat_hemisphere(a, quat_mul_xyzw(rotvec_to_quat_xyzw(axis * (math.pi * alpha)), a))[0]
-    return normalize_quat_xyzw((math.sin((1.0 - alpha) * theta) * a + math.sin(alpha * theta) * b) / sin_t, name="slerp")
-
-def quat_mul_xyzw(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
-    x1, y1, z1, w1 = normalize_quat_xyzw(q1, name="q1")
-    x2, y2, z2, w2 = normalize_quat_xyzw(q2, name="q2")
-    return normalize_quat_xyzw(np.array([
-        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2, w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
-        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2, w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
-    ], dtype=np.float64), name="quat_mul")
-
-def quat_xyzw_to_rotmat(quat_xyzw: Sequence[float] | np.ndarray) -> np.ndarray:
-    x, y, z, w = normalize_quat_xyzw(quat_xyzw, name="quat_xyzw")
-    return np.array([
-        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
-        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
-        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
-    ], dtype=np.float64)
-
-def rotmat_to_quat_xyzw(rotmat: np.ndarray) -> np.ndarray:
-    R = np.asarray(rotmat, dtype=np.float64)
-    if R.shape != (3, 3) or not np.all(np.isfinite(R)):
-        raise ValueError(f"rotmat must be finite (3, 3), got shape={R.shape}")
-    tr = float(R[0, 0] + R[1, 1] + R[2, 2])
-    if tr > 0.0:
-        s = math.sqrt(tr + 1.0) * 2.0
-        q = [R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1], 0.25 * s * s]
-    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
-        s = math.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2]) * 2.0
-        q = [0.25 * s * s, R[0, 1] + R[1, 0], R[0, 2] + R[2, 0], R[2, 1] - R[1, 2]]
-    elif R[1, 1] > R[2, 2]:
-        s = math.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2]) * 2.0
-        q = [R[0, 1] + R[1, 0], 0.25 * s * s, R[1, 2] + R[2, 1], R[0, 2] - R[2, 0]]
-    else:
-        s = math.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1]) * 2.0
-        q = [R[0, 2] + R[2, 0], R[1, 2] + R[2, 1], 0.25 * s * s, R[1, 0] - R[0, 1]]
-    return normalize_quat_xyzw(np.array(q, dtype=np.float64) / s, name="rotmat_quat")
-
-def rotvec_to_quat_xyzw(rotvec: Sequence[float] | np.ndarray) -> np.ndarray:
-    rv = _as_finite_vec(rotvec, 3, "rotvec")
-    ang = float(np.linalg.norm(rv))
-    if ang < 1e-12:
-        return np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
-    axis, s = rv / ang, math.sin(0.5 * ang)
-    return normalize_quat_xyzw(np.array([axis[0] * s, axis[1] * s, axis[2] * s, math.cos(0.5 * ang)], dtype=np.float64))
-
 def rot6d_col_major_to_rotmat(rot6d: Sequence[float] | np.ndarray) -> np.ndarray:
-    v = _as_finite_vec(rot6d, 6, "rot6d")
-    a1, a2 = v[0:3], v[3:6]
-    n1, n2_raw = float(np.linalg.norm(a1)), float(np.linalg.norm(a2))
-    if n1 < 1e-8 or n2_raw < 1e-8:
-        raise ValueError("rot6d column has near-zero norm.")
-    b1 = a1 / n1
-    u2 = a2 - float(np.dot(b1, a2)) * b1
-    n2 = float(np.linalg.norm(u2))
-    if n2 < 1e-6 * n2_raw:
-        raise ValueError("rot6d columns are collinear (singular Gram-Schmidt).")
-    b2 = u2 / n2
-    return np.column_stack((b1, b2, np.cross(b1, b2))).astype(np.float64)
+    """C1 安全层版本：近共线输入（sinθ < 1e-6）一律拒收，比通用默认更严格。"""
+    return _rot6d_col_major_to_rotmat(rot6d, eps=1e-6)
 
 # ---------------------------------------------------------------------------
 # AutoLife 310 下发负载校验与序列化辅助
@@ -218,9 +101,9 @@ def validate_eef_command_payload(payload: Mapping[str, Any]) -> dict[str, list[f
     if not isinstance(payload, Mapping) or set(payload.keys()) != set(REQUIRED_EEF_COMMAND_KEYS):
         raise ValueError(f"EEF payload keys must equal {REQUIRED_EEF_COMMAND_KEYS}.")
     return {
-        "pos_left_in_robot": _as_finite_vec(payload["pos_left_in_robot"], 3, "pos_left_in_robot").tolist(),
+        "pos_left_in_robot": as_finite_vec(payload["pos_left_in_robot"], 3, "pos_left_in_robot").tolist(),
         "quat_left_in_robot": normalize_quat_xyzw(payload["quat_left_in_robot"], name="quat_left_in_robot").tolist(),
-        "pos_right_in_robot": _as_finite_vec(payload["pos_right_in_robot"], 3, "pos_right_in_robot").tolist(),
+        "pos_right_in_robot": as_finite_vec(payload["pos_right_in_robot"], 3, "pos_right_in_robot").tolist(),
         "quat_right_in_robot": normalize_quat_xyzw(payload["quat_right_in_robot"], name="quat_right_in_robot").tolist(),
     }
 
@@ -231,7 +114,7 @@ def validate_gripper_command_payload(payload: Mapping[str, Any], *, gripper_mapp
     for key, raw in payload.items():
         if key not in _ALLOWED_GRIPPER_KEYS:
             raise ValueError(f"Invalid gripper key {key!r}; expected subset of {_ALLOWED_GRIPPER_KEYS}")
-        deg = float(_as_finite_vec(raw, 1, key)[0])
+        deg = float(as_finite_vec(raw, 1, key)[0])
         if deg < gripper_mapper.min_motor_deg - 1e-6 or deg > gripper_mapper.max_motor_deg + 1e-6:
             raise ValueError(f"Gripper {key}={deg} outside [{gripper_mapper.min_motor_deg}, {gripper_mapper.max_motor_deg}].")
         out[key] = [max(gripper_mapper.min_motor_deg, min(gripper_mapper.max_motor_deg, deg))]
@@ -345,7 +228,7 @@ class SafetyConfig(_DictMixin):
     def __post_init__(self) -> None:
         s = lambda k, v: object.__setattr__(self, k, v)
         def _pos(val: object, name: str, hi: float | None = None, strict_hi: bool = False) -> float:
-            x = _as_finite_float(val, name)
+            x = as_finite_float(val, name)
             if x <= 0.0 or (hi is not None and (x >= hi if strict_hi else x > hi)):
                 raise ValueError(f"{name}={x} out of range (hi={hi}).")
             return x
@@ -360,21 +243,21 @@ class SafetyConfig(_DictMixin):
         mr = _pos(self.max_rot_deg, "max_rot_deg", HARD_MAX_ROT_DEG)
         s("max_step_m", ms); s("max_rot_deg", mr)
         s("max_gripper_step_01", _pos(self.max_gripper_step_01, "max_gripper_step_01", 1.0))
-        ws_min, ws_max = _as_finite_vec(self.ws_min_m, 3, "ws_min_m"), _as_finite_vec(self.ws_max_m, 3, "ws_max_m")
-        clr = _as_finite_float(self.table_clearance_m, "table_clearance_m")
+        ws_min, ws_max = as_finite_vec(self.ws_min_m, 3, "ws_min_m"), as_finite_vec(self.ws_max_m, 3, "ws_max_m")
+        clr = as_finite_float(self.table_clearance_m, "table_clearance_m")
         if clr < 0.0:
             raise ValueError("table_clearance_m must be >= 0")
         s("table_clearance_m", clr)
-        ftm = _as_finite_float(self.fingertip_table_margin_m, "fingertip_table_margin_m")
+        ftm = as_finite_float(self.fingertip_table_margin_m, "fingertip_table_margin_m")
         if ftm < 0.0 or ftm > 0.05:
             raise ValueError(f"fingertip_table_margin_m={ftm} out of [0, 0.05]")
         s("fingertip_table_margin_m", ftm)
-        mbs = _as_finite_float(self.min_bimanual_tip_sep_m, "min_bimanual_tip_sep_m")
+        mbs = as_finite_float(self.min_bimanual_tip_sep_m, "min_bimanual_tip_sep_m")
         if mbs < 0.0 or mbs > 0.25:
             raise ValueError(f"min_bimanual_tip_sep_m={mbs} out of [0, 0.25]")
         s("min_bimanual_tip_sep_m", mbs)
         if self.table_height_m is not None:
-            th = _as_finite_float(self.table_height_m, "table_height_m")
+            th = as_finite_float(self.table_height_m, "table_height_m")
             s("table_height_m", th)
             ws_min[2] = max(ws_min[2], th + clr)
         for i in range(3):
@@ -391,7 +274,7 @@ class SafetyConfig(_DictMixin):
             if _as_strict_int(getattr(self, ik), ik) < 1:
                 raise ValueError(f"{ik} must be >= 1")
             s(ik, int(getattr(self, ik)))
-        wt = ms if self.ws_entry_tol_m is None else _as_finite_float(self.ws_entry_tol_m, "ws_entry_tol_m")
+        wt = ms if self.ws_entry_tol_m is None else as_finite_float(self.ws_entry_tol_m, "ws_entry_tol_m")
         if not (0.0 <= wt < FACTORY_EEF_MAX_STEP_M):
             raise ValueError(f"ws_entry_tol_m={wt} out of [0, {FACTORY_EEF_MAX_STEP_M}).")
         s("ws_entry_tol_m", wt)
@@ -415,7 +298,7 @@ class SafetyConfig(_DictMixin):
             raw_v = getattr(self, k)
             s(k, default if (raw_v is None and default is not None) else _pos(raw_v, k, hi, strict))
         for k in ("vel_pos_deadzone_m", "vel_rot_deadzone_deg", "joint_deadzone_deg"):
-            v = _as_finite_float(getattr(self, k), k)
+            v = as_finite_float(getattr(self, k), k)
             if v < 0.0:
                 raise ValueError(f"{k} must be >= 0")
             s(k, v)
@@ -883,16 +766,16 @@ class SafetyGuard:
         if not isinstance(obs, RobotObservation):
             raise ValueError(f"obs must be RobotObservation, got {type(obs).__name__}")
         ts_ns = _as_strict_int(obs.ts_ns, "obs.ts_ns")
-        lp, lq = _as_finite_vec(obs.left_pos, 3, "obs.left_pos"), normalize_quat_xyzw(obs.left_quat_xyzw, name="obs.left_quat_xyzw")
-        rp, rq = _as_finite_vec(obs.right_pos, 3, "obs.right_pos"), normalize_quat_xyzw(obs.right_quat_xyzw, name="obs.right_quat_xyzw")
-        lg, rg = _as_finite_float(obs.left_gripper_01, "obs.left_gripper_01"), _as_finite_float(obs.right_gripper_01, "obs.right_gripper_01")
+        lp, lq = as_finite_vec(obs.left_pos, 3, "obs.left_pos"), normalize_quat_xyzw(obs.left_quat_xyzw, name="obs.left_quat_xyzw")
+        rp, rq = as_finite_vec(obs.right_pos, 3, "obs.right_pos"), normalize_quat_xyzw(obs.right_quat_xyzw, name="obs.right_quat_xyzw")
+        lg, rg = as_finite_float(obs.left_gripper_01, "obs.left_gripper_01"), as_finite_float(obs.right_gripper_01, "obs.right_gripper_01")
         if not (0.0 <= lg <= 1.0 and 0.0 <= rg <= 1.0):
             raise ValueError(f"Gripper obs out of [0, 1]: left={lg}, right={rg}")
-        nk = None if obs.neck_deg is None else _as_finite_vec(obs.neck_deg, 3, "obs.neck_deg")
-        la = None if obs.left_arm_deg is None else _as_finite_vec(obs.left_arm_deg, 7, "obs.left_arm_deg")
-        ra = None if obs.right_arm_deg is None else _as_finite_vec(obs.right_arm_deg, 7, "obs.right_arm_deg")
-        lw = None if obs.leg_waist_deg is None else _as_finite_vec(obs.leg_waist_deg, 4, "obs.leg_waist_deg")
-        hp = None if obs.head_pos is None else _as_finite_vec(obs.head_pos, 3, "obs.head_pos")
+        nk = None if obs.neck_deg is None else as_finite_vec(obs.neck_deg, 3, "obs.neck_deg")
+        la = None if obs.left_arm_deg is None else as_finite_vec(obs.left_arm_deg, 7, "obs.left_arm_deg")
+        ra = None if obs.right_arm_deg is None else as_finite_vec(obs.right_arm_deg, 7, "obs.right_arm_deg")
+        lw = None if obs.leg_waist_deg is None else as_finite_vec(obs.leg_waist_deg, 4, "obs.leg_waist_deg")
+        hp = None if obs.head_pos is None else as_finite_vec(obs.head_pos, 3, "obs.head_pos")
         hq = None if obs.head_quat_xyzw is None else normalize_quat_xyzw(obs.head_quat_xyzw, name="obs.head_quat_xyzw")
         if check_freshness:
             lim = self._config.obs_max_age_s if max_age_s_override is None else max_age_s_override
@@ -1102,7 +985,7 @@ class SafetyGuard:
                 return rej(f"Missing desired target for active {side!r} arm.")
             rp, rq, rg = desired_targets[side]
             try:
-                des_p, des_q = _as_finite_vec(rp, 3, f"{side}.pos"), normalize_quat_xyzw(rq, name=f"{side}.quat")
+                des_p, des_q = as_finite_vec(rp, 3, f"{side}.pos"), normalize_quat_xyzw(rq, name=f"{side}.quat")
                 bub = None if bubble_constraints is None else bubble_constraints.get(side)
                 tp, pos_c, ws_c = _clamp_pos_constraints(des_p, cp, cfg.max_step_m, ws_min, ws_max, prev=pp.get(side), bubble=bub)
                 tq, rot_c, raw_r, clm_r = _clamp_rot_constraints(des_q, cq, cfg.max_rot_deg, prev=pq.get(side), bubble=bub)

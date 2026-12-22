@@ -16,6 +16,8 @@ from unittest import mock
 import numpy as np
 import pytest
 
+from common.geometry import axis_angle_to_rotmat, rotmat_to_rotvec
+
 STAGE_5_DIR = Path(__file__).resolve().parents[1]
 EXP_ROOT = STAGE_5_DIR.parent
 
@@ -140,7 +142,7 @@ def test_7dof_fk_jacobian_ik_and_strict_inputs() -> None:
             qm[k] -= eps
             Tp, Tm = ik.fk(side, qp), ik.fk(side, qm)
             J_fd[:3, k] = (Tp[:3, 3] - Tm[:3, 3]) / (2.0 * eps)
-            J_fd[3:, k] = e2e._rotmat_to_rotvec(Tp[:3, :3] @ Tm[:3, :3].T) / (2.0 * eps)
+            J_fd[3:, k] = rotmat_to_rotvec(Tp[:3, :3] @ Tm[:3, :3].T) / (2.0 * eps)
         assert float(np.max(np.abs(J_ana - J_fd))) < 1e-5
 
         q_sol, T_ach, pe_mm, re_deg = ik.solve_initial(side, T_ours)
@@ -1089,7 +1091,7 @@ def test_rollout_init_pose_json_sync_and_adversarial_mutations(tmp_path: Path) -
 
     m_rot = json.loads(json.dumps(base_raw))
     R_orig = e2e.quat_xyzw_to_rotmat(m_rot["stage5_observation"]["left_quat_xyzw"])
-    R_pert = R_orig @ e2e._axis_angle_to_rotmat(np.array([0.0, 0.0, 1.0]), math.radians(0.06))
+    R_pert = R_orig @ axis_angle_to_rotmat(np.array([0.0, 0.0, 1.0]), math.radians(0.06))
     m_rot["stage5_observation"]["left_quat_xyzw"] = e2e.rotmat_to_quat_xyzw(R_pert).tolist()
     p_rot = tmp_path / "tampered_rot_0p06deg.json"
     p_rot.write_text(json.dumps(m_rot), encoding="utf-8")

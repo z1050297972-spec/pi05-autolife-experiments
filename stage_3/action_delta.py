@@ -28,6 +28,18 @@ import numpy as np
 if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from common.geometry import reject_booleans
+from common.action import compose_step_deltas_to_chunk_anchored, parse_gripper_01
+from common.contract import (
+    ACTION_20D_NAMES,
+    EXPECTED_ACTION_CHUNK_REPRESENTATION,
+    EXPECTED_ACTION_SEMANTICS,
+    EXPECTED_CHUNK_STATS_SCHEMA,
+    EXPECTED_PARQUET_ACTION_STORAGE,
+    EXPECTED_ROTATION_6D_ORDER,
+    STATE_20D_NAMES,
+)
+from common.geometry import as_float_array, rot6d_col_major_to_rotmat, rotmat_to_rot6d_col_major, so3_orthogonality_metrics
 from common.paths import EXP_ROOT, PIKA_EXPORTER, artifacts_dir
 
 ARTIFACTS_DIR = artifacts_dir("stage_3")
@@ -42,91 +54,16 @@ from stage_2 import se3_alignment as s23
 ArmSide = s21.ArmSide
 ActionRepresentation = Literal["chunk_anchored", "step_delta"]
 
-STATE_20D_NAMES: tuple[str, ...] = (
-    "left_x",
-    "left_y",
-    "left_z",
-    "left_r00",
-    "left_r10",
-    "left_r20",
-    "left_r01",
-    "left_r11",
-    "left_r21",
-    "left_gripper",
-    "right_x",
-    "right_y",
-    "right_z",
-    "right_r00",
-    "right_r10",
-    "right_r20",
-    "right_r01",
-    "right_r11",
-    "right_r21",
-    "right_gripper",
-)
-
-ACTION_20D_NAMES: tuple[str, ...] = (
-    "left_dx",
-    "left_dy",
-    "left_dz",
-    "left_dr00",
-    "left_dr10",
-    "left_dr20",
-    "left_dr01",
-    "left_dr11",
-    "left_dr21",
-    "left_gripper",
-    "right_dx",
-    "right_dy",
-    "right_dz",
-    "right_dr00",
-    "right_dr10",
-    "right_dr20",
-    "right_dr01",
-    "right_dr11",
-    "right_dr21",
-    "right_gripper",
-)
-
 DEFAULT_PIKA_MAX_OPEN_M = 0.0967
 DEFAULT_RAW_EPISODE = Path("/home/shawn/pika_datasets/bottle_transfer_3camera_1/episode3")
 DEFAULT_LEROBOT_DATASET = Path("/home/shawn/pika_datasets/bottle_transfer_3camera_1_lerobot_pi05")
 DEFAULT_STAGE_5_SAFETY = EXP_ROOT / "stage_5" / "safety_interface.py"
 DEFAULT_PIKA_EXPORTER = PIKA_EXPORTER
 
-# 方案 A 跨线程冻结契约常量（info.json / autolife_deploy_meta.json / pi05_chunk_anchored_stats.json）
-EXPECTED_ACTION_SEMANTICS = "canonical_e_star_20d"
-EXPECTED_ACTION_CHUNK_REPRESENTATION = "chunk_anchored_se3"
-EXPECTED_PARQUET_ACTION_STORAGE = "step_delta_e_star_20d_composable_to_chunk_anchored"
-EXPECTED_ROTATION_6D_ORDER = "column_major_r00_r10_r20_r01_r11_r21"
-EXPECTED_CHUNK_STATS_SCHEMA = "pika_pi05_chunk_anchored_stats_v1"
-
 
 # ---------------------------------------------------------------------------
 # 基础校验与列优先 6D 旋转 <-> SO(3)（Gram-Schmidt 严格正交化）
 # ---------------------------------------------------------------------------
-
-
-def _parse_float_array(obj: Any, expected_shape: tuple[int, ...], name: str) -> np.ndarray:
-    s23._reject_booleans(obj, name)
-    try:
-        arr = np.asarray(obj, dtype=np.float64)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} must be a numeric array: {exc}") from exc
-    if arr.shape != expected_shape:
-        raise ValueError(f"{name} must have shape {expected_shape}, got {arr.shape}.")
-    if not np.all(np.isfinite(arr)):
-        raise ValueError(f"{name} contains non-finite values.")
-    return arr.copy()
-
-
-def _parse_gripper_01(val: Any, name: str, *, clip: bool = False) -> tuple[float, bool]:
-    fv = s23._parse_finite_scalar(val, name)
-    if 0.0 <= fv <= 1.0:
-        return fv, False
-    if clip:
-        return min(1.0, max(0.0, fv)), True
-    raise ValueError(f"{name} must be in [0, 1], got {fv!r}.")
 
 
 def normalize_gripper_01(
@@ -150,65 +87,6 @@ def normalize_gripper_01(
     return g
 
 
-def rotmat_to_rot6d_col_major(R: Any) -> np.ndarray:
-    """提取 SO(3) 旋转矩阵的前两列并按列优先展平：[r00, r10, r20, r01, r11, r21]。"""
-    s23._reject_booleans(R, "rotation matrix R")
-    Rm = s21.validate_rotation_matrix(R)
-    return np.concatenate([Rm[:, 0], Rm[:, 1]]).astype(np.float64)
-
-
-def rot6d_col_major_to_rotmat(rot6d: Any, *, eps: float = 1e-8) -> np.ndarray:
-    """将列优先 6D 旋转 [col0(3), col1(3)] 经尺度无关 Gram-Schmidt 正交化 + 叉乘还原为严格 SO(3)。"""
-    v = _parse_float_array(rot6d, (6,), "rot6d")
-    a1 = v[0:3]
-    a2 = v[3:6]
-    n1 = float(np.linalg.norm(a1))
-    if not math.isfinite(n1) or n1 < eps:
-        raise ValueError(f"Degenerate rot6d first column (norm={n1:.3e} < {eps:.1e}).")
-    n2_raw = float(np.linalg.norm(a2))
-    if not math.isfinite(n2_raw) or n2_raw < eps:
-        raise ValueError(f"Degenerate rot6d second column (norm={n2_raw:.3e} < {eps:.1e}).")
-    b1 = a1 / n1
-    # 先单位化第二列再投影，使共线检测（sin(theta) < eps）严格尺度无关，杜绝大尺度共线列因浮点消去漏检
-    a2_unit = a2 / n2_raw
-    u2 = a2_unit - float(np.dot(b1, a2_unit)) * b1
-    n2 = float(np.linalg.norm(u2))
-    if not math.isfinite(n2) or n2 < eps:
-        raise ValueError(f"Collinear or degenerate rot6d second column (sin_theta={n2:.3e} < {eps:.1e}).")
-    b2 = u2 / n2
-    # 二次正交修正确保近共线输入也能收敛到机器精度
-    u2_re = b2 - float(np.dot(b1, b2)) * b1
-    n2_re = float(np.linalg.norm(u2_re))
-    if not math.isfinite(n2_re) or n2_re < eps:
-        raise ValueError(f"Collinear or degenerate rot6d second column after re-orthogonalization (norm={n2_re:.3e}).")
-    b2 = u2_re / n2_re
-    b3 = np.cross(b1, b2)
-    n3 = float(np.linalg.norm(b3))
-    if not math.isfinite(n3) or n3 < eps:
-        raise ValueError("Degenerate cross product while restoring SO(3) from rot6d.")
-    b3 = b3 / n3
-    R = np.column_stack([b1, b2, b3]).astype(np.float64)
-    metrics = so3_orthogonality_metrics(R)
-    if not (metrics["orthogonality_fro_err"] < 1e-10 and metrics["det_err"] < 1e-10):
-        raise ValueError(
-            "Restored rotation failed SO(3) validation "
-            f"(orth_err={metrics['orthogonality_fro_err']:.3e}, det_err={metrics['det_err']:.3e})."
-        )
-    return R
-
-
-def so3_orthogonality_metrics(R: Any) -> dict[str, float]:
-    """返回旋转矩阵的正交误差 ||R^T R - I||_F 与行列式偏差 |det(R) - 1|。"""
-    Rm = _parse_float_array(R, (3, 3), "rotation matrix R")
-    orth_err = float(np.linalg.norm(Rm.T @ Rm - np.eye(3, dtype=np.float64), ord="fro"))
-    det_val = float(np.linalg.det(Rm))
-    return {
-        "orthogonality_fro_err": orth_err,
-        "det": det_val,
-        "det_err": abs(det_val - 1.0),
-    }
-
-
 def se3_to_pose9d_col_major(T: Any) -> np.ndarray:
     """将 4x4 SE(3) 打包为 9D [dx, dy, dz, r00, r10, r20, r01, r11, r21]。"""
     Tm = s23.validate_se3(T)
@@ -217,7 +95,7 @@ def se3_to_pose9d_col_major(T: Any) -> np.ndarray:
 
 def pose9d_col_major_to_se3(pose9d: Any, *, eps: float = 1e-8) -> np.ndarray:
     """将 9D（可含预测噪声）经 Gram-Schmidt 还原为严格 4x4 SE(3)。"""
-    v = _parse_float_array(pose9d, (9,), "pose9d")
+    v = as_float_array(pose9d, (9,), "pose9d")
     Rm = rot6d_col_major_to_rotmat(v[3:9], eps=eps)
     return s23.make_se3(Rm, v[0:3])
 
@@ -245,8 +123,8 @@ def pack_bimanual_action_20d(
     """打包 20 维双臂动作：[左9D相对增量, 左绝对夹爪, 右9D相对增量, 右绝对夹爪]。"""
     p_l = se3_to_pose9d_col_major(dT_left)
     p_r = se3_to_pose9d_col_major(dT_right)
-    gl, _ = _parse_gripper_01(g_left_01, "g_left_01", clip=clip_gripper)
-    gr, _ = _parse_gripper_01(g_right_01, "g_right_01", clip=clip_gripper)
+    gl, _ = parse_gripper_01(g_left_01, "g_left_01", clip=clip_gripper)
+    gr, _ = parse_gripper_01(g_right_01, "g_right_01", clip=clip_gripper)
     out = np.empty(20, dtype=np.float64)
     out[0:9] = p_l
     out[9] = gl
@@ -262,11 +140,11 @@ def unpack_bimanual_action_20d(
     eps: float = 1e-8,
 ) -> dict[ArmSide, tuple[np.ndarray, float]]:
     """拆包 20 维双臂动作并对两臂 6D 旋转做 Gram-Schmidt 正交化，返回 {'left': (dT_l, g_l), 'right': (dT_r, g_r)}。"""
-    arr = _parse_float_array(action_20d, (20,), "action_20d")
+    arr = as_float_array(action_20d, (20,), "action_20d")
     dT_l = pose9d_col_major_to_se3(arr[0:9], eps=eps)
-    gl, _ = _parse_gripper_01(arr[9], "left_gripper", clip=clip_gripper)
+    gl, _ = parse_gripper_01(arr[9], "left_gripper", clip=clip_gripper)
     dT_r = pose9d_col_major_to_se3(arr[10:19], eps=eps)
-    gr, _ = _parse_gripper_01(arr[19], "right_gripper", clip=clip_gripper)
+    gr, _ = parse_gripper_01(arr[19], "right_gripper", clip=clip_gripper)
     return {"left": (dT_l, gl), "right": (dT_r, gr)}
 
 
@@ -319,75 +197,13 @@ def encode_chunk_anchored_actions_20d(
     return out
 
 
-def _compose_single_chunk_se3(step_chunk: np.ndarray, *, clip_gripper: bool = False) -> np.ndarray:
-    k_len = step_chunk.shape[0]
-    out = np.empty((k_len, 20), dtype=np.float64)
-    Rl = np.eye(3, dtype=np.float64)
-    tl = np.zeros(3, dtype=np.float64)
-    Rr = np.eye(3, dtype=np.float64)
-    tr = np.zeros(3, dtype=np.float64)
-    for k in range(k_len):
-        row = step_chunk[k]
-        dRl = rot6d_col_major_to_rotmat(row[3:9])
-        dtl = row[0:3]
-        gl, _ = _parse_gripper_01(row[9], "left_gripper", clip=clip_gripper)
-        dRr = rot6d_col_major_to_rotmat(row[13:19])
-        dtr = row[10:13]
-        gr, _ = _parse_gripper_01(row[19], "right_gripper", clip=clip_gripper)
-
-        tl = tl + Rl @ dtl
-        Rl = Rl @ dRl
-        tr = tr + Rr @ dtr
-        Rr = Rr @ dRr
-
-        out[k, 0:3] = tl
-        out[k, 3:6] = Rl[:, 0]
-        out[k, 6:9] = Rl[:, 1]
-        out[k, 9] = gl
-        out[k, 10:13] = tr
-        out[k, 13:16] = Rr[:, 0]
-        out[k, 16:19] = Rr[:, 1]
-        out[k, 19] = gr
-    return out
-
-
-def compose_step_deltas_to_chunk_anchored(
-    step_actions: Any,
-    *,
-    clip_gripper: bool = False,
-) -> np.ndarray:
-    """方案 A 核心连乘：将单步局部增量 ΔT(t+j -> t+j+1) 严格在 SE(3) 上合成为 chunk-anchored ΔT(t0 -> t0+k+1)。
-
-    支持 (K, 20) 或 (B, K, 20)；夹爪通道 [9]/[19] 为绝对目标值，原样透传不叠加。
-    """
-    s23._reject_booleans(step_actions, "step_actions")
-    try:
-        arr = np.asarray(step_actions, dtype=np.float64)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"step_actions must be numeric: {exc}") from exc
-    if not np.all(np.isfinite(arr)):
-        raise ValueError("step_actions contains non-finite values.")
-    if arr.ndim == 2:
-        if arr.shape[0] < 1 or arr.shape[1] != 20:
-            raise ValueError(f"Expected shape (K>=1, 20), got {arr.shape}.")
-        return _compose_single_chunk_se3(arr, clip_gripper=clip_gripper)
-    if arr.ndim == 3:
-        if arr.shape[0] < 1 or arr.shape[1] < 1 or arr.shape[2] != 20:
-            raise ValueError(f"Expected shape (B>=1, K>=1, 20), got {arr.shape}.")
-        out = np.empty_like(arr, dtype=np.float64)
-        for b in range(arr.shape[0]):
-            out[b] = _compose_single_chunk_se3(arr[b], clip_gripper=clip_gripper)
-        return out
-    raise ValueError(f"Expected 2D (K, 20) or 3D (B, K, 20) step_actions, got shape {arr.shape}.")
-
-
 def decompose_chunk_anchored_to_step_deltas(
     chunk_actions: Any,
     *,
     clip_gripper: bool = False,
 ) -> np.ndarray:
     """chunk-anchored -> 单步增量精确逆变换：dT_step[k] = inv(T_cum[k-1]) @ T_cum[k]（支持 (K, 20)）。"""
-    s23._reject_booleans(chunk_actions, "chunk_actions")
+    reject_booleans(chunk_actions, "chunk_actions")
     try:
         arr = np.asarray(chunk_actions, dtype=np.float64)
     except (TypeError, ValueError) as exc:
@@ -474,7 +290,7 @@ def rollout_action_chunk_on_autolife(
     """
     if representation not in ("chunk_anchored", "step_delta"):
         raise ValueError(f"Unsupported representation={representation!r}; expected 'chunk_anchored' or 'step_delta'.")
-    s23._reject_booleans(actions_20d, "actions_20d")
+    reject_booleans(actions_20d, "actions_20d")
     arr = np.asarray(actions_20d, dtype=np.float64)
     if arr.ndim != 2 or arr.shape[0] < 1 or arr.shape[1] != 20:
         raise ValueError(f"Expected actions_20d shape (K>=1, 20), got {arr.shape}.")
@@ -877,7 +693,7 @@ def verify_base_frame_invariance(
     ]
 
     # 直接以输入 20D 动作块解包结果作为真值（杜绝 rollout 自对比掩盖左右臂互换等系统误差）
-    s23._reject_booleans(sample_chunk_20d, "sample_chunk_20d")
+    reject_booleans(sample_chunk_20d, "sample_chunk_20d")
     chunk_arr = np.asarray(sample_chunk_20d, dtype=np.float64)
     if chunk_arr.ndim != 2 or chunk_arr.shape[0] < 1 or chunk_arr.shape[1] != 20:
         raise ValueError(f"Expected sample_chunk_20d shape (K>=1, 20), got {chunk_arr.shape}.")
@@ -1236,7 +1052,7 @@ def verify_lerobot_dataset_and_cross_contracts(
                 stat_diffs[key] = None
                 continue
             try:
-                s23._reject_booleans(raw_vec, f"action.{key}")
+                reject_booleans(raw_vec, f"action.{key}")
                 stored_vec = np.asarray(raw_vec, dtype=np.float64)
             except (TypeError, ValueError) as exc:
                 stats_mismatches.append(f"pi05_chunk_anchored_stats.action.{key} invalid numeric values: {exc}")

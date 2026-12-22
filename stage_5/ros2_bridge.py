@@ -22,7 +22,7 @@ import numpy as np
 from .gripper_mapper import DEFAULT_GRIPPER_MAPPER, GripperMapper
 from .safety_guard import (
     DEFAULT_NODE_ID, MAX_FUTURE_SKEW_S, ObservationReadError, RobotObservation, VALID_ARM_SIDES,
-    _as_finite_float, _as_finite_vec, _as_strict_bool, normalize_quat_xyzw, quat_slerp_xyzw,
+    as_finite_float, as_finite_vec, _as_strict_bool, normalize_quat_xyzw, quat_slerp_xyzw,
     validate_eef_command_payload, validate_gripper_command_payload,
 )
 _NODE_ID_RE = re.compile(r"^[A-Za-z0-9_]+$")
@@ -57,7 +57,7 @@ def _parse_ts(payload: Mapping[str, Any], name: str) -> float | None:
     raw = payload.get("timestamp")
     if raw is None:
         return None
-    ts = _as_finite_float(raw, name)
+    ts = as_finite_float(raw, name)
     if ts <= 0.0:
         raise ValueError(f"{name} must be > 0, got {ts}")
     return ts
@@ -71,15 +71,15 @@ def parse_eef_pose_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         if nested is not None:
             if not isinstance(nested, Mapping) or "position" not in nested or "rotation" not in nested:
                 raise ValueError(f"{side}_eef_pose missing 'position' or 'rotation'.")
-            p, q = _as_finite_vec(nested["position"], 3, f"{side}.pos"), normalize_quat_xyzw(nested["rotation"], name=f"{side}.rot")
+            p, q = as_finite_vec(nested["position"], 3, f"{side}.pos"), normalize_quat_xyzw(nested["rotation"], name=f"{side}.rot")
         elif f"pos_{side}_in_robot" in payload and f"quat_{side}_in_robot" in payload:
-            p, q = _as_finite_vec(payload[f"pos_{side}_in_robot"], 3, f"pos_{side}"), normalize_quat_xyzw(payload[f"quat_{side}_in_robot"], name=f"quat_{side}")
+            p, q = as_finite_vec(payload[f"pos_{side}_in_robot"], 3, f"pos_{side}"), normalize_quat_xyzw(payload[f"quat_{side}_in_robot"], name=f"quat_{side}")
         else:
             raise ValueError(f"EEF payload missing {side!r} arm pose.")
         out[f"{side}_pos"], out[f"{side}_quat_xyzw"] = p, q
     head_nested = payload.get("head_pose")
     if isinstance(head_nested, Mapping) and "position" in head_nested and "rotation" in head_nested:
-        out["head_pos"] = _as_finite_vec(head_nested["position"], 3, "head.pos")
+        out["head_pos"] = as_finite_vec(head_nested["position"], 3, "head.pos")
         out["head_quat_xyzw"] = normalize_quat_xyzw(head_nested["rotation"], name="head.rot")
     else:
         out["head_pos"], out["head_quat_xyzw"] = None, None
@@ -109,7 +109,7 @@ def parse_joints_status_payload(
                     raise ValueError(f"Robot joint group {name!r} reports communication_lost=True.")
             else:
                 raise ValueError(f"Malformed {name}.communication_lost type: {type(comm_lost).__name__}")
-        return _as_finite_vec(g["position"], n, f"{name}.position")
+        return as_finite_vec(g["position"], n, f"{name}.position")
     lg_d, rg_d = float(_grp("left_gripper_state", 1, True)[0]), float(_grp("right_gripper_state", 1, True)[0])  # type: ignore[index]
     return {
         "left_gripper_deg": lg_d, "right_gripper_deg": rg_d,
@@ -173,7 +173,7 @@ class MockRobotBackend:
         feedback_noise_std_m: float = 0.0, rng_seed: int = 0,
     ) -> None:
         _as_strict_bool(read_only, "read_only"); _as_strict_bool(inject_feedback_quat_flip, "inject_feedback_quat_flip")
-        alpha, noise = _as_finite_float(tracking_alpha, "tracking_alpha"), _as_finite_float(feedback_noise_std_m, "feedback_noise_std_m")
+        alpha, noise = as_finite_float(tracking_alpha, "tracking_alpha"), as_finite_float(feedback_noise_std_m, "feedback_noise_std_m")
         if not (0.0 < alpha <= 1.0) or noise < 0.0:
             raise ValueError(f"Invalid MockRobotBackend params: alpha={alpha}, noise={noise}")
         self._read_only, self._alpha, self._gripper_mapper = read_only, alpha, gripper_mapper
@@ -195,7 +195,7 @@ class MockRobotBackend:
             self._obs = obs.copy()
     def set_stale_age(self, age_s: float | None) -> None:
         with self._lock:
-            self._stale_s = None if age_s is None else _as_finite_float(age_s, "age_s")
+            self._stale_s = None if age_s is None else as_finite_float(age_s, "age_s")
     def inject_read_error(self, exc: Exception | None) -> None:
         with self._lock:
             self._fail_read = exc
@@ -274,7 +274,7 @@ class Ros2RobotBackend:
         _as_strict_bool(allow_publish, "allow_publish")
         self._node_id, self._topics = resolve_node_id(node_id), build_topic_names(resolve_node_id(node_id))
         self._allow_publish, self._gripper_mapper = allow_publish, gripper_mapper
-        self._max_skew, self._max_age = _as_finite_float(max_sync_skew_s, "max_sync_skew_s"), _as_finite_float(obs_max_age_s, "obs_max_age_s")
+        self._max_skew, self._max_age = as_finite_float(max_sync_skew_s, "max_sync_skew_s"), as_finite_float(obs_max_age_s, "obs_max_age_s")
         self._req_src_ts = allow_publish if require_source_timestamps is None else _as_strict_bool(require_source_timestamps, "require_source_timestamps")
         self._node_name, self._lock = node_name, threading.RLock()
         self._rclpy = self._str_cls = self._ctx = self._exec = self._node = self._pub_eef = self._pub_grip = None
@@ -412,7 +412,7 @@ class Ros2RobotBackend:
     def read_observation(self, timeout_s: float = 1.0, *, min_recv_mono_ns: int | None = None, min_source_ts_s: float | None = None) -> RobotObservation:
         if not self._connected:
             raise ObservationReadError("Ros2RobotBackend is not connected.", kind="not_connected")
-        deadline = time.monotonic() + max(0.0, _as_finite_float(timeout_s, "timeout_s"))
+        deadline = time.monotonic() + max(0.0, as_finite_float(timeout_s, "timeout_s"))
         while True:
             self._spin_once(min(0.02, max(0.0, deadline - time.monotonic())))
             for _ in range(32):

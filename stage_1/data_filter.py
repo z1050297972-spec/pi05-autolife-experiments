@@ -25,9 +25,15 @@ import json
 import math
 import os
 from pathlib import Path
+import sys
 from typing import Any
 
 import numpy as np
+
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from common.geometry import geodesic_angle_deg_batch
 
 # Core channels required for UMI + Ego (8 channels) vs Pure UMI (6 channels)
 UMI_EGO_CAMERA_CHANNELS: tuple[str, ...] = (
@@ -292,13 +298,6 @@ def rpy_to_rotmats(rpy: np.ndarray) -> np.ndarray:
     return rot
 
 
-def geodesic_angle_deg(rot_a: np.ndarray, rot_b: np.ndarray) -> np.ndarray:
-    """Compute exact SO(3) geodesic rotation angle in degrees between paired rotation matrices."""
-    trace = np.einsum("nij,nij->n", rot_a, rot_b)
-    cos_theta = np.clip((trace - 1.0) * 0.5, -1.0, 1.0)
-    return np.degrees(np.arccos(cos_theta))
-
-
 def nearest_indices(ref_ns: np.ndarray, target_ns: np.ndarray) -> np.ndarray:
     """Find index in strictly increasing target_ns closest to each timestamp in ref_ns (ties pick earlier)."""
     if len(target_ns) == 0:
@@ -454,7 +453,7 @@ def detect_raw_pose_jumps(
     rotmats = rpy_to_rotmats(rpy)
     dxyz_mm = np.diff(xyz, axis=0) * 1000.0
     dp_mm = np.linalg.norm(dxyz_mm, axis=1)
-    drot_deg = geodesic_angle_deg(rotmats[:-1], rotmats[1:])
+    drot_deg = geodesic_angle_deg_batch(rotmats[:-1], rotmats[1:])
     dt_ms = np.diff(stream.timestamps_ns).astype(np.float64) / _NS_PER_MS
 
     # Diagnostic only: count Euler +-180 deg wrap-around events (proving why raw Euler diff must not be filtered)

@@ -40,32 +40,24 @@ import numpy as np
 if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from common.action import compose_step_deltas_to_chunk_anchored
+from common.contract import (
+    EXPECTED_ACTION_CHUNK_REPRESENTATION,
+    EXPECTED_ACTION_SEMANTICS,
+    EXPECTED_CHUNK_STATS_SCHEMA,
+    EXPECTED_EMPTY_CAMERAS_BY_MODE,
+    EXPECTED_PARQUET_ACTION_STORAGE,
+    EXPECTED_ROTATION_6D_ORDER,
+    EXPECTED_STATE_FORMAT_BY_MODE,
+)
+from common.geometry import rot6d_col_major_to_rotmat, so3_orthogonality_metrics
 from common.paths import PI05_BASE_SNAPSHOT
 
-TRAIN_DIR = Path(__file__).resolve().parent
-EXP_ROOT = TRAIN_DIR.parent
-STAGE_3_DIR = EXP_ROOT / "stage_3"
-STAGE_2_DIR = EXP_ROOT / "stage_2"
-
 from train import domain_adapt_aug as da
-from stage_3 import action_delta as s3
 
 _LOGGER = logging.getLogger("train.pi05_scheme_a")
 
 DEFAULT_PI05_BASE_SNAPSHOT = PI05_BASE_SNAPSHOT
-EXPECTED_ACTION_SEMANTICS = "canonical_e_star_20d"
-EXPECTED_ACTION_CHUNK_REP = s3.EXPECTED_ACTION_CHUNK_REPRESENTATION
-EXPECTED_PARQUET_STORAGE = s3.EXPECTED_PARQUET_ACTION_STORAGE
-EXPECTED_CHUNK_STATS_SCHEMA = s3.EXPECTED_CHUNK_STATS_SCHEMA
-EXPECTED_ROT6D_ORDER = "column_major_r00_r10_r20_r01_r11_r21"
-EXPECTED_STATE_FORMAT_BY_MODE: dict[str, str] = {
-    "umi_ego": "canonical_c_e_star_20d",
-    "umi": "canonical_inter_hand_e_star_20d",
-}
-EXPECTED_EMPTY_CAMERAS_BY_MODE: dict[str, int] = {
-    "umi_ego": 0,
-    "umi": 1,
-}
 REQUIRED_STAT_KEYS: tuple[str, ...] = (
     "min",
     "max",
@@ -160,20 +152,20 @@ def load_and_validate_scheme_a_metadata(
             f"Unsupported action_semantics={deploy_meta.get('action_semantics')!r}; "
             f"expected {EXPECTED_ACTION_SEMANTICS!r}."
         )
-    if deploy_meta.get("action_chunk_representation") != EXPECTED_ACTION_CHUNK_REP:
+    if deploy_meta.get("action_chunk_representation") != EXPECTED_ACTION_CHUNK_REPRESENTATION:
         raise ValueError(
             f"Unsupported action_chunk_representation={deploy_meta.get('action_chunk_representation')!r}; "
-            f"expected {EXPECTED_ACTION_CHUNK_REP!r}."
+            f"expected {EXPECTED_ACTION_CHUNK_REPRESENTATION!r}."
         )
-    if deploy_meta.get("parquet_action_storage") != EXPECTED_PARQUET_STORAGE:
+    if deploy_meta.get("parquet_action_storage") != EXPECTED_PARQUET_ACTION_STORAGE:
         raise ValueError(
             f"Unsupported parquet_action_storage={deploy_meta.get('parquet_action_storage')!r}; "
-            f"expected {EXPECTED_PARQUET_STORAGE!r}."
+            f"expected {EXPECTED_PARQUET_ACTION_STORAGE!r}."
         )
-    if deploy_meta.get("rotation_6d_order") != EXPECTED_ROT6D_ORDER:
+    if deploy_meta.get("rotation_6d_order") != EXPECTED_ROTATION_6D_ORDER:
         raise ValueError(
             f"Unsupported rotation_6d_order={deploy_meta.get('rotation_6d_order')!r}; "
-            f"expected {EXPECTED_ROT6D_ORDER!r}."
+            f"expected {EXPECTED_ROTATION_6D_ORDER!r}."
         )
 
     mode = str(deploy_meta.get("mode", ""))
@@ -320,7 +312,7 @@ def compose_step_delta_tensor_to_chunk_anchored(
     if not np.all(np.isfinite(arr)):
         raise ValueError("Non-finite values found in action step_deltas before SE(3) composition.")
 
-    composed = s3.compose_step_deltas_to_chunk_anchored(arr, clip_gripper=False).astype(np.float32, copy=False)
+    composed = compose_step_deltas_to_chunk_anchored(arr, clip_gripper=False).astype(np.float32, copy=False)
     if not is_tensor:
         return composed
     out = torch.from_numpy(np.ascontiguousarray(composed))
@@ -482,7 +474,7 @@ def save_scheme_a_checkpoint_metadata(
         "mode": bundle.mode,
         "expected_state_format": bundle.expected_state_format,
         "action_semantics": EXPECTED_ACTION_SEMANTICS,
-        "action_chunk_representation": EXPECTED_ACTION_CHUNK_REP,
+        "action_chunk_representation": EXPECTED_ACTION_CHUNK_REPRESENTATION,
         "chunk_size": bundle.chunk_size,
         "state_dim": bundle.state_dim,
         "action_dim": bundle.action_dim,
@@ -722,7 +714,7 @@ def run_dry_run_check(
         raw_item = base_ds[idx]
         comp_item = wrapped[idx]
         comp_np = comp_item[ACTION].detach().cpu().numpy()
-        ref_np = s3.compose_step_deltas_to_chunk_anchored(
+        ref_np = compose_step_deltas_to_chunk_anchored(
             raw_item[ACTION].detach().cpu().numpy(), clip_gripper=False
         ).astype(np.float32)
         parity_err = float(np.max(np.abs(comp_np - ref_np)))
@@ -746,8 +738,8 @@ def run_dry_run_check(
         max_ortho_err = 0.0
         for step_k in (0, bundle.chunk_size // 2, bundle.chunk_size - 1):
             for offset in (3, 13):
-                R = s3.rot6d_col_major_to_rotmat(comp_np[step_k, offset : offset + 6])
-                m = s3.so3_orthogonality_metrics(R)
+                R = rot6d_col_major_to_rotmat(comp_np[step_k, offset : offset + 6])
+                m = so3_orthogonality_metrics(R)
                 max_ortho_err = max(max_ortho_err, float(m["orthogonality_fro_err"]))
 
         sample_reports.append(

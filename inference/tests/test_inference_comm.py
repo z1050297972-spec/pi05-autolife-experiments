@@ -31,6 +31,7 @@ from scipy.spatial.transform import Rotation
 _INFERENCE_DIR = Path(__file__).resolve().parents[1]
 _EXPERIMENT_ROOT = Path(__file__).resolve().parents[2]
 
+from common.geometry import quat_xyzw_to_rotmat, rotmat_to_rot6d_col_major
 from common.paths import ROLLOUT_INIT_POSE_JSON
 from inference.robot.camera_capture import (
     CameraCaptureError,
@@ -64,8 +65,6 @@ from inference.robot.stage5_adapter import (
     build_stage5_executor,
     load_stage5_api,
     observation_to_state_vector,
-    quat_xyzw_to_rotmat,
-    rotmat_to_rot6d_colmajor,
 )
 
 
@@ -499,7 +498,7 @@ class TestCameraCaptureAndStateEncoding(unittest.TestCase):
         np.testing.assert_allclose(vec[13:19], expected_r6_r, atol=1e-6)
         self.assertAlmostEqual(float(vec[9]), 0.25, places=6)
         self.assertAlmostEqual(float(vec[19]), 0.75, places=6)
-        np.testing.assert_allclose(rotmat_to_rot6d_colmajor(R_l), expected_r6_l, atol=1e-6)
+        np.testing.assert_allclose(rotmat_to_rot6d_col_major(R_l), expected_r6_l, atol=1e-6)
 
 
 class TestServerAndClientIntegration(unittest.TestCase):

@@ -42,7 +42,9 @@ import numpy as np
 if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from common.geometry import axis_angle_to_rotmat, rotmat_to_rotvec, rpy_to_rotmat
 from common.paths import PIKA_EXPORTER, ROLLOUT_INIT_POSE_JSON, URDF_PATH, artifacts_dir
+from common.action import compose_step_deltas_to_chunk_anchored
 
 ARTIFACTS_DIR = artifacts_dir("e2e")
 
@@ -188,64 +190,6 @@ def _parse_finite_vec(value: Any, length: int, name: str) -> np.ndarray:
     return np.array([_req_finite_float(item, f"{name}[{i}]") for i, item in enumerate(value)], dtype=np.float64)
 
 
-def _rpy_to_rotmat(rpy: Sequence[float]) -> np.ndarray:
-    r, p, y = float(rpy[0]), float(rpy[1]), float(rpy[2])
-    cr, sr = math.cos(r), math.sin(r)
-    cp, sp = math.cos(p), math.sin(p)
-    cy, sy = math.cos(y), math.sin(y)
-    return np.array(
-        [
-            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
-            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
-            [-sp, cp * sr, cp * cr],
-        ],
-        dtype=np.float64,
-    )
-
-
-def _axis_angle_to_rotmat(axis: np.ndarray, angle_rad: float) -> np.ndarray:
-    if abs(angle_rad) < 1e-15:
-        return np.eye(3, dtype=np.float64)
-    ax = np.asarray(axis, dtype=np.float64)
-    c, s = math.cos(angle_rad), math.sin(angle_rad)
-    t = 1.0 - c
-    x, y, z = float(ax[0]), float(ax[1]), float(ax[2])
-    return np.array(
-        [
-            [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
-            [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
-            [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
-        ],
-        dtype=np.float64,
-    )
-
-
-def _rotmat_to_rotvec(R: np.ndarray) -> np.ndarray:
-    sv = 0.5 * np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]], dtype=np.float64)
-    st = float(np.linalg.norm(sv))
-    ct = max(-1.0, min(1.0, 0.5 * (float(np.trace(R)) - 1.0)))
-    theta = math.atan2(st, ct)
-    if theta < 1e-12:
-        return sv.copy()
-    if ct >= 0.0 or st > 1e-6:
-        return np.zeros(3, dtype=np.float64) if st == 0.0 else (theta / st) * sv
-    B = R + np.eye(3, dtype=np.float64)
-    axis = B[:, int(np.argmax(np.linalg.norm(B, axis=0)))]
-    n = float(np.linalg.norm(axis))
-    axis = axis / n if n > 1e-12 else np.array([1.0, 0.0, 0.0], dtype=np.float64)
-    proj = float(np.dot(axis, sv))
-    if abs(proj) > 1e-12:
-        if proj < 0.0:
-            axis = -axis
-    else:
-        for c in axis:
-            if abs(float(c)) > 1e-12:
-                if c < 0.0:
-                    axis = -axis
-                break
-    return theta * axis
-
-
 def _validate_se3_matrix(T: Any, name: str) -> np.ndarray:
     """严格校验 4x4 有限刚体变换矩阵 SE(3)（拦截混杂 bool/NaN/Inf/非正交旋转矩阵）。"""
     if isinstance(T, np.ma.MaskedArray):
@@ -283,7 +227,7 @@ def _validate_se3_matrix(T: Any, name: str) -> np.ndarray:
 
 def _se3_error(T_target: np.ndarray, T_actual: np.ndarray) -> tuple[float, float]:
     pos_mm = float(np.linalg.norm(T_target[:3, 3] - T_actual[:3, 3]) * 1000.0)
-    rot_rad = float(np.linalg.norm(_rotmat_to_rotvec(T_target[:3, :3] @ T_actual[:3, :3].T)))
+    rot_rad = float(np.linalg.norm(rotmat_to_rotvec(T_target[:3, :3] @ T_actual[:3, :3].T)))
     return pos_mm, math.degrees(rot_rad)
 
 
@@ -306,7 +250,7 @@ def _local_step_deltas(T_seq: Sequence[np.ndarray]) -> tuple[np.ndarray, np.ndar
     for k in range(1, n):
         dT = s3.compute_local_delta_se3(T_seq[k - 1], T_seq[k])
         dp_mm[k] = dT[:3, 3] * 1000.0
-        drpy_deg[k] = np.degrees(_rotmat_to_rotvec(dT[:3, :3]))
+        drpy_deg[k] = np.degrees(rotmat_to_rotvec(dT[:3, :3]))
     return dp_mm, drpy_deg
 
 
@@ -532,7 +476,7 @@ class Autolife7DofArmIK:
             hi = float(lim.attrib.get("upper", str(math.pi))) if lim is not None else math.pi
             vel = float(lim.attrib.get("velocity", "10.0")) if lim is not None else 10.0
             T0 = np.eye(4, dtype=np.float64)
-            T0[:3, :3] = _rpy_to_rotmat(rpy)
+            T0[:3, :3] = rpy_to_rotmat(*rpy)
             T0[:3, 3] = xyz
             self._joints[name] = _UrdfJointSpec(name, jtype, parent, child, T0, axis, lo, hi, vel)
             self._parent_joint[child] = name
@@ -658,7 +602,7 @@ class Autolife7DofArmIK:
                 ang = float(self._base_q_rad.get(spec.name, 0.0))
                 if abs(ang) > 1e-15:
                     T_rot = np.eye(4, dtype=np.float64)
-                    T_rot[:3, :3] = _axis_angle_to_rotmat(spec.axis, ang)
+                    T_rot[:3, :3] = axis_angle_to_rotmat(spec.axis, ang)
                     T = T @ T_rot
         return T
 
@@ -671,7 +615,7 @@ class Autolife7DofArmIK:
                 ang = float(self._base_q_rad.get(spec.name, 0.0))
                 if abs(ang) > 1e-15:
                     T_rot = np.eye(4, dtype=np.float64)
-                    T_rot[:3, :3] = _axis_angle_to_rotmat(spec.axis, ang)
+                    T_rot[:3, :3] = axis_angle_to_rotmat(spec.axis, ang)
                     T = T @ T_rot
         T_opt = T.copy()
         T_opt[:3, :3] = T[:3, :3] @ s4.R_LINK_FROM_OPTICAL
@@ -699,7 +643,7 @@ class Autolife7DofArmIK:
                 ang = 0.0
             if spec.joint_type == "revolute" and abs(ang) > 1e-15:
                 T_rot = np.eye(4, dtype=np.float64)
-                T_rot[:3, :3] = _axis_angle_to_rotmat(spec.axis, ang)
+                T_rot[:3, :3] = axis_angle_to_rotmat(spec.axis, ang)
                 T = T @ T_rot
         p_end = T[:3, 3]
         J = np.empty((6, 7), dtype=np.float64)
@@ -748,7 +692,7 @@ class Autolife7DofArmIK:
         for _ in range(n_iters):
             T_cur, J = self.fk_and_jacobian(side, q)
             e_p = p_t - T_cur[:3, 3]
-            e_r = _rotmat_to_rotvec(R_t @ T_cur[:3, :3].T)
+            e_r = rotmat_to_rotvec(R_t @ T_cur[:3, :3].T)
             if float(np.linalg.norm(e_p)) < tp_tol and float(np.linalg.norm(e_r)) < tr_tol:
                 break
             Jw = J * W[:, None]
@@ -1351,7 +1295,7 @@ def _build_synthetic_e2e_episode(
 
     # 构造一个独立任意偏航/偏移的合成 SteamVR 世界系 W_syn，用于模拟真实未处理 Pika 世界坐标差异
     T_Wsyn_B = np.eye(4, dtype=np.float64)
-    T_Wsyn_B[:3, :3] = _axis_angle_to_rotmat(np.array([0.0, 0.0, 1.0]), math.radians(38.0))
+    T_Wsyn_B[:3, :3] = axis_angle_to_rotmat(np.array([0.0, 0.0, 1.0]), math.radians(38.0))
     T_Wsyn_B[:3, 3] = np.array([-0.15, 0.25, -1.10], dtype=np.float64)
 
     T_B_El_list: list[np.ndarray] = []
@@ -1366,8 +1310,8 @@ def _build_synthetic_e2e_episode(
         u = float(k) / max(1, nf - 1)
         p_l = np.array([0.52 + 0.04 * math.sin(ph), 0.22 - 0.04 * math.sin(0.5 * ph), 1.18 + 0.025 * math.sin(ph)])
         p_r = np.array([0.48 + 0.04 * math.cos(ph), -0.22 + 0.04 * math.sin(0.5 * ph), 1.16 + 0.025 * math.sin(ph)])
-        R_el = _axis_angle_to_rotmat(np.array([0.0, 0.0, 1.0]), math.radians(-10.0 + 8.0 * math.sin(ph)))
-        R_er = _axis_angle_to_rotmat(np.array([0.0, 0.0, 1.0]), math.radians(10.0 - 8.0 * math.sin(ph)))
+        R_el = axis_angle_to_rotmat(np.array([0.0, 0.0, 1.0]), math.radians(-10.0 + 8.0 * math.sin(ph)))
+        R_er = axis_angle_to_rotmat(np.array([0.0, 0.0, 1.0]), math.radians(10.0 - 8.0 * math.sin(ph)))
         T_l = s23.make_se3(R_el, p_l)
         T_r = s23.make_se3(R_er, p_r)
         T_B_El_list.append(T_l)
@@ -1432,7 +1376,7 @@ def _build_preroll_step_deltas(
     rel_rv: dict[ArmSide, np.ndarray] = {}
     rel_ang: dict[ArmSide, float] = {}
     for s in VALID_ARM_SIDES:
-        rv = _rotmat_to_rotvec(T_E_start[s][:3, :3].T @ T_E_target[s][:3, :3])
+        rv = rotmat_to_rotvec(T_E_start[s][:3, :3].T @ T_E_target[s][:3, :3])
         rel_rv[s] = rv
         rel_ang[s] = float(np.linalg.norm(rv))
 
@@ -1445,7 +1389,7 @@ def _build_preroll_step_deltas(
             p_k = (1.0 - alpha) * T_E_start[s][:3, 3] + alpha * T_E_target[s][:3, 3]
             ang = rel_ang[s]
             if ang > 1e-12:
-                R_k = T_E_start[s][:3, :3] @ _axis_angle_to_rotmat(rel_rv[s] / ang, alpha * ang)
+                R_k = T_E_start[s][:3, :3] @ axis_angle_to_rotmat(rel_rv[s] / ang, alpha * ang)
             else:
                 R_k = T_E_start[s][:3, :3].copy()
             T_k = s23.make_se3(R_k, p_k)
@@ -1468,7 +1412,7 @@ def _build_chunk_anchored_window(actions: np.ndarray, t0: int, chunk_size: int) 
     if take < chunk_size:
         hold_row = s3.pack_bimanual_action_20d(np.eye(4), float(step_win[-1, 9]), np.eye(4), float(step_win[-1, 19]))
         step_win = np.vstack([step_win, np.repeat(hold_row[None, :], chunk_size - take, axis=0)])
-    return s3.compose_step_deltas_to_chunk_anchored(step_win, clip_gripper=False), rem
+    return compose_step_deltas_to_chunk_anchored(step_win, clip_gripper=False), rem
 
 
 def _verify_quat_stream_continuity(
@@ -1542,7 +1486,7 @@ def _build_four_curve_series(
         for k in range(1, n_avail):
             ua = s3.unpack_bimanual_action_20d(actions[k - 1])[side][0]
             proc_pika_dp_mm[k] = ua[:3, 3] * 1000.0
-            proc_pika_dr_deg[k] = np.degrees(_rotmat_to_rotvec(ua[:3, :3]))
+            proc_pika_dr_deg[k] = np.degrees(rotmat_to_rotvec(ua[:3, :3]))
         proc_auto_dp_mm, proc_auto_dr_deg = _local_step_deltas(proc_auto_E_Ts)
 
         # Stage 4 处理后：头部相机光学系 C_robot 下指尖坐标
@@ -2121,7 +2065,7 @@ def run_stage_1_to_5_e2e(
                     clock.sleep(1.0 / hz_val)
                 try:
                     prep_obs = executor.read_observation(timeout_s=1.0)
-                    prep_anchored = s3.compose_step_deltas_to_chunk_anchored(
+                    prep_anchored = compose_step_deltas_to_chunk_anchored(
                         prep_steps_20d[p_idx : p_idx + 1], clip_gripper=False
                     )
                     prep_rep = executor.execute_chunk(

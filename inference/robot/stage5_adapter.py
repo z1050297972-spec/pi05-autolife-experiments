@@ -25,6 +25,21 @@ from typing import Any, Callable, Literal
 
 import numpy as np
 
+from common.autolife import (
+    AUTOLIFE_T_HEAD_LINK_TO_OPTICAL,
+    compute_autolife_head_camera_pose,
+    get_autolife_T_robot_from_e_star,
+)
+from common.contract import VALID_GRIPPER_REFS
+from common.geometry import (
+    invert_se3,
+    make_se3,
+    quat_xyzw_to_rotmat,
+    rot6d_col_major_to_rotmat,
+    rotmat_to_quat_xyzw,
+    rotmat_to_rot6d_col_major,
+)
+
 _LOGGER = logging.getLogger("inference.stage5_adapter")
 
 _EXPERIMENT_ROOT = Path(__file__).resolve().parents[2]
@@ -39,11 +54,6 @@ VALID_STATE_FORMATS: tuple[str, ...] = (
 CANONICAL_STATE_FORMATS: tuple[str, ...] = (
     "canonical_c_e_star_20d",
     "canonical_inter_hand_e_star_20d",
-)
-VALID_GRIPPER_REFS: tuple[str, ...] = (
-    "pad_bbox_center",
-    "pad_area_centroid",
-    "distal_tip",
 )
 VALID_PRE_POSES: tuple[str, ...] = (
     "none",
@@ -81,196 +91,7 @@ DEFAULT_UMI_EGO_READY_STATE_20D: np.ndarray = np.array(
 )
 DEFAULT_UMI_EGO_READY_STATE_20D.setflags(write=False)
 
-# ---------------------------------------------------------------------------
-# Stage 2.1 / 2.2 / 2.3 & Stage 4 verified AutoLife 310 pure-numpy constants
-# (zero torch / lerobot / scipy / URDF-file dependency on AutoLife 310 robot)
-# ---------------------------------------------------------------------------
-
-# Stage 2.1: R_{robot <- E*} = Rx(+90 deg)
-AUTOLIFE_R_ROBOT_FROM_E_STAR: np.ndarray = np.array(
-    [
-        [1.0, 0.0, 0.0],
-        [0.0, 0.0, -1.0],
-        [0.0, 1.0, 0.0],
-    ],
-    dtype=np.float64,
-)
-AUTOLIFE_R_ROBOT_FROM_E_STAR.setflags(write=False)
-
-# Stage 2.2 / 2.3: t_{robot <- E*} in Link_{Left,Right}_Wrist_Lower_to_Gripper (meters)
-AUTOLIFE_CANONICAL_TRANSLATION_M: dict[str, dict[str, tuple[float, float, float]]] = {
-    "left": {
-        "pad_bbox_center": (
-            0.22907424175898206,
-            -0.00015571863955842532,
-            -0.030346590809375563,
-        ),
-        "pad_area_centroid": (
-            0.2269606598535814,
-            -0.00016311606529709286,
-            -0.030346619606097233,
-        ),
-        "distal_tip": (
-            0.24157912753873617,
-            -0.00015571863955842532,
-            -0.0303464163866801,
-        ),
-    },
-    "right": {
-        "pad_bbox_center": (
-            0.22907953667163328,
-            3.4392409222535475e-07,
-            -0.030349602039538143,
-        ),
-        "pad_area_centroid": (
-            0.2269621659939862,
-            3.8777724394155214e-07,
-            -0.03034960949103057,
-        ),
-        "distal_tip": (
-            0.2415795779260545,
-            3.4392409222535475e-07,
-            -0.030349556124463405,
-        ),
-    },
-}
-
-# Stage 4: R_{Link_Camera_Head_Forehead <- C_robot_optical} = Rz(+90 deg)
-# OpenCV optical frame C_robot: +X Right, +Y Down, +Z Forward
-AUTOLIFE_R_LINK_FROM_OPTICAL: np.ndarray = np.array(
-    [
-        [0.0, -1.0, 0.0],
-        [1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0],
-    ],
-    dtype=np.float64,
-)
-AUTOLIFE_R_LINK_FROM_OPTICAL.setflags(write=False)
-
-# Exact AutoLife robot_v2_2.urdf kinematic chain: Link_Zero_Point -> Link_Camera_Head_Forehead
-# Each tuple: (joint_name, joint_type, origin_xyz_m, origin_rpy_rad, axis)
-_AUTOLIFE_HEAD_FK_CHAIN: tuple[
-    tuple[str, str, tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
-    ...,
-] = (
-    ("Joint_Ground_Vehicle_Base", "fixed", (0.0, -0.06845, 0.2863), (0.0, -1.5708, 1.5708), (0.0, 0.0, 0.0)),
-    ("Joint_Ankle", "revolute", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, -1.0)),
-    ("Joint_Knee", "revolute", (0.3495, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
-    ("Joint_Waist_Pitch", "revolute", (0.3705, 0.0, -0.0006), (0.0, 0.0, 0.0), (0.0, 0.0, -1.0)),
-    ("Joint_Waist_Yaw", "revolute", (0.06793, 0.0, -0.0685), (1.5708, 0.0, -1.5708), (0.0, 0.0, -1.0)),
-    ("Joint_Neck_Roll", "revolute", (-0.045134, 0.00013407, -0.3851), (3.1415, 1.5708, 0.0), (0.0, 0.0, 1.0)),
-    ("Joint_Neck_Pitch", "revolute", (0.0, 0.0265, -0.0362), (-1.5708, 0.0, 0.0), (0.0, 0.0, -1.0)),
-    ("Joint_Neck_Yaw", "revolute", (0.0531, 0.0, -0.0265), (-1.5708, -8.1943e-05, 1.5708), (0.0, 0.0, -1.0)),
-    (
-        "Joint_Camera_Head_Forehead",
-        "fixed",
-        (0.0830747060494238, 0.00195680933216019, -0.105643949161787),
-        (0.0, 1.18682389135591, 8.19235393347809e-05),
-        (0.0, 0.0, 0.0),
-    ),
-)
-
 _WARNED_MISSING_LEG_WAIST: bool = False
-
-
-def _rpy_to_rotmat(roll: float, pitch: float, yaw: float) -> np.ndarray:
-    cr, sr = math.cos(roll), math.sin(roll)
-    cp, sp = math.cos(pitch), math.sin(pitch)
-    cy, sy = math.cos(yaw), math.sin(yaw)
-    return np.array(
-        [
-            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
-            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
-            [-sp, cp * sr, cp * cr],
-        ],
-        dtype=np.float64,
-    )
-
-
-def _axis_angle_to_rotmat(axis: tuple[float, float, float], angle_rad: float) -> np.ndarray:
-    ax = np.asarray(axis, dtype=np.float64)
-    n = float(np.linalg.norm(ax))
-    if n < 1e-12 or abs(angle_rad) < 1e-15:
-        return np.eye(3, dtype=np.float64)
-    ux, uy, uz = (ax / n).tolist()
-    c, s = math.cos(angle_rad), math.sin(angle_rad)
-    t = 1.0 - c
-    return np.array(
-        [
-            [t * ux * ux + c, t * ux * uy - s * uz, t * ux * uz + s * uy],
-            [t * ux * uy + s * uz, t * uy * uy + c, t * uy * uz - s * ux],
-            [t * ux * uz - s * uy, t * uy * uz + s * ux, t * uz * uz + c],
-        ],
-        dtype=np.float64,
-    )
-
-
-def _make_se3(rotmat: np.ndarray, pos: Any) -> np.ndarray:
-    T = np.eye(4, dtype=np.float64)
-    T[:3, :3] = np.asarray(rotmat, dtype=np.float64).reshape(3, 3)
-    T[:3, 3] = np.asarray(pos, dtype=np.float64).reshape(3)
-    return T
-
-
-def _invert_se3(T: np.ndarray) -> np.ndarray:
-    Tm = np.asarray(T, dtype=np.float64).reshape(4, 4)
-    Rt = Tm[:3, :3].T
-    out = np.eye(4, dtype=np.float64)
-    out[:3, :3] = Rt
-    out[:3, 3] = -(Rt @ Tm[:3, 3])
-    return out
-
-
-# Fixed 4x4 transform from Link_Neck_Yaw_to_Head (ROS /eef_pose head_pose) -> OpenCV optical C_robot
-_HEAD_CAM_JOINT = _AUTOLIFE_HEAD_FK_CHAIN[-1]
-AUTOLIFE_T_HEAD_LINK_TO_OPTICAL: np.ndarray = _make_se3(
-    _rpy_to_rotmat(*_HEAD_CAM_JOINT[3]), _HEAD_CAM_JOINT[2]
-) @ _make_se3(AUTOLIFE_R_LINK_FROM_OPTICAL, (0.0, 0.0, 0.0))
-AUTOLIFE_T_HEAD_LINK_TO_OPTICAL.setflags(write=False)
-
-
-def get_autolife_T_robot_from_e_star(
-    side: str,
-    *,
-    reference: str = "pad_bbox_center",
-) -> np.ndarray:
-    """Return calibrated 4x4 ``T_{robot <- E*}`` matching Stage 2.3 (pure numpy)."""
-    if side not in AUTOLIFE_CANONICAL_TRANSLATION_M:
-        raise ValueError(f"Unsupported arm side {side!r}; expected 'left' or 'right'.")
-    if reference not in VALID_GRIPPER_REFS:
-        raise ValueError(f"Unsupported gripper reference {reference!r}; expected {VALID_GRIPPER_REFS}.")
-    return _make_se3(AUTOLIFE_R_ROBOT_FROM_E_STAR, AUTOLIFE_CANONICAL_TRANSLATION_M[side][reference])
-
-
-def compute_autolife_head_camera_pose(
-    neck_deg: Any,
-    *,
-    leg_waist_deg: Any = (0.0, 0.0, 0.0, 0.0),
-) -> np.ndarray:
-    """Pure-numpy exact AutoLife ``robot_v2_2.urdf`` FK for ``T_{B <- C_robot}`` (OpenCV optical).
-
-    Never clips neck angles against URDF soft limits (real robot pitch reaches -46.763 deg).
-    """
-    nk = np.asarray(neck_deg, dtype=np.float64).reshape(3)
-    lw = np.asarray(leg_waist_deg, dtype=np.float64).reshape(4)
-    if not (np.all(np.isfinite(nk)) and np.all(np.isfinite(lw))):
-        raise ValueError("Non-finite neck_deg or leg_waist_deg in head camera FK.")
-
-    q_rad = {
-        "Joint_Ankle": math.radians(float(lw[0])),
-        "Joint_Knee": math.radians(float(lw[1])),
-        "Joint_Waist_Pitch": math.radians(float(lw[2])),
-        "Joint_Waist_Yaw": math.radians(float(lw[3])),
-        "Joint_Neck_Roll": math.radians(float(nk[0])),
-        "Joint_Neck_Pitch": math.radians(float(nk[1])),
-        "Joint_Neck_Yaw": math.radians(float(nk[2])),
-    }
-    T = np.eye(4, dtype=np.float64)
-    for jname, jtype, xyz, rpy, axis in _AUTOLIFE_HEAD_FK_CHAIN:
-        T = T @ _make_se3(_rpy_to_rotmat(*rpy), xyz)
-        if jtype == "revolute":
-            T = T @ _make_se3(_axis_angle_to_rotmat(axis, q_rad[jname]), (0.0, 0.0, 0.0))
-    return T @ _make_se3(AUTOLIFE_R_LINK_FROM_OPTICAL, (0.0, 0.0, 0.0))
 
 
 def resolve_head_camera_pose_from_obs(
@@ -302,7 +123,7 @@ def resolve_head_camera_pose_from_obs(
     head_pos = getattr(obs, "head_pos", None)
     head_quat = getattr(obs, "head_quat_xyzw", None)
     if head_pos is not None and head_quat is not None:
-        T_B_head = _make_se3(quat_xyzw_to_rotmat(head_quat), head_pos)
+        T_B_head = make_se3(quat_xyzw_to_rotmat(head_quat), head_pos)
         return T_B_head @ AUTOLIFE_T_HEAD_LINK_TO_OPTICAL
 
     obs_neck = getattr(obs, "neck_deg", None)
@@ -330,70 +151,6 @@ def resolve_head_camera_pose_from_obs(
             _WARNED_MISSING_LEG_WAIST = True
         lw_use = (0.0, 0.0, 0.0, 0.0)
     return compute_autolife_head_camera_pose(neck_use, leg_waist_deg=lw_use)
-
-
-def quat_xyzw_to_rotmat(quat_xyzw: np.ndarray) -> np.ndarray:
-    """Convert a quaternion ``[qx, qy, qz, qw]`` to a 3x3 proper rotation matrix."""
-    q = np.asarray(quat_xyzw, dtype=np.float64).reshape(4)
-    norm = float(np.linalg.norm(q))
-    if not np.isfinite(norm) or norm < 1e-12:
-        raise ValueError(f"Invalid zero/non-finite quaternion: {quat_xyzw!r}")
-    x, y, z, w = q / norm
-    return np.array(
-        [
-            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
-            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
-            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
-        ],
-        dtype=np.float64,
-    )
-
-
-def rotmat_to_rot6d_colmajor(rotmat: np.ndarray) -> np.ndarray:
-    """Flatten the first two columns of a 3x3 rotation matrix in column-major order."""
-    R = np.asarray(rotmat, dtype=np.float64).reshape(3, 3)
-    return np.concatenate([R[:, 0], R[:, 1]]).astype(np.float32)
-
-
-def rot6d_colmajor_to_rotmat(rot6d: Any) -> np.ndarray:
-    """Orthonormalize column-major ``[r00, r10, r20, r01, r11, r21]`` into a 3x3 SO(3) matrix."""
-    v = np.asarray(rot6d, dtype=np.float64).reshape(6)
-    if not np.all(np.isfinite(v)):
-        raise ValueError("rot6d contains non-finite values.")
-    a1, a2 = v[0:3], v[3:6]
-    n1 = float(np.linalg.norm(a1))
-    n2_raw = float(np.linalg.norm(a2))
-    if n1 < 1e-8 or n2_raw < 1e-8:
-        raise ValueError("rot6d column has near-zero norm.")
-    b1 = a1 / n1
-    u2 = a2 - float(np.dot(b1, a2)) * b1
-    n2 = float(np.linalg.norm(u2))
-    if n2 < 1e-6 * n2_raw:
-        raise ValueError("rot6d columns are collinear.")
-    b2 = u2 / n2
-    return np.column_stack((b1, b2, np.cross(b1, b2))).astype(np.float64)
-
-
-def rotmat_to_quat_xyzw(rotmat: Any) -> np.ndarray:
-    """Convert a 3x3 rotation matrix to a normalized quaternion ``[qx, qy, qz, qw]``."""
-    R = np.asarray(rotmat, dtype=np.float64).reshape(3, 3)
-    if not np.all(np.isfinite(R)):
-        raise ValueError("rotmat contains non-finite values.")
-    tr = float(R[0, 0] + R[1, 1] + R[2, 2])
-    if tr > 0.0:
-        s = math.sqrt(tr + 1.0) * 2.0
-        q = [R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1], 0.25 * s * s]
-    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
-        s = math.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2]) * 2.0
-        q = [0.25 * s * s, R[0, 1] + R[1, 0], R[0, 2] + R[2, 0], R[2, 1] - R[1, 2]]
-    elif R[1, 1] > R[2, 2]:
-        s = math.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2]) * 2.0
-        q = [R[0, 1] + R[1, 0], 0.25 * s * s, R[1, 2] + R[2, 1], R[0, 2] - R[2, 0]]
-    else:
-        s = math.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1]) * 2.0
-        q = [R[0, 2] + R[2, 0], R[1, 2] + R[2, 1], 0.25 * s * s, R[1, 0] - R[0, 1]]
-    arr = np.asarray(q, dtype=np.float64) / s
-    return arr / float(np.linalg.norm(arr))
 
 
 def canonical_c_state_to_autolife_wrist_targets(
@@ -430,8 +187,8 @@ def canonical_c_state_to_autolife_wrist_targets(
     target_poses: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     target_grippers: dict[str, float] = {}
     for side, i0 in (("left", 0), ("right", 10)):
-        T_CE = _make_se3(rot6d_colmajor_to_rotmat(st[i0 + 3 : i0 + 9]), st[i0 : i0 + 3])
-        T_er = _invert_se3(get_autolife_T_robot_from_e_star(side, reference=reference))
+        T_CE = make_se3(rot6d_col_major_to_rotmat(st[i0 + 3 : i0 + 9]), st[i0 : i0 + 3])
+        T_er = invert_se3(get_autolife_T_robot_from_e_star(side, reference=reference))
         T_Bw = T_BC @ T_CE @ T_er
         target_poses[side] = (T_Bw[:3, 3].copy(), rotmat_to_quat_xyzw(T_Bw[:3, :3]))
         target_grippers[side] = float(np.clip(st[i0 + 9], 0.0, 1.0))
@@ -523,8 +280,8 @@ def observation_to_state_vector(
     right_g = np.array([float(obs.right_gripper_01)], dtype=np.float32)
 
     if state_format in CANONICAL_STATE_FORMATS:
-        T_B_wl = _make_se3(quat_xyzw_to_rotmat(left_q), left_pos)
-        T_B_wr = _make_se3(quat_xyzw_to_rotmat(right_q), right_pos)
+        T_B_wl = make_se3(quat_xyzw_to_rotmat(left_q), left_pos)
+        T_B_wr = make_se3(quat_xyzw_to_rotmat(right_q), right_pos)
         T_B_El = T_B_wl @ get_autolife_T_robot_from_e_star("left", reference=reference)
         T_B_Er = T_B_wr @ get_autolife_T_robot_from_e_star("right", reference=reference)
         if state_format == "canonical_c_e_star_20d":
@@ -535,28 +292,28 @@ def observation_to_state_vector(
                 leg_waist_deg_fallback=leg_waist_deg_fallback,
                 require_full_head_pose=require_full_head_pose,
             )
-            inv_T_BC = _invert_se3(T_BC)
+            inv_T_BC = invert_se3(T_BC)
             T_state_l = inv_T_BC @ T_B_El
             T_state_r = inv_T_BC @ T_B_Er
         else:
             T_state_l = np.eye(4, dtype=np.float64)
-            T_state_r = _invert_se3(T_B_El) @ T_B_Er
+            T_state_r = invert_se3(T_B_El) @ T_B_Er
 
         vec = np.concatenate(
             [
                 T_state_l[:3, 3].astype(np.float32),
-                rotmat_to_rot6d_colmajor(T_state_l[:3, :3]),
+                rotmat_to_rot6d_col_major(T_state_l[:3, :3]).astype(np.float32),
                 left_g,
                 T_state_r[:3, 3].astype(np.float32),
-                rotmat_to_rot6d_colmajor(T_state_r[:3, :3]),
+                rotmat_to_rot6d_col_major(T_state_r[:3, :3]).astype(np.float32),
                 right_g,
             ]
         )
         return np.ascontiguousarray(vec, dtype=np.float32)
 
     if state_format == "eef20d":
-        left_r6 = rotmat_to_rot6d_colmajor(quat_xyzw_to_rotmat(left_q))
-        right_r6 = rotmat_to_rot6d_colmajor(quat_xyzw_to_rotmat(right_q))
+        left_r6 = rotmat_to_rot6d_col_major(quat_xyzw_to_rotmat(left_q)).astype(np.float32)
+        right_r6 = rotmat_to_rot6d_col_major(quat_xyzw_to_rotmat(right_q)).astype(np.float32)
         vec = np.concatenate(
             [
                 left_pos.astype(np.float32),

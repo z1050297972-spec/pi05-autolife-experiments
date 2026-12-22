@@ -18,6 +18,8 @@ from typing import Any, Callable, Literal, Mapping
 
 import numpy as np
 
+from common.geometry import invert_se3, pose_to_se3, rotmat_to_rotvec
+
 from .gripper_mapper import DEFAULT_GRIPPER_MAPPER, GripperMapper
 from .ros2_bridge import MockRobotBackend, ReadOnlyBackendView, RobotBackend, Ros2RobotBackend
 from .safety_guard import (
@@ -27,7 +29,7 @@ from .safety_guard import (
     HARD_MAX_HZ, HARD_MAX_ROT_DEG, HARD_MAX_TEST_SCALE_M, HARD_MIN_HZ, MAX_FUTURE_SKEW_S,
     ObservationReadError, PublishAbortedError, REQUIRED_EEF_COMMAND_KEYS, ReadOnlyGuardView,
     RobotObservation, SafeStepResult, SafetyConfig, SafetyGuard, VALID_ACTION_SEMANTICS, VALID_ARM_SIDES,
-    _as_finite_float, _as_finite_vec, _as_strict_bool, _as_strict_float_array, _as_strict_int,
+    as_finite_float, as_finite_vec, _as_strict_bool, _as_strict_float_array, _as_strict_int,
     align_quat_hemisphere, install_process_signal_handlers, normalize_quat_xyzw,
     quat_geodesic_angle_deg, quat_geodesic_angle_rad, quat_mul_xyzw, quat_slerp_xyzw,
     quat_xyzw_to_rotmat, restore_process_signal_handlers, rot6d_col_major_to_rotmat,
@@ -45,42 +47,11 @@ def _validate_se3_matrix(T: np.ndarray, name: str) -> np.ndarray:
         raise ValueError(f"{name} upper-left 3x3 is not valid SO(3).")
     return arr.copy()
 
-def _pose_to_se3(pos: np.ndarray, quat_xyzw: np.ndarray) -> np.ndarray:
-    T = np.eye(4, dtype=np.float64)
-    T[:3, :3], T[:3, 3] = quat_xyzw_to_rotmat(quat_xyzw), _as_finite_vec(pos, 3, "pos")
-    return T
-
-def _invert_se3(T: np.ndarray) -> np.ndarray:
-    inv = np.eye(4, dtype=np.float64)
-    inv[:3, :3], inv[:3, 3] = T[:3, :3].T, -(T[:3, :3].T @ T[:3, 3])
-    return inv
-
-def _rotmat_to_rotvec(R: np.ndarray) -> np.ndarray:
-    sv = 0.5 * np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]], dtype=np.float64)
-    st, ct = float(np.linalg.norm(sv)), 0.5 * (float(np.trace(R)) - 1.0)
-    theta = math.atan2(st, ct)
-    if theta < 1e-12:
-        return sv.copy()
-    if ct >= 0.0 or st > 1e-6:
-        return np.zeros(3) if st == 0.0 else (theta / st) * sv
-    B = R + np.eye(3)
-    axis = B[:, int(np.argmax(np.linalg.norm(B, axis=0)))]
-    n = float(np.linalg.norm(axis))
-    axis = axis / n if n > 1e-12 else np.array([1.0, 0.0, 0.0])
-    proj = float(np.dot(axis, sv))
-    if abs(proj) > 1e-12:
-        axis = -axis if proj < 0.0 else axis
-    else:
-        for c in axis:
-            if abs(float(c)) > 1e-12:
-                axis = -axis if c < 0.0 else axis; break
-    return theta * axis
-
 def _resolve_test_rot_scale_deg(rot_deg: float | None, cfg: SafetyConfig) -> float:
     hi = float(cfg.max_test_rot_deg if cfg.max_test_rot_deg is not None else cfg.max_rot_deg)
     if rot_deg is None:
         return min(1.0, hi)
-    r = _as_finite_float(rot_deg, "test_rot_scale_deg")
+    r = as_finite_float(rot_deg, "test_rot_scale_deg")
     if r < 0.0 or r > hi + 1e-12:
         raise ValueError(f"test_rot_scale_deg={r} outside [0, {hi}].")
     return r
@@ -102,7 +73,7 @@ class ActionAdapter(ABC):
 class BaseUncalibratedTestAdapter(ActionAdapter):
     semantics: ActionSemantics = "base_uncalibrated_test"
     def validate_action_schema(self, action_dim: int, *, active_arms: tuple[ArmSide, ...], config: SafetyConfig, test_scale_m: float = 0.01, test_rot_scale_deg: float | None = None) -> None:
-        dim, sm = _as_strict_int(action_dim, "action_dim"), _as_finite_float(test_scale_m, "test_scale_m")
+        dim, sm = _as_strict_int(action_dim, "action_dim"), as_finite_float(test_scale_m, "test_scale_m")
         if sm < 0.0 or sm > config.max_test_scale_m + 1e-12:
             raise ValueError(f"test_scale_m={sm} outside [0, {config.max_test_scale_m}].")
         _resolve_test_rot_scale_deg(test_rot_scale_deg, config)
@@ -159,13 +130,13 @@ class CanonicalEStar20DAdapter(ActionAdapter):
         for side, mat in (("left", T_left_robot_from_e_star), ("right", T_right_robot_from_e_star)):
             if mat is not None:
                 T = _validate_se3_matrix(mat, f"T_{side}_robot_from_e_star")
-                self._T_re[side], self._T_er[side] = T, _invert_se3(T)  # type: ignore[index]
+                self._T_re[side], self._T_er[side] = T, invert_se3(T)  # type: ignore[index]
     def get_T_robot_from_e_star(self, side: ArmSide) -> np.ndarray:
         if side not in self._T_re:
             raise NotImplementedError(f"canonical_e_star_20d has no calibrated T_robot_from_e_star for {side!r} arm.")
         return self._T_re[side].copy()
     def compute_fingertip_pos(self, side: ArmSide, wrist_pos: np.ndarray, wrist_quat_xyzw: np.ndarray) -> np.ndarray:
-        return (_pose_to_se3(wrist_pos, wrist_quat_xyzw) @ self.get_T_robot_from_e_star(side))[:3, 3].copy()
+        return (pose_to_se3(wrist_pos, wrist_quat_xyzw) @ self.get_T_robot_from_e_star(side))[:3, 3].copy()
     def validate_action_schema(self, action_dim: int, *, active_arms: tuple[ArmSide, ...], config: SafetyConfig, **_: Any) -> None:
         if _as_strict_int(action_dim, "action_dim") != 20:
             raise ValueError(f"canonical_e_star_20d requires D=20, got D={action_dim}.")
@@ -186,15 +157,15 @@ class CanonicalEStar20DAdapter(ActionAdapter):
             T_re, T_er, i0 = self.get_T_robot_from_e_star(side), self._T_er[side], (0 if side == "left" else 10)
             dT = np.eye(4); dT[:3, :3], dT[:3, 3] = rot6d_col_major_to_rotmat(arr[i0 + 3 : i0 + 9]), arr[i0 : i0 + 3]
             ap, aq = anchor_obs.get_arm_pose(side)
-            T_goal = _pose_to_se3(ap, aq) @ T_re @ dT
+            T_goal = pose_to_se3(ap, aq) @ T_re @ dT
             Tw_raw = T_goal @ T_er
             raw_wp, raw_wq = Tw_raw[:3, 3].copy(), rotmat_to_quat_xyzw(Tw_raw[:3, :3])
             cp, cq = current_obs.get_arm_pose(side)
             pe = None if prev_cmd_poses is None else prev_cmd_poses.get(side)
-            pp, pq = (None, None) if pe is None else (_as_finite_vec(pe[0], 3, "prev_p"), normalize_quat_xyzw(pe[1], name="prev_q"))
+            pp, pq = (None, None) if pe is None else (as_finite_vec(pe[0], 3, "prev_p"), normalize_quat_xyzw(pe[1], name="prev_q"))
             def _solve(T_base: np.ndarray) -> tuple[np.ndarray, np.ndarray, float] | None:
-                Trem = _invert_se3(T_base) @ T_goal
-                rdp, rrv = Trem[:3, 3], _rotmat_to_rotvec(Trem[:3, :3])
+                Trem = invert_se3(T_base) @ T_goal
+                rdp, rrv = Trem[:3, 3], rotmat_to_rotvec(Trem[:3, :3])
                 def _eval(s: float) -> tuple[np.ndarray, np.ndarray]:
                     dTs = np.eye(4); dTs[:3, :3], dTs[:3, 3] = quat_xyzw_to_rotmat(rotvec_to_quat_xyzw(rrv * s)), rdp * s
                     Tw = T_base @ dTs @ T_er
@@ -223,7 +194,7 @@ class CanonicalEStar20DAdapter(ActionAdapter):
                 grid = np.linspace(0.0, s_hi, 65)
                 feas = [k for k, sv in enumerate(grid) if _ok(float(sv))]
                 return None if not feas else _bisect(float(grid[feas[-1]]), float(grid[min(feas[-1] + 1, len(grid) - 1)]))
-            solved = (None if (pp is None or pq is None) else _solve(_pose_to_se3(pp, pq) @ T_re)) or _solve(_pose_to_se3(cp, cq) @ T_re)
+            solved = (None if (pp is None or pq is None) else _solve(pose_to_se3(pp, pq) @ T_re)) or _solve(pose_to_se3(cp, cq) @ T_re)
             if solved is None:
                 raise ValueError(f"canonical_e_star_20d could not find feasible coupled step for {side!r} arm.")
             tp, tq, su = solved
@@ -411,7 +382,7 @@ class SafeMotionExecutor:
                     desired[s] = (np.asarray(v0, dtype=np.float64), np.asarray(v1, dtype=np.float64), g)
                 else:
                     cp, cq = obs.get_arm_pose(s)
-                    desired[s] = (cp + _as_finite_vec(v0, 3, "delta_pos"), quat_mul_xyzw(v1, cq), g)
+                    desired[s] = (cp + as_finite_vec(v0, 3, "delta_pos"), quat_mul_xyzw(v1, cq), g)
             return desired, None, None, None
         if action_semantics not in self._adapters:
             raise ValueError(f"Unsupported action_semantics: {action_semantics!r}")
@@ -612,10 +583,10 @@ class SafeMotionExecutor:
                 )
             if not isinstance(chunk_input, ActionChunkInput):
                 raise TypeError(f"chunk_input must be ActionChunkInput, got {type(chunk_input).__name__}")
-            k_req, hz_val = _as_strict_int(k_exec, "k_exec"), _as_finite_float(hz, "hz")
+            k_req, hz_val = _as_strict_int(k_exec, "k_exec"), as_finite_float(hz, "hz")
             if k_req < 1 or not (HARD_MIN_HZ <= hz_val <= HARD_MAX_HZ):
                 raise ValueError(f"Invalid k_exec={k_req} or hz={hz_val} (allowed [{HARD_MIN_HZ}, {HARD_MAX_HZ}]).")
-            read_to = min(1.0, cfg.obs_max_age_s) if obs_timeout_s is None else _as_finite_float(obs_timeout_s, "obs_timeout_s")
+            read_to = min(1.0, cfg.obs_max_age_s) if obs_timeout_s is None else as_finite_float(obs_timeout_s, "obs_timeout_s")
             if read_to <= 0.0:
                 raise ValueError(f"obs_timeout_s must be > 0, got {read_to}")
             if self._guard.is_estopped or self._guard.epoch != entry_epoch:

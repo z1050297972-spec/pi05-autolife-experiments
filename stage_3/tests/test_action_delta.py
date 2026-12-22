@@ -11,6 +11,17 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
+from common.action import compose_step_deltas_to_chunk_anchored
+from common.contract import (
+    ACTION_20D_NAMES,
+    EXPECTED_ACTION_CHUNK_REPRESENTATION,
+    EXPECTED_ACTION_SEMANTICS,
+    EXPECTED_CHUNK_STATS_SCHEMA,
+    EXPECTED_PARQUET_ACTION_STORAGE,
+    EXPECTED_ROTATION_6D_ORDER,
+    STATE_20D_NAMES,
+)
+from common.geometry import rot6d_col_major_to_rotmat, rotmat_to_rot6d_col_major, so3_orthogonality_metrics
 
 STAGE_3_DIR = Path(__file__).resolve().parents[1]
 STAGE_2_DIR = STAGE_3_DIR.parent / "stage_2"
@@ -23,22 +34,22 @@ from stage_3 import action_delta as s3
 def test_rot6d_col_major_order_gram_schmidt_and_rejections() -> None:
     # 非对称 3D 旋转，明确区分列优先 [R[:,0], R[:,1]] 与行优先 [R[0,:], R[1,:]]
     R = s21.rpy_to_rotmat(0.42, -0.71, 1.33)
-    r6 = s3.rotmat_to_rot6d_col_major(R)
+    r6 = rotmat_to_rot6d_col_major(R)
     assert np.allclose(r6[0:3], R[:, 0], atol=1e-15)
     assert np.allclose(r6[3:6], R[:, 1], atol=1e-15)
     assert not np.allclose(r6[0:3], R[0, :], atol=1e-2)
 
-    R_rec = s3.rot6d_col_major_to_rotmat(r6)
+    R_rec = rot6d_col_major_to_rotmat(r6)
     assert s21.geodesic_angle_deg(R, R_rec) < 1e-12
-    m_clean = s3.so3_orthogonality_metrics(R_rec)
+    m_clean = so3_orthogonality_metrics(R_rec)
     assert m_clean["orthogonality_fro_err"] < 1e-14 and m_clean["det_err"] < 1e-14
 
     # 注入显著非正交预测噪声，Gram-Schmidt 必须拉回严格 SO(3)
     rng = np.random.default_rng(7)
     for _ in range(50):
         noisy = r6 + rng.normal(0.0, 0.15, size=6)
-        R_gs = s3.rot6d_col_major_to_rotmat(noisy)
-        m = s3.so3_orthogonality_metrics(R_gs)
+        R_gs = rot6d_col_major_to_rotmat(noisy)
+        m = so3_orthogonality_metrics(R_gs)
         assert m["orthogonality_fro_err"] < 1e-14
         assert m["det_err"] < 1e-14
 
@@ -55,15 +66,15 @@ def test_rot6d_col_major_order_gram_schmidt_and_rejections() -> None:
         [1.0, 0.0, 0.0],
     ]:
         with pytest.raises(ValueError):
-            s3.rot6d_col_major_to_rotmat(bad)
+            rot6d_col_major_to_rotmat(bad)
 
     # 小尺度正交与合法小夹角输入仍须收敛到严格 SO(3)
     for ok_vec in (
         [1e-6, 0.0, 0.0, 0.0, 1e-6, 0.0],
         [1.0, 0.0, 0.0, 1.0, 1e-7, 0.0],
     ):
-        R_ok = s3.rot6d_col_major_to_rotmat(ok_vec)
-        m_ok = s3.so3_orthogonality_metrics(R_ok)
+        R_ok = rot6d_col_major_to_rotmat(ok_vec)
+        m_ok = so3_orthogonality_metrics(R_ok)
         assert m_ok["orthogonality_fro_err"] < 1e-13
         assert m_ok["det_err"] < 1e-13
 
@@ -95,7 +106,7 @@ def test_gripper_normalization_and_absolute_passthrough() -> None:
         s23.delta_se3_from_axis_angle((0, 0, 1), -5.0, (0.0, -0.01, 0.0)),
         0.91,
     )
-    comp = s3.compose_step_deltas_to_chunk_anchored(np.vstack([step_a, step_b]))
+    comp = compose_step_deltas_to_chunk_anchored(np.vstack([step_a, step_b]))
     assert math.isclose(comp[0, 9], 0.35, abs_tol=1e-15)
     assert math.isclose(comp[1, 9], 0.48, abs_tol=1e-15)
     assert math.isclose(comp[0, 19], 0.72, abs_tol=1e-15)
@@ -168,9 +179,9 @@ def test_scheme_a_roundtrip_batched_compose_and_tail_hold(monkeypatch: pytest.Mo
     steps = s3.encode_trajectory_step_actions_20d(Tl, gl, Tr, gr)
     w1 = steps[10:35]
     w2 = steps[[min(L - 10 + k, L - 1) for k in range(25)]]
-    batched = s3.compose_step_deltas_to_chunk_anchored(np.stack([w1, w2], axis=0))
-    assert np.allclose(batched[0], s3.compose_step_deltas_to_chunk_anchored(w1), atol=1e-14)
-    assert np.allclose(batched[1], s3.compose_step_deltas_to_chunk_anchored(w2), atol=1e-14)
+    batched = compose_step_deltas_to_chunk_anchored(np.stack([w1, w2], axis=0))
+    assert np.allclose(batched[0], compose_step_deltas_to_chunk_anchored(w1), atol=1e-14)
+    assert np.allclose(batched[1], compose_step_deltas_to_chunk_anchored(w2), atol=1e-14)
     # 末段 repeat-last-frame 后的所有补帧位置/姿态必须严格冻结不变
     for k in range(10, 25):
         assert np.allclose(batched[1, k], batched[1, 9], atol=1e-14)
@@ -186,7 +197,7 @@ def test_scheme_a_roundtrip_batched_compose_and_tail_hold(monkeypatch: pytest.Mo
     bad_nan = steps[0:2].copy()
     bad_nan[0, 0] = float("nan")
     with pytest.raises(ValueError):
-        s3.compose_step_deltas_to_chunk_anchored(bad_nan)
+        compose_step_deltas_to_chunk_anchored(bad_nan)
     with pytest.raises(ValueError):
         s3.decompose_chunk_anchored_to_step_deltas(bad_nan)
 
@@ -374,7 +385,7 @@ def _write_synthetic_lerobot_dataset(
         actions = mutate_actions(actions.copy())
 
     chunks = [
-        s3.compose_step_deltas_to_chunk_anchored(actions[[min(t0 + k, ep_len - 1) for k in range(chunk_size)]]).astype(
+        compose_step_deltas_to_chunk_anchored(actions[[min(t0 + k, ep_len - 1) for k in range(chunk_size)]]).astype(
             np.float32
         )
         for t0 in range(ep_len)
@@ -396,14 +407,14 @@ def _write_synthetic_lerobot_dataset(
     state_feat: dict[str, object] = {
         "dtype": "float32",
         "shape": [20],
-        "names": list(info_state_names or s3.STATE_20D_NAMES),
+        "names": list(info_state_names or STATE_20D_NAMES),
     }
     if state_feat_overrides:
         state_feat.update(state_feat_overrides)
     action_feat: dict[str, object] = {
         "dtype": "float32",
         "shape": [20],
-        "names": list(s3.ACTION_20D_NAMES),
+        "names": list(ACTION_20D_NAMES),
     }
     if action_feat_overrides:
         action_feat.update(action_feat_overrides)
@@ -421,10 +432,10 @@ def _write_synthetic_lerobot_dataset(
         info.update(info_overrides)
     deploy_meta: dict[str, object] = {
         "schema_version": "1.0",
-        "action_semantics": s3.EXPECTED_ACTION_SEMANTICS,
-        "action_chunk_representation": s3.EXPECTED_ACTION_CHUNK_REPRESENTATION,
-        "parquet_action_storage": s3.EXPECTED_PARQUET_ACTION_STORAGE,
-        "rotation_6d_order": s3.EXPECTED_ROTATION_6D_ORDER,
+        "action_semantics": EXPECTED_ACTION_SEMANTICS,
+        "action_chunk_representation": EXPECTED_ACTION_CHUNK_REPRESENTATION,
+        "parquet_action_storage": EXPECTED_PARQUET_ACTION_STORAGE,
+        "rotation_6d_order": EXPECTED_ROTATION_6D_ORDER,
         "state_dim": 20,
         "action_dim": 20,
         "chunk_size": chunk_size,
@@ -433,12 +444,12 @@ def _write_synthetic_lerobot_dataset(
         deploy_meta.update(deploy_meta_overrides)
 
     stats_meta: dict[str, object] = {
-        "schema": s3.EXPECTED_CHUNK_STATS_SCHEMA,
+        "schema": EXPECTED_CHUNK_STATS_SCHEMA,
         "chunk_size": chunk_size,
-        "action_chunk_representation": s3.EXPECTED_ACTION_CHUNK_REPRESENTATION,
+        "action_chunk_representation": EXPECTED_ACTION_CHUNK_REPRESENTATION,
         "state_dim": 20,
         "action_dim": 20,
-        "rotation_6d_order": s3.EXPECTED_ROTATION_6D_ORDER,
+        "rotation_6d_order": EXPECTED_ROTATION_6D_ORDER,
         "num_segments": 1,
         "num_state_frames": ep_len,
         "num_chunk_action_samples": int(flat.shape[0]),

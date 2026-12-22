@@ -11,6 +11,14 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
+from common.contract import (
+    EXPECTED_ACTION_CHUNK_REPRESENTATION,
+    EXPECTED_ACTION_SEMANTICS,
+    EXPECTED_CHUNK_STATS_SCHEMA,
+    EXPECTED_PARQUET_ACTION_STORAGE,
+    EXPECTED_ROTATION_6D_ORDER,
+)
+from common.geometry import so3_orthogonality_metrics
 
 STAGE_4_DIR = Path(__file__).resolve().parents[1]
 
@@ -31,7 +39,7 @@ def test_autolife_head_camera_optical_axes_and_live_snapshot(
     # 校验 R_LINK_FROM_OPTICAL 严格等于 R_z(+90 deg) 且为合法 SO(3)
     R_z90 = s21.rpy_to_rotmat(0.0, 0.0, math.radians(90.0))
     assert s21.geodesic_angle_deg(s4.R_LINK_FROM_OPTICAL, R_z90) < 1e-12
-    orth = s3.so3_orthogonality_metrics(s4.R_LINK_FROM_OPTICAL)
+    orth = so3_orthogonality_metrics(s4.R_LINK_FROM_OPTICAL)
     assert orth["orthogonality_fro_err"] < 1e-14
     assert orth["det_err"] < 1e-14
 
@@ -615,14 +623,14 @@ def _write_synthetic_stage4_dataset(
 
     deploy_meta: dict[str, object] = {
         "schema_version": "1.0",
-        "action_semantics": s3.EXPECTED_ACTION_SEMANTICS,
-        "action_chunk_representation": s3.EXPECTED_ACTION_CHUNK_REPRESENTATION,
-        "parquet_action_storage": s3.EXPECTED_PARQUET_ACTION_STORAGE,
+        "action_semantics": EXPECTED_ACTION_SEMANTICS,
+        "action_chunk_representation": EXPECTED_ACTION_CHUNK_REPRESENTATION,
+        "parquet_action_storage": EXPECTED_PARQUET_ACTION_STORAGE,
         "expected_state_format": s4.EXPECTED_STATE_FORMAT_BY_MODE["umi_ego" if mode == "umi_ego" else "umi"],
         "mode": mode,
         "state_dim": 20,
         "action_dim": 20,
-        "rotation_6d_order": s3.EXPECTED_ROTATION_6D_ORDER,
+        "rotation_6d_order": EXPECTED_ROTATION_6D_ORDER,
         "chunk_size": 50,
         "camera_feature_map": cam_map,
     }
@@ -630,12 +638,12 @@ def _write_synthetic_stage4_dataset(
         deploy_meta.update(deploy_meta_overrides)
 
     stats_meta: dict[str, object] = {
-        "schema": s3.EXPECTED_CHUNK_STATS_SCHEMA,
+        "schema": EXPECTED_CHUNK_STATS_SCHEMA,
         "chunk_size": 50,
-        "action_chunk_representation": s3.EXPECTED_ACTION_CHUNK_REPRESENTATION,
+        "action_chunk_representation": EXPECTED_ACTION_CHUNK_REPRESENTATION,
         "state_dim": 20,
         "action_dim": 20,
-        "rotation_6d_order": s3.EXPECTED_ROTATION_6D_ORDER,
+        "rotation_6d_order": EXPECTED_ROTATION_6D_ORDER,
         "num_segments": n_unique_eps,
         "num_state_frames": ep_len,
         "num_chunk_action_samples": ep_len * 50,

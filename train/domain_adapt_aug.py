@@ -20,9 +20,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-HEAD_CAM_KEY = "observation.images.base_0_rgb"
-LEFT_WRIST_CAM_KEY = "observation.images.left_wrist_0_rgb"
-RIGHT_WRIST_CAM_KEY = "observation.images.right_wrist_0_rgb"
+from common.contract import HEAD_CAM_KEY, LEFT_WRIST_CAM_KEY, RIGHT_WRIST_CAM_KEY
+from common.geometry import rot6d_col_major_to_rotmat, rotmat_to_rot6d_col_major, rpy_to_rotmat
 
 
 @dataclass(frozen=True)
@@ -172,33 +171,6 @@ def expand_state_stats_for_domain_adapt(
             if "max" in out:
                 out["max"][rsl] = np.clip(out["max"][rsl] + pad, -1.0, 1.0)
     return out
-
-
-def _euler_xyz_matrix(rx_deg: float, ry_deg: float, rz_deg: float) -> np.ndarray:
-    rx, ry, rz = math.radians(rx_deg), math.radians(ry_deg), math.radians(rz_deg)
-    cx, sx = math.cos(rx), math.sin(rx)
-    cy, sy = math.cos(ry), math.sin(ry)
-    cz, sz = math.cos(rz), math.sin(rz)
-    Rx = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]], dtype=np.float64)
-    Ry = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=np.float64)
-    Rz = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-    return Rz @ Ry @ Rx
-
-
-def _rot6d_col_major_to_mat(r6: np.ndarray) -> np.ndarray:
-    c0 = r6[0:3].astype(np.float64)
-    c1 = r6[3:6].astype(np.float64)
-    n0 = np.linalg.norm(c0)
-    u0 = c0 / n0 if n0 > 1e-12 else np.array([1.0, 0.0, 0.0], dtype=np.float64)
-    c1_orth = c1 - float(np.dot(u0, c1)) * u0
-    n1 = np.linalg.norm(c1_orth)
-    u1 = c1_orth / n1 if n1 > 1e-12 else np.array([0.0, 1.0, 0.0], dtype=np.float64)
-    u2 = np.cross(u0, u1)
-    return np.column_stack((u0, u1, u2))
-
-
-def _mat_to_rot6d_col_major(R: np.ndarray) -> np.ndarray:
-    return np.concatenate((R[:, 0], R[:, 1]), axis=0)
 
 
 def _affine_crop_rotate_chw(
@@ -392,15 +364,13 @@ def apply_autolife_domain_adapt_sample(
                     st_np[19] = float(np.clip(st_np[19] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
             else:
                 if float(g.random()) < cfg.state_rot_prob:
-                    dR = _euler_xyz_matrix(
-                        float(g.uniform(-cfg.state_rot_deg_xyz[0], cfg.state_rot_deg_xyz[0])),
-                        float(g.uniform(-cfg.state_rot_deg_xyz[1], cfg.state_rot_deg_xyz[1])),
-                        float(g.uniform(-cfg.state_rot_deg_xyz[2], cfg.state_rot_deg_xyz[2])),
+                    dR = rpy_to_rotmat(
+                        *(math.radians(float(g.uniform(-lim, lim))) for lim in cfg.state_rot_deg_xyz[:3])
                     )
                     for offset in (0, 10):
                         st_np[offset : offset + 3] = dR @ st_np[offset : offset + 3]
-                        R_cur = _rot6d_col_major_to_mat(st_np[offset + 3 : offset + 9])
-                        st_np[offset + 3 : offset + 9] = _mat_to_rot6d_col_major(dR @ R_cur)
+                        R_cur = rot6d_col_major_to_rotmat(st_np[offset + 3 : offset + 9])
+                        st_np[offset + 3 : offset + 9] = rotmat_to_rot6d_col_major(dR @ R_cur)
 
                 if cfg.state_xyz_dropout_prob > 0.0 and float(g.random()) < cfg.state_xyz_dropout_prob:
                     st_np[0:3] = np.asarray(cfg.state_xyz_dropout_left_m, dtype=np.float64)

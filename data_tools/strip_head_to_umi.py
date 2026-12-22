@@ -51,18 +51,25 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-HEAD_CAM_KEY = "observation.images.base_0_rgb"
-LEFT_WRIST_CAM_KEY = "observation.images.left_wrist_0_rgb"
-RIGHT_WRIST_CAM_KEY = "observation.images.right_wrist_0_rgb"
-HEAD_RAW_CHANNEL = "camera/color/pikaDepthCamera_h"
-LEFT_RAW_CHANNEL = "camera/color/pikaDepthCamera_l"
-RIGHT_RAW_CHANNEL = "camera/color/pikaDepthCamera_r"
+if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-EXPECTED_ROT6D_ORDER = "column_major_r00_r10_r20_r01_r11_r21"
-EXPECTED_ACTION_SEMANTICS = "canonical_e_star_20d"
-EXPECTED_ACTION_CHUNK_REP = "chunk_anchored_se3"
-EXPECTED_PARQUET_STORAGE = "step_delta_e_star_20d_composable_to_chunk_anchored"
-EXPECTED_CHUNK_STATS_SCHEMA = "pika_pi05_chunk_anchored_stats_v1"
+from common.action import compose_step_deltas_to_chunk_anchored
+from common.contract import (
+    EXPECTED_ACTION_CHUNK_REPRESENTATION,
+    EXPECTED_ACTION_SEMANTICS,
+    EXPECTED_CHUNK_STATS_SCHEMA,
+    EXPECTED_PARQUET_ACTION_STORAGE,
+    EXPECTED_ROTATION_6D_ORDER,
+    HEAD_CAM_KEY,
+    HEAD_RAW_CHANNEL,
+    LEFT_RAW_CHANNEL,
+    LEFT_WRIST_CAM_KEY,
+    RIGHT_RAW_CHANNEL,
+    RIGHT_WRIST_CAM_KEY,
+)
+from common.geometry import geodesic_angle_deg_batch, rot6d_col_major_to_rotmat_batch
+
 
 IDENTITY_POSE9D_F32 = np.array(
     [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=np.float32
@@ -94,102 +101,6 @@ ALL_STAT_KEYS: tuple[str, ...] = (
     "q90",
     "q99",
 )
-
-
-# ---------------------------------------------------------------------------
-# Pure-NumPy SE(3) & Column-Major 6D Rotation Primitives
-# ---------------------------------------------------------------------------
-
-
-def rot6d_col_major_to_rotmat_batch(
-    rot6d: np.ndarray, *, input_ortho_tol: float = 1e-3
-) -> np.ndarray:
-    """Convert ``(..., 6)`` column-major rot6d ``[c0, c1]`` to proper ``SO(3)`` matrices.
-
-    Uses scale-invariant 2-pass Gram-Schmidt orthonormalization + cross product,
-    and rejects non-finite, degenerate, or severely non-orthonormal inputs.
-    """
-    arr = np.asarray(rot6d, dtype=np.float64)
-    if arr.shape[-1] != 6:
-        raise ValueError(f"Expected last dim 6 for rot6d, got shape={arr.shape}")
-    if not np.all(np.isfinite(arr)):
-        raise ValueError("Non-finite values detected in rot6d array.")
-
-    c0_raw = arr[..., 0:3]
-    c1_raw = arr[..., 3:6]
-    n0 = np.linalg.norm(c0_raw, axis=-1, keepdims=True)
-    n1 = np.linalg.norm(c1_raw, axis=-1, keepdims=True)
-    if np.any(n0 < 1e-6) or np.any(n1 < 1e-6):
-        raise ValueError("Degenerate near-zero column in rot6d input.")
-
-    # Fail-fast if raw input columns deviate noticeably from unit/orthogonal vectors
-    c0_unit_check = c0_raw / n0
-    c1_unit_check = c1_raw / n1
-    dot_raw = np.abs(np.sum(c0_unit_check * c1_unit_check, axis=-1))
-    norm_err = np.maximum(np.abs(n0[..., 0] - 1.0), np.abs(n1[..., 0] - 1.0))
-    if np.any(norm_err > input_ortho_tol) or np.any(dot_raw > input_ortho_tol):
-        raise ValueError(
-            f"Input rot6d violates orthonormality tolerance ({input_ortho_tol}): "
-            f"max_norm_err={float(np.max(norm_err)):.3e}, max_dot={float(np.max(dot_raw)):.3e}"
-        )
-
-    # 2-pass Gram-Schmidt (matches Stage 3 & pika_to_lerobot_pi05.py)
-    b0 = c0_raw / n0
-    v1 = c1_raw - np.sum(b0 * c1_raw, axis=-1, keepdims=True) * b0
-    nv1 = np.linalg.norm(v1, axis=-1, keepdims=True)
-    if np.any(nv1 < 1e-6):
-        raise ValueError("Collinear columns in rot6d input.")
-    b1 = v1 / nv1
-    v1 = b1 - np.sum(b0 * b1, axis=-1, keepdims=True) * b0
-    nv1 = np.linalg.norm(v1, axis=-1, keepdims=True)
-    if np.any(nv1 < 1e-6):
-        raise ValueError("Degenerate second Gram-Schmidt pass in rot6d input.")
-    b1 = v1 / nv1
-    b2 = np.cross(b0, b1)
-
-    R = np.stack([b0, b1, b2], axis=-1)  # (..., 3, 3)
-    # Verify proper SO(3)
-    eye3 = np.eye(3, dtype=np.float64)
-    ortho_err = np.linalg.norm(np.matmul(np.swapaxes(R, -1, -2), R) - eye3, axis=(-2, -1))
-    dets = np.linalg.det(R)
-    if np.any(ortho_err > 1e-10) or np.any(np.abs(dets - 1.0) > 1e-10):
-        raise ValueError(
-            f"Orthonormalized rot6d failed SO(3) check: "
-            f"max_ortho_err={float(np.max(ortho_err)):.3e}, min_det={float(np.min(dets)):.6f}"
-        )
-    return R
-
-
-def so3_geodesic_deg_batch(R_a: np.ndarray, R_b: np.ndarray) -> np.ndarray:
-    """Compute geodesic rotation angle in degrees between batches of SO(3) matrices."""
-    R_rel = np.matmul(np.swapaxes(R_a, -1, -2), R_b)
-    tr = R_rel[..., 0, 0] + R_rel[..., 1, 1] + R_rel[..., 2, 2]
-    cos_val = np.clip((tr - 1.0) * 0.5, -1.0, 1.0)
-    return np.degrees(np.arccos(cos_val))
-
-
-def compose_step_deltas_to_chunk_anchored(step_actions: np.ndarray) -> np.ndarray:
-    """Compose ``(H, 20)`` step-deltas ``Delta_T(t -> t+1)`` into chunk-anchored
-    ``Delta_T(t0 -> t0+k+1)`` on SE(3), keeping absolute grippers untouched.
-    """
-    arr = np.asarray(step_actions, dtype=np.float64)
-    if arr.ndim != 2 or arr.shape[1] != 20 or arr.shape[0] < 1:
-        raise ValueError(f"Expected (H, 20) step_actions, got shape={arr.shape}")
-    H = arr.shape[0]
-    out = np.empty((H, 20), dtype=np.float64)
-    for offset in (0, 10):
-        dp_all = arr[:, offset : offset + 3]
-        dR_all = rot6d_col_major_to_rotmat_batch(arr[:, offset + 3 : offset + 9])
-        cur_R = np.eye(3, dtype=np.float64)
-        cur_p = np.zeros(3, dtype=np.float64)
-        for k in range(H):
-            cur_p = cur_p + cur_R @ dp_all[k]
-            cur_R = cur_R @ dR_all[k]
-            out[k, offset : offset + 3] = cur_p
-            out[k, offset + 3 : offset + 6] = cur_R[:, 0]
-            out[k, offset + 6 : offset + 9] = cur_R[:, 1]
-            out[k, offset + 9] = arr[k, offset + 9]
-    return out
 
 
 def transform_state_umi_ego_to_umi(states_ego: np.ndarray) -> np.ndarray:
@@ -369,7 +280,7 @@ def compute_chunk_anchored_stats_from_episodes(
                 R_c = rot6d_col_major_to_rotmat_batch(composed[:, offset + 3 : offset + 9])
                 R_r = rot6d_col_major_to_rotmat_batch(ref_chunk[:, offset + 3 : offset + 9])
                 max_compose_rot_err_deg = max(
-                    max_compose_rot_err_deg, float(np.max(so3_geodesic_deg_batch(R_c, R_r)))
+                    max_compose_rot_err_deg, float(np.max(geodesic_angle_deg_batch(R_c, R_r)))
                 )
 
         all_states.append(states_f32.astype(np.float64))
@@ -391,10 +302,10 @@ def compute_chunk_anchored_stats_from_episodes(
         "_meta": {
             "schema": EXPECTED_CHUNK_STATS_SCHEMA,
             "chunk_size": int(chunk_size),
-            "action_chunk_representation": EXPECTED_ACTION_CHUNK_REP,
+            "action_chunk_representation": EXPECTED_ACTION_CHUNK_REPRESENTATION,
             "state_dim": 20,
             "action_dim": 20,
-            "rotation_6d_order": EXPECTED_ROT6D_ORDER,
+            "rotation_6d_order": EXPECTED_ROTATION_6D_ORDER,
             "num_segments": len(episodes_data),
             "num_state_frames": int(states_cat.shape[0]),
             "num_chunk_action_samples": int(actions_cat.shape[0]),
@@ -449,7 +360,7 @@ def verify_episode_geometric_invariants(
             R_pred = np.matmul(dR_L_T, R_mid)
 
             pos_err = float(np.max(np.linalg.norm(p_pred - p_H[1:], axis=-1)))
-            rot_err = float(np.max(so3_geodesic_deg_batch(R_pred, R_H[1:])))
+            rot_err = float(np.max(geodesic_angle_deg_batch(R_pred, R_H[1:])))
             max_pos_err_m = max(max_pos_err_m, pos_err)
             max_rot_err_deg = max(max_rot_err_deg, rot_err)
             total_transitions += L - 1
@@ -463,7 +374,7 @@ def verify_episode_geometric_invariants(
         for off in (0, 10):
             t_pos = float(np.linalg.norm(term_act[off : off + 3]))
             t_R = rot6d_col_major_to_rotmat_batch(term_act[off + 3 : off + 9])
-            t_rot = float(so3_geodesic_deg_batch(t_R, np.eye(3, dtype=np.float64)))
+            t_rot = float(geodesic_angle_deg_batch(t_R, np.eye(3, dtype=np.float64)))
             max_term_pos_err_m = max(max_term_pos_err_m, t_pos)
             max_term_rot_err_deg = max(max_term_rot_err_deg, t_rot)
         max_grip_err = max(
@@ -672,15 +583,15 @@ def strip_umi_ego_dataset_to_umi(
         )
     if src_deploy.get("action_semantics") != EXPECTED_ACTION_SEMANTICS:
         raise ValueError(f"Unsupported action_semantics: {src_deploy.get('action_semantics')!r}")
-    if src_deploy.get("action_chunk_representation") != EXPECTED_ACTION_CHUNK_REP:
+    if src_deploy.get("action_chunk_representation") != EXPECTED_ACTION_CHUNK_REPRESENTATION:
         raise ValueError(
             f"Unsupported action_chunk_representation: {src_deploy.get('action_chunk_representation')!r}"
         )
-    if src_deploy.get("parquet_action_storage") != EXPECTED_PARQUET_STORAGE:
+    if src_deploy.get("parquet_action_storage") != EXPECTED_PARQUET_ACTION_STORAGE:
         raise ValueError(
             f"Unsupported parquet_action_storage: {src_deploy.get('parquet_action_storage')!r}"
         )
-    if src_deploy.get("rotation_6d_order") != EXPECTED_ROT6D_ORDER:
+    if src_deploy.get("rotation_6d_order") != EXPECTED_ROTATION_6D_ORDER:
         raise ValueError(f"Unsupported rotation_6d_order: {src_deploy.get('rotation_6d_order')!r}")
     if int(src_deploy.get("state_dim", -1)) != 20 or int(src_deploy.get("action_dim", -1)) != 20:
         raise ValueError("Source dataset must have 20D state and 20D action.")

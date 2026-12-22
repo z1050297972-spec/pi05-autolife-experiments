@@ -10,7 +10,14 @@ from typing import Any
 
 import numpy as np
 
-from common.geometry import axis_angle_to_rotmat, rotmat_to_rotvec, rpy_to_rotmat, validate_rotation_matrix
+from common.geometry import axis_angle_to_rotmat, rpy_to_rotmat, validate_rotation_matrix
+from stage_2.canonical_frames import (
+    R_PIKA_FROM_CANONICAL,
+    _geodesic_angle_deg_unchecked,
+    _rotmat_to_rotvec,
+    get_pika_canonical_rotation,
+    rotmat_to_rpy_deg,
+)
 
 # Pika Sense 正面腕部 D405 相机光学系 C_w (+X右, +Y下, +Z前) -> 规范朝向 E* (+X前, +Y左, +Z上)
 # 按列排成 R_{E* <- C_w}：+X_c=-Y_E, +Y_c=-Z_E, +Z_c=+X_E
@@ -128,7 +135,7 @@ def _load_pose_json(path: Path) -> tuple[np.ndarray, np.ndarray]:
 
 def _slerp_rotmat(R0: np.ndarray, R1: np.ndarray, alpha: float) -> np.ndarray:
     """在 SO(3) 上沿最短测地线将 R0 插值到 R1（alpha in [0, 1]）。"""
-    rvec = rotmat_to_rotvec(R0.T @ R1)
+    rvec = _rotmat_to_rotvec(R0.T @ R1)
     angle = float(np.linalg.norm(rvec))
     if angle < 1e-12:
         return R0.copy()
@@ -161,10 +168,8 @@ def solve_axxb_rotation_pairs(
     Park-Martin 可观测性定理：至少 2 根非平行旋转轴（即奇异值 sv[1] >= min_second_singular_value）
     即可唯一确定 X ∈ SO(3)，无需过度要求 3 轴全激励。
     """
-    from stage_2 import orientation as s21
-
     R_cand = (
-        s21.R_PIKA_FROM_CANONICAL.copy()
+        R_PIKA_FROM_CANONICAL.copy()
         if candidate_R_pika_from_canonical is None
         else validate_rotation_matrix(candidate_R_pika_from_canonical)
     )
@@ -172,13 +177,13 @@ def solve_axxb_rotation_pairs(
         raise ValueError(f"Need at least 4 rotation pairs for AX=XB verification, got {len(pairs_AB)}.")
 
     validated_pairs = [(validate_rotation_matrix(RA), validate_rotation_matrix(RB)) for RA, RB in pairs_AB]
-    WA = np.array([rotmat_to_rotvec(RA) for RA, _ in validated_pairs], dtype=np.float64)
-    WB = np.array([rotmat_to_rotvec(RB) for _, RB in validated_pairs], dtype=np.float64)
+    WA = np.array([_rotmat_to_rotvec(RA) for RA, _ in validated_pairs], dtype=np.float64)
+    WB = np.array([_rotmat_to_rotvec(RB) for _, RB in validated_pairs], dtype=np.float64)
 
     X = _solve_park_martin_X(WA, WB)
     keep = np.ones(len(validated_pairs), dtype=bool)
     for _ in range(3):
-        errs = np.array([s21._geodesic_angle_deg_unchecked(RA @ X, X @ RB) for RA, RB in validated_pairs])
+        errs = np.array([_geodesic_angle_deg_unchecked(RA @ X, X @ RB) for RA, RB in validated_pairs])
         thr = max(2.5, float(np.median(errs)) * 2.0)
         new_keep = errs < thr
         if int(new_keep.sum()) < 4:
@@ -188,7 +193,7 @@ def solve_axxb_rotation_pairs(
 
     WA_in = WA[keep]
     WB_in = WB[keep]
-    errs_in = np.array([s21._geodesic_angle_deg_unchecked(RA @ X, X @ RB) for (RA, RB), k in zip(validated_pairs, keep) if k])
+    errs_in = np.array([_geodesic_angle_deg_unchecked(RA @ X, X @ RB) for (RA, RB), k in zip(validated_pairs, keep) if k])
     med_res = float(np.median(errs_in))
     p90_res = float(np.percentile(errs_in, 90))
     sv_A = np.linalg.svd(WA_in, compute_uv=False)
@@ -218,7 +223,7 @@ def solve_axxb_rotation_pairs(
             and len(sv_Bb) >= 2
             and min(float(sv_Aa[1]), float(sv_Ba[1]), float(sv_Ab[1]), float(sv_Bb[1])) >= 0.05
         ):
-            return s21._geodesic_angle_deg_unchecked(
+            return _geodesic_angle_deg_unchecked(
                 _solve_park_martin_X(wa_a, wb_a),
                 _solve_park_martin_X(wa_b, wb_b),
             )
@@ -231,11 +236,11 @@ def solve_axxb_rotation_pairs(
     split_half_diff: float | None = max(evaluated_splits) if evaluated_splits else None
 
     R_pika_from_E_meas = X @ R_CANONICAL_FROM_WRIST_OPTICAL.T
-    cand_err_deg = s21._geodesic_angle_deg_unchecked(R_pika_from_E_meas, R_cand)
-    r_err, p_err, y_err = s21.rotmat_to_rpy_deg(R_cand.T @ R_pika_from_E_meas)
+    cand_err_deg = _geodesic_angle_deg_unchecked(R_pika_from_E_meas, R_cand)
+    r_err, p_err, y_err = rotmat_to_rpy_deg(R_cand.T @ R_pika_from_E_meas)
 
     perm_scores = sorted(
-        ((s21._geodesic_angle_deg_unchecked(R_pika_from_E_meas, M), nm) for nm, M in _octahedral_signed_permutations()),
+        ((_geodesic_angle_deg_unchecked(R_pika_from_E_meas, M), nm) for nm, M in _octahedral_signed_permutations()),
         key=lambda item: item[0],
     )
     best_perm_err, best_perm_name = perm_scores[0]
@@ -333,10 +338,9 @@ def verify_pika_wrist_handeye_axxb(
     3) 完全不依赖 pika_h 头盔定位器与 ego_extrinsics.yaml，并假设 D405 光学系与 Pika 夹爪正前/左/上对齐。
     """
     import cv2
-    from stage_2 import orientation as s21
 
     R_cand = (
-        s21.R_PIKA_FROM_CANONICAL.copy()
+        R_PIKA_FROM_CANONICAL.copy()
         if candidate_R_pika_from_canonical is None
         else validate_rotation_matrix(candidate_R_pika_from_canonical)
     )
@@ -411,7 +415,7 @@ def verify_pika_wrist_handeye_axxb(
                         break
                     kp2, des2, _, R2 = cache[j]
                     R_A = R1.T @ R2
-                    ang_A = s21._geodesic_angle_deg_unchecked(np.eye(3), R_A)
+                    ang_A = _geodesic_angle_deg_unchecked(np.eye(3), R_A)
                     if ang_A < min_rot_deg or ang_A > max_rot_deg:
                         continue
                     matches = bf.match(des1, des2)
@@ -462,7 +466,7 @@ def verify_pika_wrist_handeye_axxb(
                         continue
                     R21, _ = cv2.Rodrigues(rvec)
                     R_B = R21.T
-                    ang_B = s21._geodesic_angle_deg_unchecked(np.eye(3), R_B)
+                    ang_B = _geodesic_angle_deg_unchecked(np.eye(3), R_B)
                     if abs(ang_A - ang_B) > 1.5:
                         continue
                     pairs_AB.append((R_A, R_B))
@@ -511,8 +515,6 @@ def verify_pika_static_axes(
     注意：本诊断仅展示样本中各规范轴向的主导平移区间与对应 RGB 首尾画面，
     不单独作为 R_{pika <- E*} 的唯一物理证明（独立证明由 verify_pika_wrist_handeye_axxb 提供）。
     """
-    from stage_2 import orientation as s21
-
     if window_step < 1:
         raise ValueError(f"window_step must be >= 1, got {window_step}.")
     if not (math.isfinite(min_disp_m) and min_disp_m > 0.0):
@@ -543,7 +545,7 @@ def verify_pika_static_axes(
         "window_sample_count": window_step + 1,
         "min_disp_m": min_disp_m,
         "max_rot_drift_deg": max_rot_drift_deg,
-        "R_pika_from_canonical": s21.R_PIKA_FROM_CANONICAL.tolist(),
+        "R_pika_from_canonical": R_PIKA_FROM_CANONICAL.tolist(),
         "arms": {},
     }
 
@@ -551,7 +553,7 @@ def verify_pika_static_axes(
         ("left", "localization/pose/pika_l", "camera/color/pikaDepthCamera_l"),
         ("right", "localization/pose/pika_r", "camera/color/pikaDepthCamera_r"),
     ):
-        R_pe = s21.get_pika_canonical_rotation(side)
+        R_pe = get_pika_canonical_rotation(side)
         best_raw: dict[str, tuple[float, dict[str, Any]] | None] = {a[0]: None for a in axis_specs}
         all_z_dots: list[float] = []
 
@@ -576,10 +578,10 @@ def verify_pika_static_axes(
                     continue
                 mid = (i + j) // 2
                 # 使用无重复校验的高速测地夹角（输入矩阵在读取阶段已一次性构造/校验完毕）
-                end_to_end_drift = s21._geodesic_angle_deg_unchecked(Rs_E[i], Rs_E[j])
+                end_to_end_drift = _geodesic_angle_deg_unchecked(Rs_E[i], Rs_E[j])
                 if end_to_end_drift > max_rot_drift_deg:
                     continue
-                max_mid_drift = max(s21._geodesic_angle_deg_unchecked(Rs_E[k], Rs_E[mid]) for k in range(i, j + 1))
+                max_mid_drift = max(_geodesic_angle_deg_unchecked(Rs_E[k], Rs_E[mid]) for k in range(i, j + 1))
                 if max_mid_drift > max_rot_drift_deg:
                     continue
                 dp_E = Rs_E[mid].T @ dp_w

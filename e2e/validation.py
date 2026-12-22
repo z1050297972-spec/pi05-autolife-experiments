@@ -91,7 +91,7 @@ def parse_finite_vec(value: Any, length: int, name: str) -> np.ndarray:
 
 
 def validate_se3_matrix(T: Any, name: str) -> np.ndarray:
-    """严格校验 4x4 有限刚体变换矩阵 SE(3)（拦截混杂 bool / NaN / Inf / 非正交矩阵）。"""
+    """严格校验 4x4 有限刚体变换矩阵 SE(3)（拦截 bool / 字符串 / 复数 / MaskedArray / NaN / Inf / 非正交矩阵）。"""
     if isinstance(T, np.ma.MaskedArray):
         raise ValueError(f"{name} must not be a MaskedArray.")
     out = as_float_array(T, (4, 4), name)

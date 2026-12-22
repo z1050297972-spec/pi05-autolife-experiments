@@ -220,6 +220,96 @@ class TestSchemeATrainingWrapper(unittest.TestCase):
                 self.assertEqual(saved_meta["expected_state_format"], "canonical_c_e_star_20d")
                 self.assertEqual(saved_meta["step"], 100)
 
+    def test_analytic_se3_ground_truth_and_sign_flip_mutation_detection(self) -> None:
+        """P2-03: 固定解析 SE(3) 真值校验 + 左臂 X 符号翻转变异必须被独立校验立即检出。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = _make_valid_meta_dir(Path(td) / "analytic_ds", chunk_size=4)
+            bundle = sa_metadata.load_and_validate_scheme_a_metadata(root, expected_chunk_size=4)
+
+            # 构造 4 步已知解析步增量（左右臂均有非零平移、90° 旋转与独立夹爪开度；第 4 步为 I_4 尾帧保持）：
+            # 左臂：
+            #   step 0: t=[0.10, 0, 0], R=Rz(+90°), g=0.25 -> T_cum=[0.10, 0, 0], Rz(+90°)
+            #   step 1: t=[0.20, 0, 0.05] (局部 +X 经 Rz(+90°) 变为基帧 +Y!), R=Rx(+90°), g=0.60
+            #           -> p=[0.10, 0.20, 0.05], R=Rz(+90°)@Rx(+90°): c0=[0,1,0], c1=[0,0,1]
+            #   step 2: t=[0, 0.30, 0] (局部 +Y 经 R_cum[1] 变为基帧 +Z!), R=I_3, g=0.90
+            #           -> p=[0.10, 0.20, 0.35], R=Rz(+90°)@Rx(+90°)
+            #   step 3: I_4 尾帧保持, g=0.90
+            # 右臂：
+            #   step 0: t=[0, -0.15, 0.05], R=Ry(+90°) (c0=[0,0,-1], c1=[0,1,0]), g=0.85
+            #   step 1: t=[0.10, 0.05, 0] (经 Ry(+90°) 变为 [0, 0.05, -0.10]), R=Ry(-90°), g=0.45
+            #           -> p=[0, -0.10, -0.05], R=I_3
+            #   step 2: t=[-0.05, 0, 0.20], R=Rz(-90°) (c0=[0,-1,0], c1=[1,0,0]), g=0.15
+            #           -> p=[-0.05, -0.10, 0.15], R=Rz(-90°)
+            #   step 3: I_4 尾帧保持, g=0.15
+            step_delta = np.array(
+                [
+                    [0.10, 0.00, 0.00, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.25,
+                     0.00, -0.15, 0.05, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.85],
+                    [0.20, 0.00, 0.05, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.60,
+                     0.10, 0.05, 0.00, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.45],
+                    [0.00, 0.30, 0.00, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.90,
+                     -0.05, 0.00, 0.20, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.15],
+                    [0.00, 0.00, 0.00, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.90,
+                     0.00, 0.00, 0.00, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.15],
+                ],
+                dtype=np.float32,
+            )
+            expected_gt = np.array(
+                [
+                    [0.10, 0.00, 0.00, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.25,
+                     0.00, -0.15, 0.05, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.85],
+                    [0.10, 0.20, 0.05, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.60,
+                     0.00, -0.10, -0.05, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.45],
+                    [0.10, 0.20, 0.35, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.90,
+                     -0.05, -0.10, 0.15, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.15],
+                    [0.10, 0.20, 0.35, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.90,
+                     -0.05, -0.10, 0.15, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.15],
+                ],
+                dtype=np.float32,
+            )
+
+            sample = {
+                "action": torch.from_numpy(step_delta.copy()),
+                "action_is_pad": torch.tensor([False, False, False, True]),
+                "observation.state": torch.zeros(20, dtype=torch.float32),
+            }
+            base = _DummyBaseDataset([sample], single_step_stats={})
+            wrapped = sa_dataset.SchemeAChunkAnchoredDataset(base, bundle)
+
+            # 1) 核对包装器输出与独立 4x4 SE(3) 参考均严格匹配手算解析真值
+            comp_np = wrapped[0]["action"].numpy()
+            ref_np = sa_dry_run._independent_se3_chain_reference(step_delta)
+            np.testing.assert_allclose(ref_np, expected_gt, atol=1e-6)
+            np.testing.assert_allclose(comp_np, expected_gt, atol=1e-6)
+
+            # 2) 未注入变异时 _verify_dataset_samples 通过且误差为 0
+            reports = sa_dry_run._verify_dataset_samples(base, wrapped, bundle, action_key="action")
+            self.assertEqual(len(reports), 1)
+            self.assertLess(reports[0]["compose_parity_err"], 1e-6)
+
+            # 3) 负向变异：将 compose_step_deltas_to_chunk_anchored 左臂 X 位移符号翻转，
+            #    验证 _verify_dataset_samples 与 run_dry_run_check 均立即检出并失败（绝不假绿）！
+            real_compose = action.compose_step_deltas_to_chunk_anchored
+
+            def _mutated_left_x_sign_flip(step_actions, *, clip_gripper: bool = False):
+                out = real_compose(step_actions, clip_gripper=clip_gripper).copy()
+                out[..., 0] = -out[..., 0]
+                return out
+
+            with (
+                mock.patch.object(action, "compose_step_deltas_to_chunk_anchored", side_effect=_mutated_left_x_sign_flip),
+                mock.patch.object(sa_dataset, "compose_step_deltas_to_chunk_anchored", side_effect=_mutated_left_x_sign_flip),
+            ):
+                with self.assertRaisesRegex(AssertionError, "compose parity error"):
+                    sa_dry_run._verify_dataset_samples(base, wrapped, bundle, action_key="action")
+
+                with mock.patch(
+                    "lerobot.datasets.lerobot_dataset.LeRobotDataset",
+                    return_value=_DummyBaseDataset([sample], single_step_stats={}),
+                ):
+                    with self.assertRaisesRegex(AssertionError, "compose parity error"):
+                        sa_dry_run.run_dry_run_check(root, chunk_size=4)
+
     def test_reset_stale_32d_pretrained_input_features(self) -> None:
         pol_cfg = types.SimpleNamespace(
             pretrained_path="/tmp/pi05_base",

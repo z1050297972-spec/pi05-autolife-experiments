@@ -25,9 +25,6 @@ if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录�
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from common.paths import LIVE_SNAPSHOT_EEF_JSON, LIVE_SNAPSHOT_JOINTS_JSON
-
-STAGE_5_DIR = Path(__file__).resolve().parent
-EXP_ROOT = STAGE_5_DIR.parent
 from stage_5 import (
     ActionChunkInput, DEFAULT_GRIPPER_CALIBRATION_KNOTS, DEFAULT_GRIPPER_MAPPER,
     ESTOP_MANUAL_RESET_ACK, ExecutionMode, MockRobotBackend, REQUIRED_EEF_COMMAND_KEYS,

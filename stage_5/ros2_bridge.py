@@ -21,10 +21,11 @@ import numpy as np
 
 from .gripper_mapper import DEFAULT_GRIPPER_MAPPER, GripperMapper
 from .safety_guard import (
-    DEFAULT_NODE_ID, MAX_FUTURE_SKEW_S, ObservationReadError, RobotObservation, VALID_ARM_SIDES,
-    as_finite_float, as_finite_vec, _as_strict_bool, normalize_quat_xyzw, quat_slerp_xyzw,
+    DEFAULT_NODE_ID, ObservationReadError, RobotObservation, VALID_ARM_SIDES,
+    as_finite_float, as_finite_vec, normalize_quat_xyzw, quat_slerp_xyzw,
     validate_eef_command_payload, validate_gripper_command_payload,
 )
+from .safety_types import _as_strict_bool
 _NODE_ID_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 def resolve_node_id(node_id: str | None = None, *, env: Mapping[str, str] | None = None) -> str:

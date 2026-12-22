@@ -1200,6 +1200,31 @@ def test_stage5_c1_exports_intact() -> None:
         assert hasattr(stage_5, sym), f"Missing C1 symbol {sym!r}"
 
 
+def test_validate_se3_matrix_rejects_strings_masked_and_complex() -> None:
+    """P2-02 回归：validate_se3_matrix 必须拒绝字符串、MaskedArray 与复数 4x4 单位阵。"""
+    assert np.allclose(validation.validate_se3_matrix(np.eye(4), "T_ok"), np.eye(4), atol=1e-12)
+    bad_matrices: tuple[object, ...] = (
+        np.eye(4).astype(str),
+        [
+            ["1", "0", "0", "0"],
+            ["0", "1", "0", "0"],
+            ["0", "0", "1", "0"],
+            ["0", "0", "0", "1"],
+        ],
+        np.ma.masked_array(np.eye(4), mask=np.zeros((4, 4), dtype=bool)),
+        np.eye(4, dtype=np.complex128) + 1j * np.eye(4),
+        [
+            [1 + 1j, 0, 0, 0],
+            [0, 1, 0, 0],
+            [0, 0, 1, 0],
+            [0, 0, 0, 1],
+        ],
+    )
+    for bad_T in bad_matrices:
+        with pytest.raises(ValueError):
+            validation.validate_se3_matrix(bad_T, "T_bad")
+
+
 def test_e2e_package_exports_and_offline_rerun_smoke(tmp_path: Path) -> None:
     """验证 e2e.kinematics / e2e / e2e.playback 公共导出一致（供 pika_studio 复用），并做离线 RRD 冒烟验收。"""
     shared_kin_syms = (

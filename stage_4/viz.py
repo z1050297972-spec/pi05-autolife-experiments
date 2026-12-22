@@ -15,6 +15,7 @@ import numpy as np
 from stage_2 import orientation as s21
 from stage_2 import se3_alignment as s23
 from stage_2 import translation as s22
+from stage_2.se3_viz import _build_closed_gripper_mesh_in_wrist
 from stage_4 import encoding as enc
 from stage_4 import kinematics_gates as kg
 
@@ -204,7 +205,7 @@ def generate_stage_4_rerun(
                 tree.get_joint_by_name(jname).compute_transform(q_closed_rad * mult, clamp=False),
             )
 
-        verts, faces = s23._build_closed_gripper_mesh_in_wrist(kin, mesh_dir, side, q_closed_deg)
+        verts, faces = _build_closed_gripper_mesh_in_wrist(kin, mesh_dir, side, q_closed_deg)
         child_frame = f"autolife/sim_mapped_{side}_wrist"
         color_rgba = [65, 225, 130, 230] if side == "left" else [225, 95, 235, 230]
         rec.log(

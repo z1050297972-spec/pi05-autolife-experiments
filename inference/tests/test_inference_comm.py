@@ -876,7 +876,6 @@ class TestServerAndClientIntegration(unittest.TestCase):
         )
         from inference.robot.state_encoding import resolve_head_camera_pose_from_obs
 
-        exp_root = _EXPERIMENT_ROOT
         from stage_2 import se3_alignment as s23
         from stage_4 import state_camera as s4
         import stage_5.ros2_bridge as s5_ros
@@ -1010,7 +1009,6 @@ class TestServerAndClientIntegration(unittest.TestCase):
         import stage_5.ros2_bridge as s5_ros
 
         api = load_stage5_api(allow_fallback=False)
-        exp_root = _EXPERIMENT_ROOT
         rp = json.loads((ROLLOUT_INIT_POSE_JSON).read_text(encoding="utf-8"))
         obs_standby = s5_ros.combine_feedback_to_observation(rp["raw_eef_msg"], rp["raw_joints_msg"])
         obs_standby.ts_ns = time.time_ns()
@@ -1156,6 +1154,118 @@ class TestServerAndClientIntegration(unittest.TestCase):
             ).run()
             self.assertFalse(sum_dry.estopped, f"Dry-run pre-pose failed: {sum_dry.stop_reason}")
             self.assertEqual(sum_dry.steps_completed, 2)
+
+    def test_p0_01_pre_pose_and_adapter_reject_near_collinear_rot6d_zero_publish(self) -> None:
+        """P0-01 + P2-09: near-collinear rot6d (±1e-7) must be rejected before ANY Mock publish."""
+        from common.paths import PI05_BASE_SNAPSHOT
+        from inference.robot import stage5_adapter as s5_adapter
+        from inference.robot.pre_pose import (
+            DEFAULT_UMI_EGO_READY_STATE_20D,
+            canonical_c_state_to_autolife_wrist_targets,
+            run_pre_pose,
+        )
+        from inference.workstation.engine import DEFAULT_PI05_BASE_CHECKPOINT
+        import stage_5.ros2_bridge as s5_ros
+
+        # P2-09: historical compatibility exports on stage5_adapter
+        for sym in (
+            "quat_xyzw_to_rotmat",
+            "rotmat_to_quat_xyzw",
+            "rotmat_to_rot6d_colmajor",
+            "rot6d_colmajor_to_rotmat",
+        ):
+            self.assertIn(sym, s5_adapter.__all__)
+            self.assertTrue(hasattr(s5_adapter, sym))
+
+        # Nit-03: single source of truth for DEFAULT_PI05_BASE_CHECKPOINT
+        self.assertEqual(DEFAULT_PI05_BASE_CHECKPOINT, str(PI05_BASE_SNAPSHOT))
+
+        # Sanity roundtrip of re-exported geometry helpers
+        R_ready = s5_adapter.rot6d_colmajor_to_rotmat(DEFAULT_UMI_EGO_READY_STATE_20D[3:9])
+        r6_f32 = s5_adapter.rotmat_to_rot6d_colmajor(R_ready)
+        self.assertEqual(r6_f32.dtype, np.float32)
+        np.testing.assert_allclose(
+            s5_adapter.quat_xyzw_to_rotmat(s5_adapter.rotmat_to_quat_xyzw(R_ready)),
+            R_ready,
+            atol=1e-12,
+        )
+
+        api = load_stage5_api(allow_fallback=False)
+        rp = json.loads(ROLLOUT_INIT_POSE_JSON.read_text(encoding="utf-8"))
+        obs_standby = s5_ros.combine_feedback_to_observation(rp["raw_eef_msg"], rp["raw_joints_msg"])
+        obs_standby.ts_ns = time.time_ns()
+        obs_standby.recv_monotonic_ns = time.monotonic_ns()
+
+        base = DEFAULT_UMI_EGO_READY_STATE_20D.astype(np.float64)
+        c0 = base[3:6].copy()
+        c1 = base[6:9].copy()
+
+        with _BackgroundMockServer(
+            token="tok-p0-01",
+            action_dim=20,
+            expected_state_dim=20,
+            has_norm_stats=True,
+            action_semantics="canonical_e_star_20d",
+            expected_state_format="canonical_c_e_star_20d",
+        ) as srv:
+            for sign in (+1.0, -1.0):
+                perturbed = base.copy()
+                perturbed[6:9] = c0 + sign * 1e-7 * c1
+
+                # 1) Direct decoder & pre_pose target mapper must reject with ValueError
+                with self.assertRaises(ValueError):
+                    s5_adapter.rot6d_colmajor_to_rotmat(perturbed[3:9])
+                with self.assertRaises(ValueError):
+                    canonical_c_state_to_autolife_wrist_targets(obs_standby, target_state_20d=perturbed)
+
+                # 2a) Real Stage 5 C1 executor + MockRobotBackend via run_pre_pose: immediate ValueError, 0 publishes
+                cfg_s5 = api.SafetyConfig(
+                    mode=api.ExecutionMode.CLOSED_LOOP_SAFE,
+                    active_arms=("left", "right"),
+                    ws_min_m=s5_adapter.CANONICAL_BIMANUAL_WS_MIN_M,
+                    install_signal_handlers=False,
+                )
+                mock_backend_direct = s5_ros.MockRobotBackend(initial_obs=obs_standby.copy())
+                exec_direct = api.SafeMotionExecutor(cfg_s5, backend=mock_backend_direct)
+                s5_adapter.register_calibrated_canonical_adapter(exec_direct, api)
+                client_cfg = ClientConfig(
+                    server_url=srv.url,
+                    token="tok-p0-01",
+                    mode="closed_loop_safe",
+                    state_format="canonical_c_e_star_20d",
+                    active_arms=("left", "right"),
+                    pre_pose="umi_ego_ready",
+                    pre_pose_state_20d=tuple(float(v) for v in perturbed.tolist()),
+                    pre_pose_max_steps=1,
+                    steps=1,
+                    hz=10.0,
+                    install_signal_handlers=False,
+                )
+                with self.assertRaises(ValueError):
+                    run_pre_pose(
+                        client_cfg,
+                        exec_direct,
+                        api,
+                        should_stop=lambda: False,
+                        signal_reason=lambda: None,
+                    )
+                self.assertEqual(len(mock_backend_direct.published_eef_commands), 0)
+                self.assertEqual(len(mock_backend_direct.published_gripper_commands), 0)
+
+                # 2b) Full SyncInferenceClient startup with real Stage 5 C1 executor + MockRobotBackend: fail-closed, 0 publishes
+                mock_backend_client = s5_ros.MockRobotBackend(initial_obs=obs_standby.copy())
+                exec_client = api.SafeMotionExecutor(cfg_s5, backend=mock_backend_client)
+                s5_adapter.register_calibrated_canonical_adapter(exec_client, api)
+                summary = SyncInferenceClient(
+                    client_cfg,
+                    camera_rig=MockCameraRig(),
+                    executor=exec_client,
+                    stage5_api=api,
+                ).run()
+                self.assertTrue(summary.estopped)
+                self.assertEqual(summary.steps_completed, 0)
+                self.assertEqual(len(mock_backend_client.published_eef_commands), 0)
+                self.assertEqual(len(mock_backend_client.published_gripper_commands), 0)
 
     def test_cowork_p0_p1_regressions(self) -> None:
         """Regression suite for P0-01..P0-11, P1-04..P1-10, and strict protocol types."""

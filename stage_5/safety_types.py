@@ -81,8 +81,9 @@ def _as_strict_float_array(value: object, *, expected_ndim: int, name: str) -> n
 
 
 def rot6d_col_major_to_rotmat(rot6d: Sequence[float] | np.ndarray) -> np.ndarray:
-    """C1 安全层版本：近共线输入（sinθ < 1e-6）一律拒收，比通用默认更严格。"""
-    return _rot6d_col_major_to_rotmat(rot6d, eps=1e-6)
+    """C1 安全层版本：先校验一维有限实数向量，近共线输入（sinθ < 1e-6）一律拒收。"""
+    v = as_finite_vec(rot6d, 6, "rot6d")
+    return _rot6d_col_major_to_rotmat(v, norm_eps=1e-8, collinear_eps=1e-6)
 
 
 # ---------------------------------------------------------------------------

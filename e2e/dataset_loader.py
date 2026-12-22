@@ -28,6 +28,7 @@ from common.paths import PIKA_EXPORTER
 from e2e.kinematics import DEFAULT_NECK_DEG
 from e2e.validation import is_bool_like, req_strict_int
 from stage_3 import action_delta as s3
+from stage_4 import encoding as s4_enc
 from stage_4 import state_camera as s4
 
 DEFAULT_RAW_EPISODE = Path("/home/shawn/pika_datasets/bottle_transfer_3camera_1/episode3")
@@ -299,7 +300,7 @@ def build_synthetic_e2e_episode(
     states = np.empty((nf, 20), dtype=np.float64)
     actions = np.empty((nf, 20), dtype=np.float64)
     for k in range(nf):
-        states[k] = s4._pack_state_20d_from_se3(T_CB @ T_B_El_list[k], g_l_list[k], T_CB @ T_B_Er_list[k], g_r_list[k])
+        states[k] = s4_enc._pack_state_20d_from_se3(T_CB @ T_B_El_list[k], g_l_list[k], T_CB @ T_B_Er_list[k], g_r_list[k])
     for k in range(nf - 1):
         dT_l = s3.compute_local_delta_se3(T_B_El_list[k], T_B_El_list[k + 1])
         dT_r = s3.compute_local_delta_se3(T_B_Er_list[k], T_B_Er_list[k + 1])

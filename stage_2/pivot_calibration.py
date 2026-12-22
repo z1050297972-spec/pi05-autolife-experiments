@@ -56,7 +56,7 @@ def _capture_live_pika_poses(
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
 
-    from stage_2 import orientation as s21
+    from common.geometry import quat_xyzw_to_rotmat
 
     print(f"准备采集 {topic}（时长 {duration_sec:.1f}s）：请闭合夹爪并将指尖前端抵住固定尖点，{countdown_sec} 秒后开始缓慢多轴旋转...")
     for sec in range(countdown_sec, 0, -1):
@@ -90,7 +90,7 @@ def _capture_live_pika_poses(
                 t = time.monotonic()
             pos = np.array([msg.pose.position.x, msg.pose.position.y, msg.pose.position.z], dtype=np.float64)
             q = [msg.pose.orientation.x, msg.pose.orientation.y, msg.pose.orientation.z, msg.pose.orientation.w]
-            R = s21.quat_xyzw_to_rotmat(q)
+            R = quat_xyzw_to_rotmat(q)
             ts_list.append(t)
             pos_list.append(pos)
             rot_list.append(R)

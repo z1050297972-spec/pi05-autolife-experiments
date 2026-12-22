@@ -9,7 +9,8 @@ from typing import Any
 import numpy as np
 
 from common.paths import URDF_PATH
-from stage_2 import orientation as s21
+from stage_2.canonical_frames import R_AUTOLIFE_FROM_CANONICAL
+from stage_2.gripper_geometry import _eval_autolife_gripper_at_angle
 from stage_2.urdf_kinematics import load_urdf_kinematics, read_binary_stl_triangles
 
 
@@ -53,12 +54,11 @@ def generate_stage_2_2_rerun(
     """生成 Stage 2.2 Rerun 3D 交互验证台（AutoLife 四连杆开合 + 杠杆臂矢量 + Pika Pivot 收敛演示）。"""
     import rerun as rr
     import rerun.blueprint as rrb
-    from stage_2.translation import _eval_autolife_gripper_at_angle
 
     out_rrd = Path(out_rrd).resolve()
     out_rrd.parent.mkdir(parents=True, exist_ok=True)
     urdf_path = Path(urdf_path).resolve()
-    R_re = s21.R_AUTOLIFE_FROM_CANONICAL
+    R_re = R_AUTOLIFE_FROM_CANONICAL
 
     bp = rrb.Blueprint(
         rrb.Horizontal(

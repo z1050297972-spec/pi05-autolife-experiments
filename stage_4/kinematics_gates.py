@@ -8,10 +8,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import importlib
 import json
 import math
 from pathlib import Path
-from typing import Any
+import sys
+from typing import Any, Iterator
 
 import numpy as np
 
@@ -21,6 +24,7 @@ from common.geometry import (
     rpy_to_rotmat,
     so3_orthogonality_metrics,
 )
+from common.paths import EXP_ROOT
 from stage_2 import orientation as s21
 from stage_2 import se3_alignment as s23
 from stage_3 import action_delta as s3
@@ -404,6 +408,61 @@ def _describe_cam_pose(T_BC: np.ndarray, T_Blink: np.ndarray) -> dict[str, Any]:
     }
 
 
+def _validate_stage5_safety_path(stage_5_safety_path: Path, submodule: str = "ros2_bridge") -> tuple[Path, Path, Path]:
+    """校验 stage_5_safety_path 指向合法 stage_5 包内的 safety_interface.py，返回 (s5_path, s5_pkg_dir, expected_target)。"""
+    s5_path = Path(stage_5_safety_path).resolve()
+    if not s5_path.is_file():
+        raise FileNotFoundError(f"Stage 5 safety interface not found: {s5_path}")
+    s5_pkg_dir = s5_path.parent
+    expected_target = (s5_pkg_dir / f"{submodule}.py").resolve()
+    if (
+        s5_path.suffix != ".py"
+        or s5_path.name != "safety_interface.py"
+        or s5_pkg_dir.name != "stage_5"
+        or not (s5_pkg_dir / "__init__.py").is_file()
+        or not (s5_pkg_dir / "ros2_bridge.py").is_file()
+        or not expected_target.is_file()
+    ):
+        raise ValueError(
+            f"Invalid stage_5_safety_path {s5_path}: expected a valid 'stage_5/safety_interface.py' "
+            "inside a stage_5 package directory containing '__init__.py' and 'ros2_bridge.py'."
+        )
+    return s5_path, s5_pkg_dir, expected_target
+
+
+@contextlib.contextmanager
+def _load_stage5_submodule(stage_5_safety_path: Path, submodule: str) -> Iterator[tuple[Any, Path]]:
+    """按目标路径加载 stage_5 子模块（外部副本临时隔离并在 finally 还原 sys.modules/sys.path）。"""
+    _s5_path, s5_pkg_dir, expected_target = _validate_stage5_safety_path(stage_5_safety_path, submodule)
+    local_s5_dir = (EXP_ROOT / "stage_5").resolve()
+    if s5_pkg_dir == local_s5_dir:
+        mod = importlib.import_module(f"stage_5.{submodule}")
+        mod_file = Path(getattr(mod, "__file__", "") or "").resolve()
+        if mod_file != expected_target:
+            raise ValueError(f"Resolved stage_5.{submodule} file {mod_file} does not match {expected_target}.")
+        yield mod, mod_file
+        return
+
+    saved_modules = {k: v for k, v in sys.modules.items() if k == "stage_5" or k.startswith("stage_5.")}
+    saved_path = list(sys.path)
+    try:
+        for k in list(saved_modules.keys()):
+            sys.modules.pop(k, None)
+        sys.path.insert(0, str(s5_pkg_dir.parent))
+        importlib.invalidate_caches()
+        mod = importlib.import_module(f"stage_5.{submodule}")
+        mod_file = Path(getattr(mod, "__file__", "") or "").resolve()
+        if mod_file.parent != s5_pkg_dir or mod_file != expected_target:
+            raise ValueError(f"External stage_5.{submodule} resolved to {mod_file}, expected {expected_target}.")
+        yield mod, mod_file
+    finally:
+        for k in [k for k in sys.modules if k == "stage_5" or k.startswith("stage_5.")]:
+            sys.modules.pop(k, None)
+        sys.modules.update(saved_modules)
+        sys.path[:] = saved_path
+        importlib.invalidate_caches()
+
+
 def _check_stage5_observation_bridge(
     *,
     eef_payload: dict[str, Any],
@@ -419,17 +478,14 @@ def _check_stage5_observation_bridge(
 ) -> tuple[bool, dict[str, Any]]:
     """逐字段核对 stage_5.ros2_bridge.combine_feedback_to_observation 与原始真机 JSON。"""
     s5_path = Path(stage_5_safety_path).resolve()
-    if not s5_path.is_file():
-        raise FileNotFoundError(f"Stage 5 safety interface not found: {s5_path}")
-    from stage_5 import ros2_bridge as s5_bridge
-
-    obs = s5_bridge.combine_feedback_to_observation(eef_payload, joints_payload)
-    s_obs_ego = enc.encode_robot_observation_state_20d(
-        obs, mode="umi_ego", urdf_path=urdf_path, reference=valid_ref, kin=kin
-    )
-    s_obs_umi = enc.encode_robot_observation_state_20d(
-        obs, mode="umi", urdf_path=urdf_path, reference=valid_ref, kin=kin
-    )
+    with _load_stage5_submodule(s5_path, "ros2_bridge") as (s5_bridge, resolved_mod_file):
+        obs = s5_bridge.combine_feedback_to_observation(eef_payload, joints_payload)
+        s_obs_ego = enc.encode_robot_observation_state_20d(
+            obs, mode="umi_ego", urdf_path=urdf_path, reference=valid_ref, kin=kin
+        )
+        s_obs_umi = enc.encode_robot_observation_state_20d(
+            obs, mode="umi", urdf_path=urdf_path, reference=valid_ref, kin=kin
+        )
     # 独立 4 点分段线性 AutoLife 夹爪标定（0->9.00, 150->5.25, 250->2.25, 360->0.00 cm）
     knot_deg = np.array([0.0, 150.0, 250.0, 360.0], dtype=np.float64)
     knot_gap = np.array([9.00, 5.25, 2.25, 0.00], dtype=np.float64)
@@ -494,6 +550,8 @@ def _check_stage5_observation_bridge(
     )
     return s5_ok, {
         "status": "PASS" if s5_ok else "FAIL",
+        "safety_interface_path": str(s5_path),
+        "resolved_module_file": str(resolved_mod_file),
         "obs_neck_deg": [round(float(v), 6) for v in obs.neck_deg] if obs.neck_deg is not None else None,
         "obs_left_gripper_01": round(float(obs.left_gripper_01), 6),
         "obs_right_gripper_01": round(float(obs.right_gripper_01), 6),
@@ -519,6 +577,8 @@ def verify_autolife_head_camera_and_live_snapshot(
     up = Path(urdf_path).resolve()
     if not up.is_file():
         raise FileNotFoundError(f"AutoLife URDF not found: {up}")
+    if stage_5_safety_path is not None:
+        _validate_stage5_safety_path(stage_5_safety_path, "ros2_bridge")
     valid_ref = s23.validate_gripper_ref(reference)
     kin = s21.load_urdf_kinematics(up)
 

@@ -9,7 +9,13 @@ from typing import Any
 
 import numpy as np
 
-from stage_2 import orientation as s21
+from common.geometry import (
+    axis_angle_to_rotmat,
+    quat_xyzw_to_rotmat,
+    rpy_to_rotmat,
+    validate_rotation_matrix,
+)
+from stage_2.canonical_frames import R_PIKA_FROM_CANONICAL, _geodesic_angle_deg_unchecked
 
 # 推荐默认 E* 距指尖最前端（distal_tip）沿 -X_E* 后退量（精确匹配 AutoLife 25.00 mm 接触面几何中点）
 DEFAULT_PAD_CENTER_SETBACK_M = 0.0125
@@ -176,7 +182,7 @@ def solve_pivot_calibration(
     else:
         duration_s = None
 
-    R_pe = s21.R_PIKA_FROM_CANONICAL if R_pika_from_canonical is None else s21.validate_rotation_matrix(R_pika_from_canonical)
+    R_pe = R_PIKA_FROM_CANONICAL if R_pika_from_canonical is None else validate_rotation_matrix(R_pika_from_canonical)
 
     # Step 1: RANSAC 初值 + 离群硬门控（剔除 Lighthouse 瞬时大跳变）
     t_seed, c_seed = _ransac_pivot_seed(pos, rot)
@@ -230,7 +236,7 @@ def solve_pivot_calibration(
 
     # 3D 旋转覆盖范围（相对首帧与均值方向的最大角）
     rel_ang_deg = np.array(
-        [s21._geodesic_angle_deg_unchecked(rot_in[0], rot_in[i]) for i in range(0, m_in, max(1, m_in // 200))],
+        [_geodesic_angle_deg_unchecked(rot_in[0], rot_in[i]) for i in range(0, m_in, max(1, m_in // 200))],
         dtype=np.float64,
     )
     max_rot_span_deg = float(np.max(rel_ang_deg)) if len(rel_ang_deg) else 0.0
@@ -369,7 +375,7 @@ def load_pika_pose_dir(pose_dir: Path) -> tuple[np.ndarray, np.ndarray, np.ndarr
             raise ValueError(f"Pose JSON is not an object: {p}")
         vals = _parse_numeric_vector([d.get(k) for k in ("x", "y", "z", "roll", "pitch", "yaw")], 6, str(p))
         pos = vals[:3]
-        R = s21.rpy_to_rotmat(float(vals[3]), float(vals[4]), float(vals[5]))
+        R = rpy_to_rotmat(float(vals[3]), float(vals[4]), float(vals[5]))
         ts_list.append(float(p.stem))
         pos_list.append(pos)
         rot_list.append(R)
@@ -416,10 +422,10 @@ def load_pivot_capture_with_metadata(
         pos = _parse_numeric_vector(item.get("position"), 3, f"poses[{i}].position")
         if "quat_xyzw" in item:
             q = _parse_numeric_vector(item["quat_xyzw"], 4, f"poses[{i}].quat_xyzw")
-            R = s21.quat_xyzw_to_rotmat(q)
+            R = quat_xyzw_to_rotmat(q)
         elif "rpy_rad" in item:
             r, p, y = _parse_numeric_vector(item["rpy_rad"], 3, f"poses[{i}].rpy_rad")
-            R = s21.rpy_to_rotmat(float(r), float(p), float(y))
+            R = rpy_to_rotmat(float(r), float(p), float(y))
         else:
             raise ValueError(f"Pose entry #{i} must provide 'quat_xyzw' or 'rpy_rad'.")
         pos_list.append(pos)
@@ -464,12 +470,12 @@ def run_synthetic_pivot_benchmark(
         roll = math.radians(32.0 * math.sin(0.9 * tau))
         pitch = math.radians(28.0 * math.cos(0.7 * tau))
         yaw = math.radians(38.0 * math.sin(0.55 * tau + 0.6))
-        R_clean = s21.rpy_to_rotmat(roll, pitch, yaw)
+        R_clean = rpy_to_rotmat(roll, pitch, yaw)
         p_clean = p_pivot_true - R_clean @ t_true
         # 加轻微测量噪声
         noise_axis = rng.normal(size=3)
         noise_ang = math.radians(float(rng.normal(0.0, rot_noise_std_deg)))
-        R_meas = s21.axis_angle_to_rotmat(noise_axis, noise_ang) @ R_clean
+        R_meas = axis_angle_to_rotmat(noise_axis, noise_ang) @ R_clean
         p_meas = p_clean + rng.normal(0.0, pos_noise_std_m, size=3)
         rotations[i] = R_meas
         positions[i] = p_meas

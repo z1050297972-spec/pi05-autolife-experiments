@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import shutil
 import sys
 import xml.etree.ElementTree as ET
 
@@ -488,9 +489,30 @@ def test_dataset_manifest_gripper_alignment_and_short_horizons(tmp_path: Path) -
         assert res["status"] == "PASS", f"Failed for ep_len={ep_len}, chunk_size={cs}: {res}"
         assert res["manifest_contract_passed"] is True
         assert res["chunk_stats_recompute_passed"] is True
+        assert res["stage5_safety_adapter_parity"]["resolved_module_file"] == str(
+            (s3.EXP_ROOT / "stage_5" / "safety_interface.py").resolve()
+        )
         assert res["episodes"][0]["action_vs_next_state_gripper_max_err"] < 1e-6
         assert res["episodes"][0]["inter_arm_closure_max_pos_err_m"] < 1e-4
         assert res["episodes"][0]["inter_arm_closure_max_rot_err_deg"] < 1e-2
+
+    # P1-02 回归：传入非 stage_5 文件（如 README.md）必须抛 ValueError，绝不假绿；传入外部 stage_5 副本须真实隔离加载并还原 sys.modules
+    ds_p102 = _write_synthetic_lerobot_dataset(tmp_path / "p102_ds", ep_len=30, chunk_size=15)
+    with pytest.raises(ValueError, match="Invalid stage_5_safety_path"):
+        s3.verify_lerobot_dataset_and_cross_contracts(
+            ds_p102, pika_exporter_path=None, stage_5_safety_path=s3.EXP_ROOT / "README.md"
+        )
+    ext_s5_dir = tmp_path / "ext_repo" / "stage_5"
+    shutil.copytree(s3.EXP_ROOT / "stage_5", ext_s5_dir, ignore=shutil.ignore_patterns("__pycache__", "tests", "artifacts"))
+    orig_s5_mod = sys.modules.get("stage_5")
+    res_ext = s3.verify_lerobot_dataset_and_cross_contracts(
+        ds_p102, pika_exporter_path=None, stage_5_safety_path=ext_s5_dir / "safety_interface.py"
+    )
+    assert res_ext["status"] == "PASS"
+    assert res_ext["stage5_safety_adapter_parity"]["resolved_module_file"] == str(
+        (ext_s5_dir / "safety_interface.py").resolve()
+    )
+    assert sys.modules.get("stage_5") is orig_s5_mod
 
     # 2. 任一清单元数据字段冲突（语义、块表示、存储格式、行优先 rot6d、dtype、total_frames/episodes、null names）必须判 FAIL
     bad_manifest_cases: list[tuple[str, dict[str, object]]] = [

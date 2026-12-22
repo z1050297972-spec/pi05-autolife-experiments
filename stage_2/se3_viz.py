@@ -9,7 +9,8 @@ from typing import Any
 import numpy as np
 
 from common.paths import URDF_PATH
-from stage_2.orientation import ArmSide
+from stage_2.canonical_frames import ArmSide
+from stage_2.gripper_geometry import compute_autolife_translation_offsets
 from stage_2.se3_transforms import (
     apply_canonical_delta_se3,
     autolife_wrist_to_canonical,
@@ -20,7 +21,6 @@ from stage_2.se3_transforms import (
     validate_gripper_ref,
     validate_se3,
 )
-from stage_2.translation import compute_autolife_translation_offsets
 from stage_2.urdf_kinematics import UrdfKinematics, load_urdf_kinematics, read_binary_stl_triangles
 
 

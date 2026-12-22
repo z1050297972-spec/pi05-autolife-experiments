@@ -7,7 +7,6 @@ from typing import Any
 
 import numpy as np
 
-from common.action import compose_step_deltas_to_chunk_anchored
 from common.geometry import rot6d_col_major_to_rotmat, so3_orthogonality_metrics
 from common.paths import PI05_BASE_SNAPSHOT
 from train import domain_adapt_aug as da
@@ -16,6 +15,50 @@ from train.scheme_a.lerobot_patch import reset_stale_pretrained_input_features_i
 from train.scheme_a.metadata import SchemeAMetadataBundle, load_and_validate_scheme_a_metadata
 
 DEFAULT_PI05_BASE_SNAPSHOT = PI05_BASE_SNAPSHOT
+
+
+def _independent_se3_chain_reference(step_chunk: np.ndarray) -> np.ndarray:
+    """独立 4x4 齐次矩阵逐帧右乘参考实现（不调用 common.action，消除同源假绿）。"""
+    arr = np.asarray(step_chunk, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 1 or arr.shape[1] != 20:
+        raise ValueError(f"Expected 2D (K>=1, 20) step_chunk, got shape={arr.shape}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("step_chunk contains non-finite values.")
+
+    out = np.empty_like(arr, dtype=np.float64)
+    for offset in (0, 10):
+        T_cum = np.eye(4, dtype=np.float64)
+        for k in range(arr.shape[0]):
+            row = arr[k]
+            c0_raw = row[offset + 3 : offset + 6]
+            c1_raw = row[offset + 6 : offset + 9]
+            n0 = float(np.linalg.norm(c0_raw))
+            n1_raw = float(np.linalg.norm(c1_raw))
+            if n0 < 1e-8 or n1_raw < 1e-8:
+                raise ValueError(f"Degenerate rot6d column norm at step {k}, offset {offset}.")
+            b0 = c0_raw / n0
+            c1_unit = c1_raw / n1_raw
+            u1 = c1_unit - float(np.dot(b0, c1_unit)) * b0
+            n1 = float(np.linalg.norm(u1))
+            if n1 < 1e-8:
+                raise ValueError(f"Collinear rot6d columns at step {k}, offset {offset}.")
+            b1 = u1 / n1
+            u1_re = b1 - float(np.dot(b0, b1)) * b0
+            b1 = u1_re / float(np.linalg.norm(u1_re))
+            b2 = np.cross(b0, b1)
+
+            T_step = np.eye(4, dtype=np.float64)
+            T_step[:3, 0] = b0
+            T_step[:3, 1] = b1
+            T_step[:3, 2] = b2
+            T_step[:3, 3] = row[offset : offset + 3]
+
+            T_cum = T_cum @ T_step
+            out[k, offset : offset + 3] = T_cum[:3, 3]
+            out[k, offset + 3 : offset + 6] = T_cum[:3, 0]
+            out[k, offset + 6 : offset + 9] = T_cum[:3, 1]
+            out[k, offset + 9] = row[offset + 9]
+    return out.astype(np.float32)
 
 
 def _verify_dataset_samples(
@@ -35,9 +78,7 @@ def _verify_dataset_samples(
         raw_item = base_ds[idx]
         comp_item = wrapped[idx]
         comp_np = comp_item[action_key].detach().cpu().numpy()
-        ref_np = compose_step_deltas_to_chunk_anchored(
-            raw_item[action_key].detach().cpu().numpy(), clip_gripper=False
-        ).astype(np.float32)
+        ref_np = _independent_se3_chain_reference(raw_item[action_key].detach().cpu().numpy())
         parity_err = float(np.max(np.abs(comp_np - ref_np)))
         if parity_err > 1e-6:
             raise AssertionError(f"Sample {idx} compose parity error {parity_err} > 1e-6")

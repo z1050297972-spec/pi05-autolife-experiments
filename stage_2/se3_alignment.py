@@ -56,7 +56,6 @@ from stage_2.se3_transforms import (
     validate_se3,
 )
 from stage_2.se3_viz import (
-    _build_closed_gripper_mesh_in_wrist,
     generate_stage_2_3_arc_svg,
     generate_stage_2_3_rerun,
 )

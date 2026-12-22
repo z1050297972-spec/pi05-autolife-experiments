@@ -20,8 +20,37 @@ from typing import Any
 if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from common.action import compose_step_deltas_to_chunk_anchored
+from common.geometry import (
+    geodesic_angle_deg_batch as so3_geodesic_deg_batch,
+    rot6d_col_major_to_rotmat_batch,
+)
+from data_tools.umi_strip.geometry import (
+    transform_state_umi_ego_to_umi,
+    verify_episode_geometric_invariants,
+)
+from data_tools.umi_strip.meta_pass import compute_umi_calibration_fingerprint
+from data_tools.umi_strip.stats import (
+    compute_chunk_anchored_stats_from_episodes,
+    compute_exact_vector_stats,
+)
 from data_tools.umi_strip.strip import strip_umi_ego_dataset_to_umi
 from data_tools.umi_strip.verify import verify_stripped_umi_dataset
+
+__all__ = [
+    "build_arg_parser",
+    "compose_step_deltas_to_chunk_anchored",
+    "compute_chunk_anchored_stats_from_episodes",
+    "compute_exact_vector_stats",
+    "compute_umi_calibration_fingerprint",
+    "main",
+    "rot6d_col_major_to_rotmat_batch",
+    "so3_geodesic_deg_batch",
+    "strip_umi_ego_dataset_to_umi",
+    "transform_state_umi_ego_to_umi",
+    "verify_episode_geometric_invariants",
+    "verify_stripped_umi_dataset",
+]
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

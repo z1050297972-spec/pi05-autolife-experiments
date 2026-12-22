@@ -331,3 +331,12 @@ def test_permission_error_isolated_for_optional_and_batch(tmp_path: Path) -> Non
     assert data["summary"]["processed"] == 1
     assert data["summary"]["errors"] == 1
     assert data["errors"][0]["error_type"] == "PermissionError"
+
+
+def test_geodesic_angle_deg_compat_alias() -> None:
+    assert "geodesic_angle_deg" in mod.__all__
+    assert mod.geodesic_angle_deg is mod.geodesic_angle_deg_batch
+    R0 = np.eye(3, dtype=np.float64)[None, :, :]
+    R90 = mod.rpy_to_rotmats(np.array([[0.0, 0.0, math.pi / 2.0]], dtype=np.float64))
+    ang = mod.geodesic_angle_deg(R0, R90)
+    assert float(ang[0]) == pytest.approx(90.0, abs=1e-9)

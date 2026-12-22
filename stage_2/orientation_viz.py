@@ -5,15 +5,20 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 
 from common.geometry import axis_angle_to_rotmat
 from stage_2.axxb_handeye import _load_pose_json, _select_episode_from_plan
+from stage_2.canonical_frames import (
+    ArmSide,
+    R_AUTOLIFE_FROM_CANONICAL,
+    apply_canonical_delta_rotation,
+    autolife_rot_to_canonical,
+    pika_rot_to_canonical,
+)
 from stage_2.urdf_kinematics import load_urdf_kinematics
-
-ArmSide = Literal["left", "right"]
 
 
 def _project_points_cv2(pts_cam: np.ndarray, K: np.ndarray, D: np.ndarray) -> np.ndarray:
@@ -43,7 +48,6 @@ def draw_pika_canonical_axes_on_head_rgb(
 ) -> np.ndarray:
     """在头部 RGB 画面上绘制左右手 Pika 规范朝向三轴（红+X前 / 绿+Y左 / 蓝+Z上）。"""
     import cv2
-    from stage_2 import orientation as s21
 
     canvas = img_bgr.copy()
     T_cam_world = np.linalg.inv(T_world_head @ T_head_cam)
@@ -56,7 +60,7 @@ def draw_pika_canonical_axes_on_head_rgb(
         ((255, 80, 0), "+Z"),
     ]
     for side, (p_w, R_wp) in poses_world.items():
-        R_we = s21.pika_rot_to_canonical(R_wp, side=side)
+        R_we = pika_rot_to_canonical(R_wp, side=side)
         o_c = R_cw @ p_w + t_cw
         if o_c[2] <= 0.05:
             continue
@@ -96,7 +100,6 @@ def generate_stage_2_1_rerun(
     import rerun as rr
     import rerun.blueprint as rrb
     import yaml
-    from stage_2 import orientation as s21
 
     urdf_path = Path(urdf_path).resolve()
     episode_dir = Path(episode_dir).resolve()
@@ -175,7 +178,7 @@ def generate_stage_2_1_rerun(
         rec.log(
             f"autolife/orient_compare/{side}_canonical_E_star",
             rr.Transform3D(
-                mat3x3=s21.R_AUTOLIFE_FROM_CANONICAL,
+                mat3x3=R_AUTOLIFE_FROM_CANONICAL,
                 parent_frame=wrist_frame,
                 child_frame=canon_frame,
             ),
@@ -232,8 +235,8 @@ def generate_stage_2_1_rerun(
                 {"Joint_Left_Elbow": elbow_deg, "Joint_Right_Elbow": -elbow_deg},
                 base_link="Link_Zero_Point",
             )
-            R_cmd_robot = s21.apply_canonical_delta_rotation(T_B_w[:3, :3], dR, side=side)
-            R_cmd_E = s21.autolife_rot_to_canonical(R_cmd_robot, side=side)
+            R_cmd_robot = apply_canonical_delta_rotation(T_B_w[:3, :3], dR, side=side)
+            R_cmd_E = autolife_rot_to_canonical(R_cmd_robot, side=side)
             demo_pos = T_B_w[:3, 3] + np.array([0.30, 0.0, 0.0])
             demo_frame = f"autolife/demo_rot_z_{side}_E"
             rec.log(
@@ -282,12 +285,12 @@ def generate_stage_2_1_rerun(
 
         rec.log(
             "pika_world/pika_l_E_star",
-            rr.Transform3D(translation=p_l, mat3x3=s21.pika_rot_to_canonical(R_l, "left")),
+            rr.Transform3D(translation=p_l, mat3x3=pika_rot_to_canonical(R_l, "left")),
             rr.TransformAxes3D(0.12),
         )
         rec.log(
             "pika_world/pika_r_E_star",
-            rr.Transform3D(translation=p_r, mat3x3=s21.pika_rot_to_canonical(R_r, "right")),
+            rr.Transform3D(translation=p_r, mat3x3=pika_rot_to_canonical(R_r, "right")),
             rr.TransformAxes3D(0.12),
         )
         rec.log(

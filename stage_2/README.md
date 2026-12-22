@@ -15,11 +15,13 @@
 | 模块 | 所属子进度 | 职责 |
 | :--- | :--- | :--- |
 | [`urdf_kinematics.py`](urdf_kinematics.py) | 公共底层 | URDF 运动学树解析（含 `<mimic>` 传播 FK）与二进制 STL 顶点/三角面片读取 |
-| [`orientation.py`](orientation.py) | Stage 2.1（门面 + CLI） | 规范旋转常量与正逆变换、AutoLife URDF 朝向与真机 EEF 反馈校验、`main()` 入口与完整门面重导出 |
+| [`canonical_frames.py`](canonical_frames.py) | 公共底层（零环叶子） | 规范朝向系 `E*` 常量、基础旋转正逆变换与 Stage 2 严格 `SO(3)` 原语（`rotmat_to_quat_xyzw` / `_rotmat_to_rotvec`） |
+| [`gripper_geometry.py`](gripper_geometry.py) | Stage 2.2（零环叶子） | AutoLife 四连杆平行夹爪接触面几何、开度二分与 `t_{robot<-E*}` 提取（供 `translation` / `translation_viz` / `se3_viz` 共享） |
+| [`orientation.py`](orientation.py) | Stage 2.1（门面 + CLI） | AutoLife URDF 朝向与真机 EEF 反馈校验、`main()` 入口与完整门面重导出 |
 | [`axxb_handeye.py`](axxb_handeye.py) | Stage 2.1 | Pika 腕部 D405 非循环 Park-Martin `AX=XB` 手眼求解、静态单轴窗口诊断与 Stage 1 上游不确定度汇总 |
 | [`orientation_viz.py`](orientation_viz.py) | Stage 2.1 | 头摄 RGB 2D 规范三轴投影绘制与 Stage 2.1 Rerun 3D 验证台生成 |
 | [`flat_pose_check.py`](flat_pose_check.py) | Stage 2.1（独立 CLI） | AutoLife 310 单对 EEF/关节反馈平伸数值核验与实时 ROS 2 订阅工具 |
-| [`translation.py`](translation.py) | Stage 2.2（门面 + CLI） | AutoLife 四连杆夹爪几何与 `t_{robot<-E*}` 提取、Pika 驱动二进制偏移核查、`main()` 入口与完整门面重导出 |
+| [`translation.py`](translation.py) | Stage 2.2（门面 + CLI） | Pika 驱动二进制偏移核查、`main()` 入口与完整门面重导出 |
 | [`pivot_solver.py`](pivot_solver.py) | Stage 2.2 | Pika 3D 定点旋转 RANSAC + 3×3 Schur 补 Huber IRLS 求解、位姿目录/捕捉 JSON 加载与仿真基准 |
 | [`translation_viz.py`](translation_viz.py) | Stage 2.2 | Stage 2.2 AutoLife 四连杆夹爪开合动画、杠杆臂与 Pivot 收敛 Rerun 3D 可视化 |
 | [`pivot_calibration.py`](pivot_calibration.py) | Stage 2.2（独立 CLI） | 松灵 Pika `< 1 mm` 3D 定点旋转离线/实时 ROS 2 标定工具 |

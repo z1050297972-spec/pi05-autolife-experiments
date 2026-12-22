@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import shutil
 import sys
 import xml.etree.ElementTree as ET
 
@@ -19,6 +20,7 @@ from common.contract import (
     EXPECTED_ROTATION_6D_ORDER,
 )
 from common.geometry import so3_orthogonality_metrics
+from common.paths import EXP_ROOT
 
 STAGE_4_DIR = Path(__file__).resolve().parents[1]
 
@@ -26,6 +28,8 @@ from stage_2 import orientation as s21
 from stage_2 import se3_alignment as s23
 from stage_3 import action_delta as s3
 from stage_4 import encoding as s4_enc
+from stage_4 import kinematics_gates as s4_kg
+from stage_4 import reprojection_gate as s4_rg
 from stage_4 import state_camera as s4
 
 
@@ -207,7 +211,7 @@ def test_load_ego_extrinsics_and_intrinsics_rejections(tmp_path: Path) -> None:
 
 
 def test_state_20d_invariance_chest_roundtrip_and_mutations(monkeypatch: pytest.MonkeyPatch) -> None:
-    syn = s4._build_synthetic_pika_sequence(n_frames=20)
+    syn = s4_kg._build_synthetic_pika_sequence(n_frames=20)
     T_Wh = syn["T_W_head"][10]
     T_hC = syn["T_head_C"]
     T_WEl = syn["T_W_El"][10]
@@ -341,7 +345,7 @@ def test_project_canonical_axes_pinhole_accuracy_negative_z_and_ascii_guard() ->
         s4.project_canonical_axes_to_head_image(img, T_l, T_r, K, D, title_ascii="头部重投影 45°")
 
     # 合成重投影精度验证函数本身必须达到 < 1e-9 px
-    syn_acc = s4._verify_synthetic_reprojection_accuracy(K, D, 640, 480)
+    syn_acc = s4_rg._verify_synthetic_reprojection_accuracy(K, D, 640, 480)
     assert syn_acc["status"] == "PASS"
     assert syn_acc["analytic_zero_dist_max_err_px"] < 1e-9
     assert syn_acc["distorted_cv2_max_err_px"] < 1e-9
@@ -399,6 +403,38 @@ def test_strict_paths_offline_opt_in_and_svg_clearance(tmp_path: Path) -> None:
             stage_5_safety_path=tmp_path / "missing_safety.py",
             allow_offline_synthetic=True,
         )
+
+    # P1-02 回归：传入非 stage_5 文件（如 README.md）必须抛 ValueError，绝不假绿；外部 stage_5 副本须真实隔离加载并还原
+    with pytest.raises(ValueError, match="Invalid stage_5_safety_path"):
+        s4.verify_autolife_head_camera_and_live_snapshot(
+            live_joints_json=s4.DEFAULT_LIVE_JOINTS_JSON if s4.DEFAULT_LIVE_JOINTS_JSON.is_file() else None,
+            live_eef_json=s4.DEFAULT_LIVE_EEF_JSON if s4.DEFAULT_LIVE_EEF_JSON.is_file() else None,
+            stage_5_safety_path=EXP_ROOT / "README.md",
+        )
+    with pytest.raises(ValueError, match="Invalid stage_5_safety_path"):
+        s4.verify_stage_4_state_alignment(
+            raw_episode_dir=None,
+            handeye_yaml=None,
+            lerobot_dataset_dir=None,
+            live_joints_json=None,
+            live_eef_json=None,
+            stage_5_safety_path=EXP_ROOT / "README.md",
+            allow_offline_synthetic=True,
+        )
+    if s4.DEFAULT_LIVE_JOINTS_JSON.is_file() and s4.DEFAULT_LIVE_EEF_JSON.is_file():
+        ext_s5_dir = tmp_path / "ext_s4_repo" / "stage_5"
+        shutil.copytree(EXP_ROOT / "stage_5", ext_s5_dir, ignore=shutil.ignore_patterns("__pycache__", "tests", "artifacts"))
+        orig_s5_mod = sys.modules.get("stage_5")
+        g2_ext = s4.verify_autolife_head_camera_and_live_snapshot(
+            live_joints_json=s4.DEFAULT_LIVE_JOINTS_JSON,
+            live_eef_json=s4.DEFAULT_LIVE_EEF_JSON,
+            stage_5_safety_path=ext_s5_dir / "safety_interface.py",
+        )
+        assert g2_ext["status"] == "PASS"
+        assert g2_ext["live_snapshot"]["stage5_robot_observation_compat"]["resolved_module_file"] == str(
+            (ext_s5_dir / "ros2_bridge.py").resolve()
+        )
+        assert sys.modules.get("stage_5") is orig_s5_mod
 
     # 未显式传 allow_offline_synthetic=True 时传 None 必须抛 ValueError
     with pytest.raises(ValueError):
@@ -532,7 +568,7 @@ def _write_synthetic_stage4_dataset(
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    syn = s4._build_synthetic_pika_sequence(n_frames=max(ep_len, 2))
+    syn = s4_kg._build_synthetic_pika_sequence(n_frames=max(ep_len, 2))
     states = np.empty((ep_len, 20), dtype=np.float32)
     for t in range(ep_len):
         st = s4.encode_pika_state_20d(

@@ -439,24 +439,54 @@ class TestStripHeadToUmi(unittest.TestCase):
     def test_fingerprint_parity_with_pika_exporter(self) -> None:
         if not PIKA_EXPORTER.is_file():
             self.skipTest(f"pika_to_lerobot_pi05.py not found: {PIKA_EXPORTER}")
-        exporter_dir = PIKA_EXPORTER.parent
-        if str(exporter_dir) not in sys.path:
-            sys.path.insert(0, str(exporter_dir))
-        import pika_to_lerobot_pi05 as exp
+        exporter_dir = str(PIKA_EXPORTER.parent)
+        added_to_path = exporter_dir not in sys.path
+        if added_to_path:
+            sys.path.insert(0, exporter_dir)
+        try:
+            import pika_to_lerobot_pi05 as exp
 
-        fp_exp = exp.compute_calibration_fingerprint(
-            mode="umi",
-            handeye_yaml=None,
-            pika_left_offset_m=(0.0, 0.0, 0.0),
-            pika_right_offset_m=(0.0, 0.0, 0.0),
-            max_open_m=0.0967,
+            fp_exp = exp.compute_calibration_fingerprint(
+                mode="umi",
+                handeye_yaml=None,
+                pika_left_offset_m=(0.0, 0.0, 0.0),
+                pika_right_offset_m=(0.0, 0.0, 0.0),
+                max_open_m=0.0967,
+            )
+            fp_umi = compute_umi_calibration_fingerprint(
+                pika_left_offset_m=(0.0, 0.0, 0.0),
+                pika_right_offset_m=(0.0, 0.0, 0.0),
+                max_open_m=0.0967,
+            )
+            self.assertEqual(fp_exp, fp_umi)
+        finally:
+            if added_to_path:
+                try:
+                    sys.path.remove(exporter_dir)
+                except ValueError:
+                    pass
+
+    def test_cli_module_public_reexports(self) -> None:
+        """P2-09: data_tools.strip_head_to_umi preserves historical public helper exports."""
+        from data_tools import strip_head_to_umi as cli_mod
+
+        expected = (
+            "rot6d_col_major_to_rotmat_batch",
+            "so3_geodesic_deg_batch",
+            "compose_step_deltas_to_chunk_anchored",
+            "transform_state_umi_ego_to_umi",
+            "compute_exact_vector_stats",
+            "compute_umi_calibration_fingerprint",
+            "compute_chunk_anchored_stats_from_episodes",
+            "verify_episode_geometric_invariants",
+            "strip_umi_ego_dataset_to_umi",
+            "verify_stripped_umi_dataset",
+            "build_arg_parser",
+            "main",
         )
-        fp_umi = compute_umi_calibration_fingerprint(
-            pika_left_offset_m=(0.0, 0.0, 0.0),
-            pika_right_offset_m=(0.0, 0.0, 0.0),
-            max_open_m=0.0967,
-        )
-        self.assertEqual(fp_exp, fp_umi)
+        for name in expected:
+            self.assertIn(name, cli_mod.__all__)
+            self.assertTrue(callable(getattr(cli_mod, name)))
 
     def test_pandas_metadata_sanitization_and_strict_ordering_guards(self) -> None:
         with tempfile.TemporaryDirectory() as td:

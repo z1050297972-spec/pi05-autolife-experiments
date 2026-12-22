@@ -26,6 +26,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from common.paths import PI05_BASE_SNAPSHOT
 from inference.shared.protocol import (
     CAMERA_NAMES,
     VALID_ACTION_SEMANTICS,
@@ -45,11 +46,7 @@ __all__ = [
     "verify_and_strict_load_pi05_weights",
 ]
 
-DEFAULT_PI05_BASE_CHECKPOINT = (
-    "/home/shawn/.cache/huggingface/hub/"
-    "models--lerobot--pi05_base/snapshots/"
-    "22c30e5b34f9e7ab738b1b34fc2fc5ecfe2d28f0"
-)
+DEFAULT_PI05_BASE_CHECKPOINT = str(PI05_BASE_SNAPSHOT)
 
 _LOGGER = logging.getLogger("inference.server")
 

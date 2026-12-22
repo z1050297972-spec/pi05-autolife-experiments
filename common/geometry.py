@@ -65,17 +65,30 @@ def as_finite_vec(value: object, length: int, name: str) -> np.ndarray:
 
 
 def as_float_array(obj: Any, shape: tuple[int, ...], name: str) -> np.ndarray:
-    """严格转换为指定形状的有限 float64 数组（拒绝 bool）。"""
+    """严格转换为指定形状的有限实数 float64 数组（拒绝 bool / 字符串 / 复数 / MaskedArray）。"""
+    if isinstance(obj, np.ma.MaskedArray):
+        raise ValueError(f"{name} must not be a MaskedArray.")
     reject_booleans(obj, name)
+    if isinstance(obj, np.ndarray):
+        if obj.shape != shape:
+            raise ValueError(f"{name} must have shape {shape}, got {obj.shape}.")
+        if obj.dtype == object:
+            flat = [as_finite_float(x, name) for x in obj.flat]
+            return np.array(flat, dtype=np.float64).reshape(shape)
+        if obj.dtype.kind not in ("i", "u", "f") or obj.dtype == np.bool_:
+            raise ValueError(f"{name} must have real numeric dtype, got {obj.dtype}.")
+        arr = obj.astype(np.float64, copy=True)
+        if not np.all(np.isfinite(arr)):
+            raise ValueError(f"{name} contains non-finite values.")
+        return arr
     try:
-        arr = np.asarray(obj, dtype=np.float64)
+        raw = np.asarray(obj, dtype=object)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{name} must be a numeric array: {exc}") from exc
-    if arr.shape != shape:
-        raise ValueError(f"{name} must have shape {shape}, got {arr.shape}.")
-    if not np.all(np.isfinite(arr)):
-        raise ValueError(f"{name} contains non-finite values.")
-    return arr.copy()
+    if raw.shape != shape:
+        raise ValueError(f"{name} must have shape {shape}, got {raw.shape}.")
+    flat = [as_finite_float(x, name) for x in raw.flat]
+    return np.array(flat, dtype=np.float64).reshape(shape)
 
 
 def validate_rotation_matrix(R: Any, *, atol: float = 1e-5) -> np.ndarray:
@@ -113,12 +126,12 @@ def so3_orthogonality_metrics(R: Any) -> dict[str, float]:
 def normalize_quat_xyzw(quat: Sequence[float] | np.ndarray, *, name: str = "quat_xyzw") -> np.ndarray:
     q = as_finite_vec(quat, 4, name)
     scale = float(np.max(np.abs(q)))
-    if scale < 1e-12:
-        raise ValueError(f"{name} has near-zero norm: {q.tolist()}")
+    if not math.isfinite(scale) or scale == 0.0:
+        raise ValueError(f"{name} has zero norm: {q.tolist()}")
     qs = q / scale
     n = float(np.linalg.norm(qs))
-    if not math.isfinite(n) or n < 1e-12:
-        raise ValueError(f"{name} has invalid norm.")
+    if not math.isfinite(n) or n <= 1e-12 or (scale <= 1.0 and scale * n <= 1e-12):
+        raise ValueError(f"{name} has near-zero norm: {q.tolist()}")
     return (qs / n).astype(np.float64)
 
 
@@ -260,20 +273,22 @@ def axis_angle_to_rotmat(axis: Sequence[float] | np.ndarray, angle_rad: float) -
     )
 
 
-def rotmat_to_rotvec(R: np.ndarray) -> np.ndarray:
-    """SO(3) 对数映射 ``axis * angle``（180° 分支取确定性符号）。"""
+def rotmat_to_rotvec(R: np.ndarray, *, canonicalize_pi_axis: bool = True) -> np.ndarray:
+    """SO(3) 对数映射 ``axis * angle``（``canonicalize_pi_axis=True`` 时在 180° 分支固定轴符号）。"""
     sv = 0.5 * np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]], dtype=np.float64)
     st = float(np.linalg.norm(sv))
     ct = max(-1.0, min(1.0, 0.5 * (float(np.trace(R)) - 1.0)))
     theta = math.atan2(st, ct)
     if theta < 1e-12:
-        return sv.copy()
-    if ct >= 0.0 or st > 1e-6:
+        return np.zeros(3, dtype=np.float64) if not canonicalize_pi_axis else sv.copy()
+    if (ct >= 0.0 or st > 1e-6) if canonicalize_pi_axis else (st > 1e-8):
         return np.zeros(3, dtype=np.float64) if st == 0.0 else (theta / st) * sv
     B = R + np.eye(3, dtype=np.float64)
     axis = B[:, int(np.argmax(np.linalg.norm(B, axis=0)))]
     n = float(np.linalg.norm(axis))
     axis = axis / n if n > 1e-12 else np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    if not canonicalize_pi_axis:
+        return theta * axis
     proj = float(np.dot(axis, sv))
     if abs(proj) > 1e-12:
         if proj < 0.0:
@@ -314,31 +329,47 @@ def rotmat_to_rot6d_col_major(R: Any) -> np.ndarray:
     return np.concatenate([Rm[:, 0], Rm[:, 1]]).astype(np.float64)
 
 
-def rot6d_col_major_to_rotmat(rot6d: Any, *, eps: float = 1e-8) -> np.ndarray:
-    """尺度无关两遍 Gram-Schmidt + 叉乘，还原严格 SO(3)。"""
+def rot6d_col_major_to_rotmat(
+    rot6d: Any,
+    *,
+    eps: float = 1e-8,
+    norm_eps: float | None = None,
+    collinear_eps: float | None = None,
+) -> np.ndarray:
+    """尺度无关两遍 Gram-Schmidt + 叉乘，还原严格 SO(3)。
+
+    - ``norm_eps``：原始列最小范数下限（未传时取 ``eps``）；
+    - ``collinear_eps``：两列夹角正弦 ``|sin(theta)|`` 下限（未传时取 ``eps``；真机预置与 C1 传 ``1e-6``）。
+    """
+    col_tol = as_finite_float(eps if norm_eps is None else norm_eps, "norm_eps")
+    sin_tol = as_finite_float(eps if collinear_eps is None else collinear_eps, "collinear_eps")
+    if col_tol <= 0.0 or sin_tol <= 0.0:
+        raise ValueError(f"rot6d tolerances must be > 0, got norm_eps={col_tol}, collinear_eps={sin_tol}.")
     v = as_float_array(rot6d, (6,), "rot6d")
     a1, a2 = v[0:3], v[3:6]
     n1 = float(np.linalg.norm(a1))
-    if not math.isfinite(n1) or n1 < eps:
-        raise ValueError(f"Degenerate rot6d first column (norm={n1:.3e} < {eps:.1e}).")
+    if not math.isfinite(n1) or n1 < col_tol:
+        raise ValueError(f"Degenerate rot6d first column (norm={n1:.3e} < {col_tol:.1e}).")
     n2_raw = float(np.linalg.norm(a2))
-    if not math.isfinite(n2_raw) or n2_raw < eps:
-        raise ValueError(f"Degenerate rot6d second column (norm={n2_raw:.3e} < {eps:.1e}).")
+    if not math.isfinite(n2_raw) or n2_raw < col_tol:
+        raise ValueError(f"Degenerate rot6d second column (norm={n2_raw:.3e} < {col_tol:.1e}).")
     b1 = a1 / n1
     a2_unit = a2 / n2_raw  # 先单位化再投影，使共线检测严格尺度无关
     u2 = a2_unit - float(np.dot(b1, a2_unit)) * b1
     n2 = float(np.linalg.norm(u2))
-    if not math.isfinite(n2) or n2 < eps:
-        raise ValueError(f"Collinear or degenerate rot6d second column (sin_theta={n2:.3e} < {eps:.1e}).")
+    if not math.isfinite(n2) or n2 < sin_tol:
+        raise ValueError(f"Collinear or degenerate rot6d second column (sin_theta={n2:.3e} < {sin_tol:.1e}).")
     b2 = u2 / n2
     u2_re = b2 - float(np.dot(b1, b2)) * b1  # 二次正交修正，近共线输入也收敛到机器精度
     n2_re = float(np.linalg.norm(u2_re))
-    if not math.isfinite(n2_re) or n2_re < eps:
-        raise ValueError(f"Collinear or degenerate rot6d second column after re-orthogonalization (norm={n2_re:.3e}).")
+    if not math.isfinite(n2_re) or n2_re < col_tol:
+        raise ValueError(
+            f"Collinear or degenerate rot6d second column after re-orthogonalization (norm={n2_re:.3e} < {col_tol:.1e})."
+        )
     b2 = u2_re / n2_re
     b3 = np.cross(b1, b2)
     n3 = float(np.linalg.norm(b3))
-    if not math.isfinite(n3) or n3 < eps:
+    if not math.isfinite(n3) or n3 < col_tol:
         raise ValueError("Degenerate cross product while restoring SO(3) from rot6d.")
     R = np.column_stack([b1, b2, b3 / n3]).astype(np.float64)
     metrics = so3_orthogonality_metrics(R)

@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-import sys
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -17,6 +16,8 @@ STAGE_2_DIR = Path(__file__).resolve().parents[1]
 from stage_2 import orientation as s21
 from stage_2 import translation as s22
 from stage_2 import se3_alignment as s23
+from stage_2.gripper_geometry import _eval_autolife_gripper_at_angle
+from stage_2.se3_viz import _build_closed_gripper_mesh_in_wrist
 
 
 def test_se3_primitives_and_boundary_rejections() -> None:
@@ -292,11 +293,11 @@ def test_closed_gripper_mesh_matches_canonical_pad_center() -> None:
         q_closed_deg = float(s22_auto["arms"][side]["closed_state"]["q_deg"])
         lf_tris = s22.read_binary_stl_triangles(mesh_dir / f"Link_{cap}_Gripper_Left_Finger.STL")
         rf_tris = s22.read_binary_stl_triangles(mesh_dir / f"Link_{cap}_Gripper_Right_Finger.STL")
-        eval_res = s22._eval_autolife_gripper_at_angle(kin, side, q_closed_deg, lf_tris, rf_tris)
+        eval_res = _eval_autolife_gripper_at_angle(kin, side, q_closed_deg, lf_tris, rf_tris)
         assert abs(eval_res["gap_m"]) < 5e-5
 
         # 直接校验 _build_closed_gripper_mesh_in_wrist 合并顶点中左/右指切片是否严格匹配主关节 FK（防止回退到子关节驱动）
-        verts, faces = s23._build_closed_gripper_mesh_in_wrist(kin, mesh_dir, side, q_closed_deg)
+        verts, faces = _build_closed_gripper_mesh_in_wrist(kin, mesh_dir, side, q_closed_deg)
         assert verts.shape[0] > 100 and faces.shape[0] > 100
         q_map = {f"Joint_{cap}_Gripper": q_closed_deg}
         n_wrist = s22.read_binary_stl_triangles(mesh_dir / f"{wrist_link}.STL").shape[0] * 3

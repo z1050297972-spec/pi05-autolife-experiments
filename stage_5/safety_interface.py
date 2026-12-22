@@ -26,15 +26,16 @@ from .safety_guard import (
     ActionChunkInput, ActionSemantics, ArmBubbleConstraint, ArmCommandTarget, ArmSide,
     ChunkExecutionReport, DEFAULT_NODE_ID, ESTOP_MANUAL_RESET_ACK, ExecutionMode,
     FACTORY_EEF_MAX_STEP_M, FACTORY_EEF_WS_MAX_M, FACTORY_EEF_WS_MIN_M,
-    HARD_MAX_HZ, HARD_MAX_ROT_DEG, HARD_MAX_TEST_SCALE_M, HARD_MIN_HZ, MAX_FUTURE_SKEW_S,
+    HARD_MAX_HZ, HARD_MAX_ROT_DEG, HARD_MAX_TEST_SCALE_M, HARD_MIN_HZ,
     ObservationReadError, PublishAbortedError, REQUIRED_EEF_COMMAND_KEYS, ReadOnlyGuardView,
     RobotObservation, SafeStepResult, SafetyConfig, SafetyGuard, VALID_ACTION_SEMANTICS, VALID_ARM_SIDES,
-    as_finite_float, as_finite_vec, _as_strict_bool, _as_strict_float_array, _as_strict_int,
+    as_finite_float, as_finite_vec,
     align_quat_hemisphere, install_process_signal_handlers, normalize_quat_xyzw,
     quat_geodesic_angle_deg, quat_geodesic_angle_rad, quat_mul_xyzw, quat_slerp_xyzw,
     quat_xyzw_to_rotmat, restore_process_signal_handlers, rot6d_col_major_to_rotmat,
     rotmat_to_quat_xyzw, rotvec_to_quat_xyzw, validate_eef_command_payload, validate_gripper_command_payload,
 )
+from .safety_types import _as_strict_bool, _as_strict_float_array, _as_strict_int
 DesiredArmTargets = dict[ArmSide, tuple[np.ndarray, np.ndarray, float]]
 _MIN_HARD_PERIOD_NS: int = int(round((1.0 / HARD_MAX_HZ) * 1e9))
 

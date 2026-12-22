@@ -51,7 +51,6 @@ from stage_3.dataset_checks import (
     DEFAULT_PIKA_EXPORTER,
     DEFAULT_RAW_EPISODE,
     DEFAULT_STAGE_5_SAFETY,
-    _load_lerobot_parquet_episodes,
     verify_lerobot_dataset_and_cross_contracts,
     verify_stage_3_action_alignment,
 )
@@ -72,12 +71,10 @@ from stage_3.encoding import (
     unpack_bimanual_action_20d,
 )
 from stage_3.roundtrip_checks import (
-    _load_raw_episode_aligned_poses,
     verify_base_frame_invariance,
     verify_roundtrip_and_noise_stress,
 )
 from stage_3.viz import (
-    _decode_video_frames_jpeg,
     generate_stage_3_proof_svg,
     generate_stage_3_rerun,
 )

@@ -11,11 +11,19 @@ import numpy as np
 
 from common.autolife import AUTOLIFE_CANONICAL_TRANSLATION_M
 from common.contract import VALID_GRIPPER_REFS, GripperRef
-from common.geometry import reject_booleans
-from stage_2 import orientation as s21
+from common.geometry import (
+    axis_angle_to_rotmat,
+    geodesic_angle_deg,
+    reject_booleans,
+    validate_rotation_matrix,
+)
+from stage_2.canonical_frames import (
+    ArmSide,
+    get_autolife_canonical_rotation,
+    get_pika_canonical_rotation,
+    validate_side,
+)
 from stage_2.pivot_solver import REFERENCE_SETBACK_M
-
-ArmSide = s21.ArmSide
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +71,7 @@ def validate_se3(T: Any, *, atol: float = 1e-5) -> np.ndarray:
         raise ValueError(f"Expected 4x4 SE(3) matrix, got shape {arr.shape}.")
     if not np.all(np.isfinite(arr)):
         raise ValueError("SE(3) matrix contains non-finite values.")
-    s21.validate_rotation_matrix(arr[:3, :3], atol=atol)
+    validate_rotation_matrix(arr[:3, :3], atol=atol)
     bottom_expected = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
     if not np.allclose(arr[3, :], bottom_expected, atol=atol, rtol=0.0):
         raise ValueError(f"Invalid SE(3) bottom row {arr[3, :].tolist()}; expected [0, 0, 0, 1].")
@@ -75,7 +83,7 @@ def validate_se3(T: Any, *, atol: float = 1e-5) -> np.ndarray:
 def make_se3(R: Any, t: Any) -> np.ndarray:
     """由合法 SO(3) 旋转矩阵 R 与有限 3 维平移向量 t 构造 4x4 SE(3) 矩阵。"""
     reject_booleans(R, "rotation matrix R")
-    Rm = s21.validate_rotation_matrix(R)
+    Rm = validate_rotation_matrix(R)
     tv = _parse_vec3(t, "translation vector t")
     T = np.eye(4, dtype=np.float64)
     T[:3, :3] = Rm
@@ -98,7 +106,7 @@ def se3_error(T_a: Any, T_b: Any) -> dict[str, float]:
     Ta = validate_se3(T_a)
     Tb = validate_se3(T_b)
     pos_err_m = float(np.linalg.norm(Ta[:3, 3] - Tb[:3, 3]))
-    rot_err_deg = float(s21.geodesic_angle_deg(Ta[:3, :3], Tb[:3, :3]))
+    rot_err_deg = float(geodesic_angle_deg(Ta[:3, :3], Tb[:3, :3]))
     return {
         "pos_err_m": pos_err_m,
         "pos_err_mm": pos_err_m * 1000.0,
@@ -115,7 +123,7 @@ def delta_se3_from_axis_angle(
     ax = _parse_vec3(axis, "rotation axis")
     ang = _parse_finite_scalar(angle_deg, "angle_deg")
     tv = _parse_vec3(translation_m, "translation_m")
-    Rm = s21.axis_angle_to_rotmat(ax, math.radians(ang))
+    Rm = axis_angle_to_rotmat(ax, math.radians(ang))
     return make_se3(Rm, tv)
 
 
@@ -135,9 +143,9 @@ def get_autolife_canonical_transform(
     - 旋转部分：R_{robot <- E*} = Rx(+90°)（Stage 2.1）
     - 平移部分：t_{robot <- E*}（Stage 2.2，默认闭合接触面中心 pad_bbox_center）
     """
-    valid_side = s21.validate_side(side)
+    valid_side = validate_side(side)
     valid_ref = validate_gripper_ref(reference)
-    R_re = s21.get_autolife_canonical_rotation(valid_side)
+    R_re = get_autolife_canonical_rotation(valid_side)
     if t_override_m is not None:
         t_re = _parse_vec3(t_override_m, "t_override_m")
     else:
@@ -158,7 +166,7 @@ def load_pika_pivot_translation(
     同时核验标定报告中的 `pivot_point_name` 与 `tip_to_canonical_setback_m` 是否与调用方请求的
     `reference`（pad_bbox_center / pad_area_centroid / distal_tip）一致，防止 12.5 mm 基准错配静默通过。
     """
-    valid_side = s21.validate_side(side)
+    valid_side = validate_side(side)
     valid_ref = validate_gripper_ref(reference)
     path = Path(pivot_calibration_json).resolve()
     try:
@@ -252,11 +260,11 @@ def get_pika_canonical_transform(
     - 平移部分：优先使用已通过 PASS 门禁且参考点匹配的实机 Pivot 标定结果或显式 t_override_m；
       均未提供时退回标称零向量 [0, 0, 0]（驱动内置 M_trans(+0.172, 0, -0.076) m，禁止二次叠加）。
     """
-    valid_side = s21.validate_side(side)
+    valid_side = validate_side(side)
     valid_ref = validate_gripper_ref(reference)
     if pivot_calibration_json is not None and t_override_m is not None:
         raise ValueError("Specify at most one of pivot_calibration_json and t_override_m, not both.")
-    R_pe = s21.get_pika_canonical_rotation(valid_side)
+    R_pe = get_pika_canonical_rotation(valid_side)
     if pivot_calibration_json is not None:
         t_pe, _ = load_pika_pivot_translation(
             pivot_calibration_json,
@@ -283,7 +291,7 @@ def pika_pose_to_canonical(
     T_pika_E: Any | None = None,
 ) -> np.ndarray:
     """松灵原始位姿 -> 规范指尖系：T_{W <- E*} = T_{W <- pika} @ T_{pika <- E*}。"""
-    s21.validate_side(side)
+    validate_side(side)
     T_wp = validate_se3(T_W_pika)
     T_pe = get_pika_canonical_transform(side) if T_pika_E is None else validate_se3(T_pika_E)
     return validate_se3(T_wp @ T_pe)
@@ -296,7 +304,7 @@ def canonical_pose_to_pika(
     T_pika_E: Any | None = None,
 ) -> np.ndarray:
     """规范指尖系 -> 松灵驱动系：T_{W <- pika} = T_{W <- E*} @ inv(T_{pika <- E*})。"""
-    s21.validate_side(side)
+    validate_side(side)
     T_we = validate_se3(T_W_E)
     T_pe = get_pika_canonical_transform(side) if T_pika_E is None else validate_se3(T_pika_E)
     return validate_se3(T_we @ invert_se3(T_pe))
@@ -310,7 +318,7 @@ def autolife_wrist_to_canonical(
     reference: str = "pad_bbox_center",
 ) -> np.ndarray:
     """AutoLife 手腕位姿 -> 规范指尖系：T_{B <- E*} = T_{B <- robot} @ T_{robot <- E*}。"""
-    s21.validate_side(side)
+    validate_side(side)
     T_br = validate_se3(T_B_robot)
     T_re = (
         get_autolife_canonical_transform(side, reference=reference)
@@ -328,7 +336,7 @@ def canonical_to_autolife_wrist(
     reference: str = "pad_bbox_center",
 ) -> np.ndarray:
     """规范指尖系 -> AutoLife 目标手腕位姿：T_{B <- robot} = T_{B <- E*} @ inv(T_{robot <- E*})。"""
-    s21.validate_side(side)
+    validate_side(side)
     T_be = validate_se3(T_B_E)
     T_re = (
         get_autolife_canonical_transform(side, reference=reference)
@@ -365,10 +373,33 @@ def apply_canonical_delta_to_autolife_wrist(
 
         T_{B <- robot}^{cmd} = T_{B <- robot}(t) @ T_{robot <- E*} @ Delta_T_E @ inv(T_{robot <- E*})
     """
-    s21.validate_side(side)
+    validate_side(side)
     T_re = (
         get_autolife_canonical_transform(side, reference=reference)
         if T_robot_E is None
         else validate_se3(T_robot_E)
     )
     return apply_canonical_delta_se3(T_B_robot, Delta_T_E, T_re)
+
+
+__all__ = [
+    "AUTOLIFE_CANONICAL_TRANSLATION_M",
+    "ArmSide",
+    "GripperRef",
+    "VALID_GRIPPER_REFS",
+    "apply_canonical_delta_se3",
+    "apply_canonical_delta_to_autolife_wrist",
+    "autolife_wrist_to_canonical",
+    "canonical_pose_to_pika",
+    "canonical_to_autolife_wrist",
+    "delta_se3_from_axis_angle",
+    "get_autolife_canonical_transform",
+    "get_pika_canonical_transform",
+    "invert_se3",
+    "load_pika_pivot_translation",
+    "make_se3",
+    "pika_pose_to_canonical",
+    "se3_error",
+    "validate_gripper_ref",
+    "validate_se3",
+]

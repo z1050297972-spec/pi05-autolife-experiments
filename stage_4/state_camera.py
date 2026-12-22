@@ -22,7 +22,6 @@ if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录�
 
 from common.contract import VALID_GRIPPER_REFS
 from stage_4.dataset_gate import (
-    _load_lerobot_parquet_episodes_strict,
     verify_lerobot_state_and_umi_ablation,
     verify_stage_4_state_alignment,
 )
@@ -57,10 +56,6 @@ from stage_4.encoding import (
     STATE_20D_NAMES,
     StateMode,
     VALID_STATE_MODES,
-    _assert_pure_ascii,
-    _is_exact_int,
-    _pack_state_20d_from_se3,
-    _validate_state_mode,
     compute_autolife_head_camera_pose,
     encode_autolife_state_20d,
     encode_pika_state_20d,
@@ -72,15 +67,11 @@ from stage_4.encoding import (
     unpack_state_20d,
 )
 from stage_4.kinematics_gates import (
-    _build_synthetic_pika_sequence,
     _load_raw_episode_with_head,
     verify_autolife_head_camera_and_live_snapshot,
     verify_frame_invariance_and_roundtrip,
 )
 from stage_4.reprojection_gate import (
-    _build_reprojection_contact_sheet,
-    _cross_check_intrinsics_vs_handeye_yaml,
-    _verify_synthetic_reprojection_accuracy,
     verify_real_episode_reprojection_and_chest_mapping,
 )
 from stage_4.viz import generate_stage_4_proof_svg, generate_stage_4_rerun

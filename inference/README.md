@@ -59,26 +59,22 @@ inference/
 
 ## 二、两地启动与 310 精准同步命令
 
-### 1. 仅将机器人端必要模块同步到 AutoLife 310（绝不拷贝 `workstation/` 与 `rollouts/`）
+### 1. 仅将机器人端必要模块同步到 AutoLife 310（绝不拷贝 `workstation/`、`tests/`、`artifacts/` 与 `rollouts/`）
 
-> **重要提醒**：机载客户端与 Stage 5 依赖顶层纯 `numpy` 公共库 `common/`（几何变换、AutoLife 310 URDF 运动学与契约常量），同步时**务必将顶层 `common/` 一并 `rsync` 到 `/home/ubuntu/code/pi05_rollout/common/`**，否则 310 启动会报 `ModuleNotFoundError: No module named 'common'`。
+> **重要提醒**：请统一使用仓库标准同步脚本 [`scripts/sync_to_310.sh`](../scripts/sync_to_310.sh)（不再手工拼写多段 `rsync`）。该脚本仅同步机载运行时必需的 `common/`、`stage_5/`（排除 `tests/`、`artifacts/`、`README.md`）与 `inference/` 机器人子集（`__init__.py`、`configs/robot_autolife_umi_ego.yaml`、`shared/`、`robot/`），按显式白名单定点清理旧版扁平部署遗留文件（**绝不做根目录 `--delete`，完整保留机载 `inference/rollouts/` 日志**），并在同步后自动执行部署清单校验。
 
 ```bash
-# 在本地工作站执行，同步 shared/ + robot/ + configs/（仅 robot 配置）+ common/ + stage_5/ 到 310 实际部署目录
-rsync -avz --exclude='__pycache__/' --exclude='*.pyc' \
-  --exclude='workstation/' --exclude='rollouts/' --exclude='tests/' \
-  --exclude='configs/workstation_pi05.yaml' \
-  "/home/shawn/Desktop/pi0.5微调实验记录/inference/" \
-  ubuntu@10.1.244.50:/home/ubuntu/code/pi05_rollout/inference/
+cd "/home/shawn/Desktop/pi0.5微调实验记录"
 
-rsync -avz --exclude='__pycache__/' --exclude='*.pyc' --exclude='.pytest_cache/' \
-  "/home/shawn/Desktop/pi0.5微调实验记录/common/" \
-  ubuntu@10.1.244.50:/home/ubuntu/code/pi05_rollout/common/
+# 1) 预检（仅打印传输与待清理退役文件清单，不修改 310）
+bash scripts/sync_to_310.sh --dry-run
 
-rsync -avz --exclude='__pycache__/' --exclude='*.pyc' --exclude='.pytest_cache/' \
-  --exclude='*.rrd' --exclude='dataset_2_rrd/' --exclude='*.ipynb' \
-  "/home/shawn/Desktop/pi0.5微调实验记录/stage_5/" \
-  ubuntu@10.1.244.50:/home/ubuntu/code/pi05_rollout/stage_5/
+# 2) 正式同步并自动执行部署后清单校验（默认同步到 ubuntu@10.1.244.50:/home/ubuntu/code/pi05_rollout）
+bash scripts/sync_to_310.sh
+
+# （可选）覆盖目标主机/目录，或在本地临时目录做离线升级演练：
+# ROBOT_HOST=ubuntu@10.1.244.50 ROBOT_DIR=/home/ubuntu/code/pi05_rollout bash scripts/sync_to_310.sh
+# bash scripts/sync_to_310.sh --local-dest /tmp/test_310_sync
 ```
 
 ### 2. 本地工作站启动 GPU 推理服务（RTX 3090）

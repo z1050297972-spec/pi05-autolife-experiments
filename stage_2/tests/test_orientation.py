@@ -16,6 +16,8 @@ from common.paths import HANDEYE_YAML, LIVE_SNAPSHOT_EEF_JSON, LIVE_SNAPSHOT_JOI
 STAGE_2_DIR = Path(__file__).resolve().parents[1]
 
 from stage_2 import orientation as s21
+from stage_2.axxb_handeye import _slerp_rotmat
+from stage_2.canonical_frames import _rotmat_to_rotvec
 
 EPISODE_DIR = Path("/home/shawn/pika_datasets/test/episode0")
 requires_episode = pytest.mark.skipif(not EPISODE_DIR.is_dir(), reason=f"real sample episode missing: {EPISODE_DIR}")
@@ -56,6 +58,31 @@ def test_quaternion_and_rotmat_roundtrip_including_180deg_branches() -> None:
         assert abs(float(np.linalg.norm(q)) - 1.0) < 1e-12
         R_back = s21.quat_xyzw_to_rotmat(q)
         assert s21.geodesic_angle_deg(R, R_back) < 1e-12
+
+    # P1-03 回归：Stage 2 rotmat_to_quat_xyzw 必须保留参数名 R 并拦截非法矩阵（全零/反射/非正交缩放）
+    q_kw = s21.rotmat_to_quat_xyzw(R=np.eye(3))
+    assert np.allclose(q_kw, [0.0, 0.0, 0.0, 1.0], atol=1e-12)
+    for bad_R in (
+        np.zeros((3, 3), dtype=np.float64),
+        np.diag([1.0, 1.0, -1.0]),
+        np.diag([1.0, 2.0, 3.0]),
+    ):
+        with pytest.raises(ValueError):
+            s21.rotmat_to_quat_xyzw(bad_R)
+
+    # P2-01 回归：180° 混合符号旋转轴保持与基线一致的非规范化列选轴插值方向，及四元数精确欧氏范数零阈值边界
+    R_pi_mixed = np.array([[-0.6, -0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    expected_axis = np.array([-1.0, 2.0, 0.0], dtype=np.float64) / math.sqrt(5.0)
+    assert np.allclose(_rotmat_to_rotvec(R_pi_mixed), math.pi * expected_axis, atol=1e-12)
+    R_half = _slerp_rotmat(np.eye(3), R_pi_mixed, 0.5)
+    R_half_expected = s21.axis_angle_to_rotmat(expected_axis, math.pi / 2.0)
+    assert np.allclose(R_half, R_half_expected, atol=1e-12)
+    assert np.allclose(R_half @ R_half, R_pi_mixed, atol=1e-12)
+
+    with pytest.raises(ValueError):
+        s21.quat_xyzw_to_rotmat([1e-12, 0.0, 0.0, 0.0])
+    R_small_ok = s21.quat_xyzw_to_rotmat([6e-13, 6e-13, 6e-13, 6e-13])
+    assert np.allclose(R_small_ok, s21.quat_xyzw_to_rotmat([0.5, 0.5, 0.5, 0.5]), atol=1e-12)
 
 
 def test_canonical_roundtrip_and_similarity_transform_at_arbitrary_poses() -> None:

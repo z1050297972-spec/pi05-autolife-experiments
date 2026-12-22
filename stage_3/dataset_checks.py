@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import importlib
 import importlib.util
 import json
 import math
 from pathlib import Path
 import sys
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
 
@@ -42,6 +44,56 @@ DEFAULT_RAW_EPISODE = Path("/home/shawn/pika_datasets/bottle_transfer_3camera_1/
 DEFAULT_LEROBOT_DATASET = Path("/home/shawn/pika_datasets/bottle_transfer_3camera_1_lerobot_pi05")
 DEFAULT_STAGE_5_SAFETY = EXP_ROOT / "stage_5" / "safety_interface.py"
 DEFAULT_PIKA_EXPORTER = PIKA_EXPORTER
+
+
+@contextlib.contextmanager
+def _load_stage5_submodule(stage_5_safety_path: Path, submodule: str) -> Iterator[tuple[Any, Path]]:
+    """严格校验并按目标路径加载 stage_5 子模块（外部副本临时隔离加载并在 finally 还原 sys.modules/sys.path）。"""
+    s5_path = Path(stage_5_safety_path).resolve()
+    if not s5_path.is_file():
+        raise FileNotFoundError(f"Stage 5 safety interface not found: {s5_path}")
+    s5_pkg_dir = s5_path.parent
+    expected_target = (s5_pkg_dir / f"{submodule}.py").resolve()
+    if (
+        s5_path.suffix != ".py"
+        or s5_path.name != "safety_interface.py"
+        or s5_pkg_dir.name != "stage_5"
+        or not (s5_pkg_dir / "__init__.py").is_file()
+        or not (s5_pkg_dir / "ros2_bridge.py").is_file()
+        or not expected_target.is_file()
+    ):
+        raise ValueError(
+            f"Invalid stage_5_safety_path {s5_path}: expected a valid 'stage_5/safety_interface.py' "
+            "inside a stage_5 package directory containing '__init__.py' and 'ros2_bridge.py'."
+        )
+
+    local_s5_dir = (EXP_ROOT / "stage_5").resolve()
+    if s5_pkg_dir == local_s5_dir:
+        mod = importlib.import_module(f"stage_5.{submodule}")
+        mod_file = Path(getattr(mod, "__file__", "") or "").resolve()
+        if mod_file != expected_target:
+            raise ValueError(f"Resolved stage_5.{submodule} file {mod_file} does not match {expected_target}.")
+        yield mod, mod_file
+        return
+
+    saved_modules = {k: v for k, v in sys.modules.items() if k == "stage_5" or k.startswith("stage_5.")}
+    saved_path = list(sys.path)
+    try:
+        for k in list(saved_modules.keys()):
+            sys.modules.pop(k, None)
+        sys.path.insert(0, str(s5_pkg_dir.parent))
+        importlib.invalidate_caches()
+        mod = importlib.import_module(f"stage_5.{submodule}")
+        mod_file = Path(getattr(mod, "__file__", "") or "").resolve()
+        if mod_file.parent != s5_pkg_dir or mod_file != expected_target:
+            raise ValueError(f"External stage_5.{submodule} resolved to {mod_file}, expected {expected_target}.")
+        yield mod, mod_file
+    finally:
+        for k in [k for k in sys.modules if k == "stage_5" or k.startswith("stage_5.")]:
+            sys.modules.pop(k, None)
+        sys.modules.update(saved_modules)
+        sys.path[:] = saved_path
+        importlib.invalidate_caches()
 
 
 def _load_lerobot_parquet_episodes(dataset_dir: Path) -> list[dict[str, Any]]:
@@ -420,60 +472,58 @@ def verify_lerobot_dataset_and_cross_contracts(
     safety_check: dict[str, Any] = {"status": "SKIPPED"}
     if stage_5_safety_path is not None:
         s5_path = Path(stage_5_safety_path).resolve()
-        if not s5_path.is_file():
-            raise FileNotFoundError(f"Stage 5 safety interface not found: {s5_path}")
-        from stage_5 import safety_interface as s5
-
-        T_re_l = s23.get_autolife_canonical_transform("left", reference=reference)
-        T_re_r = s23.get_autolife_canonical_transform("right", reference=reference)
-        adapter = s5.CanonicalEStar20DAdapter(
-            T_left_robot_from_e_star=T_re_l,
-            T_right_robot_from_e_star=T_re_r,
-        )
-        kin = s21.load_urdf_kinematics(s23.DEFAULT_URDF)
-        q_reach = {"Joint_Left_Elbow": 90.0, "Joint_Right_Elbow": -90.0}
-        T_wl0 = kin.fk("Link_Left_Wrist_Lower_to_Gripper", q_reach, base_link="Link_Zero_Point")
-        T_wr0 = kin.fk("Link_Right_Wrist_Lower_to_Gripper", q_reach, base_link="Link_Zero_Point")
-        obs = s5.RobotObservation(
-            ts_ns=1_000_000_000,
-            left_pos=T_wl0[:3, 3].copy(),
-            left_quat_xyzw=s21.rotmat_to_quat_xyzw(T_wl0[:3, :3]),
-            right_pos=T_wr0[:3, 3].copy(),
-            right_quat_xyzw=s21.rotmat_to_quat_xyzw(T_wr0[:3, :3]),
-            left_gripper_01=0.5,
-            right_gripper_01=0.5,
-        )
-        cfg = s5.SafetyConfig(active_arms=("left", "right"))
-        # 界定锚点与探针步号（兼容短轨迹与任意有效 chunk_size），直接对比 Stage 5 纯几何解 raw_target
-        t_s5 = min(120, max(0, L0 - chunk_size))
-        s5_idxs = [min(t_s5 + k, L0 - 1) for k in range(chunk_size)]
-        sample_chunk = compose_step_deltas_to_chunk_anchored(ep0_acts[s5_idxs])
-        probe_k = min(24, chunk_size - 1)
-        raw_act = sample_chunk[probe_k]
-        s5_targets, s5_diags = adapter.decode_step_with_diagnostics(
-            raw_act,
-            anchor_obs=obs,
-            current_obs=obs,
-            active_arms=("left", "right"),
-            config=cfg,
-        )
-        s3_targets = apply_action_20d_to_autolife_wrists(T_wl0, T_wr0, raw_act, reference=reference)
-        max_p = 0.0
-        max_r = 0.0
-        max_g = 0.0
-        for side in ("left", "right"):
-            s5_raw_p = s5_diags[side].raw_target_pos
-            s5_raw_q = s5_diags[side].raw_target_quat_xyzw
-            _, _, s5_g = s5_targets[side]
-            T_s5 = s23.make_se3(s21.quat_xyzw_to_rotmat(s5_raw_q), s5_raw_p)
-            e = s23.se3_error(T_s5, s3_targets[side]["T_B_robot_cmd"])
-            max_p = max(max_p, e["pos_err_m"])
-            max_r = max(max_r, e["rot_err_deg"])
-            max_g = max(max_g, abs(float(s5_g) - s3_targets[side]["gripper_01"]))
+        with _load_stage5_submodule(s5_path, "safety_interface") as (s5, resolved_mod_file):
+            T_re_l = s23.get_autolife_canonical_transform("left", reference=reference)
+            T_re_r = s23.get_autolife_canonical_transform("right", reference=reference)
+            adapter = s5.CanonicalEStar20DAdapter(
+                T_left_robot_from_e_star=T_re_l,
+                T_right_robot_from_e_star=T_re_r,
+            )
+            kin = s21.load_urdf_kinematics(s23.DEFAULT_URDF)
+            q_reach = {"Joint_Left_Elbow": 90.0, "Joint_Right_Elbow": -90.0}
+            T_wl0 = kin.fk("Link_Left_Wrist_Lower_to_Gripper", q_reach, base_link="Link_Zero_Point")
+            T_wr0 = kin.fk("Link_Right_Wrist_Lower_to_Gripper", q_reach, base_link="Link_Zero_Point")
+            obs = s5.RobotObservation(
+                ts_ns=1_000_000_000,
+                left_pos=T_wl0[:3, 3].copy(),
+                left_quat_xyzw=s21.rotmat_to_quat_xyzw(T_wl0[:3, :3]),
+                right_pos=T_wr0[:3, 3].copy(),
+                right_quat_xyzw=s21.rotmat_to_quat_xyzw(T_wr0[:3, :3]),
+                left_gripper_01=0.5,
+                right_gripper_01=0.5,
+            )
+            cfg = s5.SafetyConfig(active_arms=("left", "right"))
+            # 界定锚点与探针步号（兼容短轨迹与任意有效 chunk_size），直接对比 Stage 5 纯几何解 raw_target
+            t_s5 = min(120, max(0, L0 - chunk_size))
+            s5_idxs = [min(t_s5 + k, L0 - 1) for k in range(chunk_size)]
+            sample_chunk = compose_step_deltas_to_chunk_anchored(ep0_acts[s5_idxs])
+            probe_k = min(24, chunk_size - 1)
+            raw_act = sample_chunk[probe_k]
+            s5_targets, s5_diags = adapter.decode_step_with_diagnostics(
+                raw_act,
+                anchor_obs=obs,
+                current_obs=obs,
+                active_arms=("left", "right"),
+                config=cfg,
+            )
+            s3_targets = apply_action_20d_to_autolife_wrists(T_wl0, T_wr0, raw_act, reference=reference)
+            max_p = 0.0
+            max_r = 0.0
+            max_g = 0.0
+            for side in ("left", "right"):
+                s5_raw_p = s5_diags[side].raw_target_pos
+                s5_raw_q = s5_diags[side].raw_target_quat_xyzw
+                _, _, s5_g = s5_targets[side]
+                T_s5 = s23.make_se3(s21.quat_xyzw_to_rotmat(s5_raw_q), s5_raw_p)
+                e = s23.se3_error(T_s5, s3_targets[side]["T_B_robot_cmd"])
+                max_p = max(max_p, e["pos_err_m"])
+                max_r = max(max_r, e["rot_err_deg"])
+                max_g = max(max_g, abs(float(s5_g) - s3_targets[side]["gripper_01"]))
         s5_ok = max_p < 1e-12 and max_r < 1e-10 and max_g < 1e-12
         safety_check = {
             "status": "PASS" if s5_ok else "FAIL",
             "safety_interface_path": str(s5_path),
+            "resolved_module_file": str(resolved_mod_file),
             "anchor_index": t_s5,
             "probe_step_index": probe_k,
             "wrist_pos_diff_m": max_p,

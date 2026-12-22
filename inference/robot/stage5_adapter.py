@@ -13,9 +13,17 @@ import inspect
 import logging
 from typing import Any, Callable
 
+import numpy as np
+
 from common.autolife import (
     compute_autolife_head_camera_pose,
     get_autolife_T_robot_from_e_star,
+)
+from common.geometry import (
+    quat_xyzw_to_rotmat,
+    rot6d_col_major_to_rotmat,
+    rotmat_to_quat_xyzw,
+    rotmat_to_rot6d_col_major,
 )
 from common.paths import EXP_ROOT
 from inference.robot.pre_pose import (
@@ -58,10 +66,24 @@ __all__ = [
     "evaluate_state_distribution",
     "get_autolife_T_robot_from_e_star",
     "observation_to_state_vector",
+    "quat_xyzw_to_rotmat",
     "resolve_head_camera_pose_from_obs",
+    "rot6d_colmajor_to_rotmat",
+    "rotmat_to_quat_xyzw",
+    "rotmat_to_rot6d_colmajor",
 ]
 
 _LOGGER = logging.getLogger("inference.stage5_adapter")
+
+
+def rotmat_to_rot6d_colmajor(rotmat: Any) -> np.ndarray:
+    """向后兼容重导出：列优先 6D 旋转（``float32``）。"""
+    return rotmat_to_rot6d_col_major(rotmat).astype(np.float32)
+
+
+def rot6d_colmajor_to_rotmat(rot6d: Any) -> np.ndarray:
+    """向后兼容重导出：按机载严格近共线阈值（``norm_eps=1e-8, collinear_eps=1e-6``）还原 SO(3)。"""
+    return rot6d_col_major_to_rotmat(rot6d, norm_eps=1e-8, collinear_eps=1e-6)
 
 # 双臂 canonical_e_star_20d 手腕法兰工作空间下界：
 # AutoLife 指尖 E* 位于 Link_{Left,Right}_Wrist_Lower_to_Gripper 前方 +22.91 cm，

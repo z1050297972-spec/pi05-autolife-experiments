@@ -106,7 +106,12 @@ def canonical_c_state_to_autolife_wrist_targets(
     target_poses: Poses = {}
     target_grippers: dict[str, float] = {}
     for side, i0 in (("left", 0), ("right", 10)):
-        T_CE = make_se3(rot6d_col_major_to_rotmat(st[i0 + 3 : i0 + 9]), st[i0 : i0 + 3])
+        T_CE = make_se3(
+            rot6d_col_major_to_rotmat(
+                st[i0 + 3 : i0 + 9], norm_eps=1e-8, collinear_eps=1e-6
+            ),
+            st[i0 : i0 + 3],
+        )
         T_er = invert_se3(get_autolife_T_robot_from_e_star(side, reference=reference))
         T_Bw = T_BC @ T_CE @ T_er
         target_poses[side] = (T_Bw[:3, 3].copy(), rotmat_to_quat_xyzw(T_Bw[:3, :3]))

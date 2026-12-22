@@ -27,7 +27,6 @@ import stage_5
 from stage_5 import (
     ActionAdapter,
     ActionChunkInput,
-    BaseUncalibratedTestAdapter,
     CanonicalEStar20DAdapter,
     ChunkExecutionReport,
     DEFAULT_GRIPPER_CALIBRATION_KNOTS,
@@ -37,9 +36,6 @@ from stage_5 import (
     ESTOP_MANUAL_RESET_ACK,
     ExecutionMode,
     FACTORY_EEF_MAX_STEP_M,
-    FACTORY_EEF_WS_MAX_M,
-    FACTORY_EEF_WS_MIN_M,
-    GripperMapper,
     HARD_MAX_HZ,
     HARD_MIN_HZ,
     MockRobotBackend,
@@ -50,17 +46,14 @@ from stage_5 import (
     RobotObservation,
     Ros2RobotBackend,
     SafeMotionExecutor,
-    SafeStepResult,
     SafetyConfig,
     SafetyGuard,
     align_quat_hemisphere,
     build_topic_names,
     combine_feedback_to_observation,
-    format_step_confirm_prompt,
     make_default_safe_observation,
     normalize_quat_xyzw,
     parse_eef_pose_payload,
-    parse_joints_status_payload,
     quat_geodesic_angle_deg,
     quat_mul_xyzw,
     quat_slerp_xyzw,
@@ -200,6 +193,19 @@ def test_quaternion_and_so3_primitives() -> None:
     assert np.allclose(rot6d_col_major_to_rotmat(rot6d), R, atol=1e-12)
     with pytest.raises(ValueError):
         rot6d_col_major_to_rotmat([1.0, 0.0, 0.0, 2.0, 0.0, 0.0])  # 共线奇异
+
+    # P1-01 回归：C1 精确契约（norm_eps=1e-8 接受 1e-7 正交列；collinear_eps=1e-6 拒近共线；拒字符串/掩码/复数/bool）
+    assert np.allclose(rot6d_col_major_to_rotmat([1e-7, 0.0, 0.0, 0.0, 1.0, 0.0]), np.eye(3), atol=1e-12)
+    for bad_rot6d in (
+        [1.0, 0.0, 0.0, 1.0, 1e-7, 0.0],
+        [1.0, 0.0, 0.0, 1.0, -1e-7, 0.0],
+        ["1", "0", "0", "0", "1", "0"],
+        np.ma.masked_array([1.0, 0.0, 0.0, 0.0, 1.0, 0.0], mask=[0, 0, 0, 0, 0, 0]),
+        np.array([1.0 + 1j, 0.0, 0.0, 0.0, 1.0, 0.0]),
+        [True, 0.0, 0.0, 0.0, 1.0, 0.0],
+    ):
+        with pytest.raises(ValueError):
+            rot6d_col_major_to_rotmat(bad_rot6d)  # type: ignore[arg-type]
 
 
 def test_gripper_4pt_calibration_and_rate_limit() -> None:

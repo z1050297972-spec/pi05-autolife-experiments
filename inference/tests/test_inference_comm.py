@@ -1210,6 +1210,264 @@ class TestServerAndClientIntegration(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_client_args(["--config", str(bad_yaml)])
 
+    def test_p1_1_post_infer_disconnect_no_transparent_retry_immediate_estop(self) -> None:
+        """P1-1: POST /infer must never transparently retry on disconnect; first drop triggers immediate E-Stop with 0 publishes."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import robot_safety.ros2_bridge as rs_ros
+        from inference.robot.http_transport import C2HttpTransport, HttpTransportError
+        from inference.shared.response_codec import HealthResponse
+
+        state = {"health_hits": 0, "infer_hits": 0}
+        state_lock = threading.Lock()
+        token = "tok-p1-1"
+
+        class _DropFirstInferHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:
+                if self.path != "/health":
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                with state_lock:
+                    state["health_hits"] += 1
+                health = HealthResponse(
+                    protocol_version=PROTOCOL_VERSION,
+                    status="ok",
+                    ready=True,
+                    busy=False,
+                    model_id="mock-pi05",
+                    checkpoint="mock",
+                    device="cpu",
+                    dtype="float32",
+                    chunk_size=10,
+                    action_dim=7,
+                    expected_state_dim=20,
+                    has_norm_stats=False,
+                    action_semantics="base_uncalibrated_test",
+                    warmup_done=True,
+                    requests_served=0,
+                    server_ts_ns=time.time_ns(),
+                )
+                body = json.dumps(health.to_dict()).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw_body = self.rfile.read(length) if length > 0 else b""
+                with state_lock:
+                    state["infer_hits"] += 1
+                    hit = state["infer_hits"]
+                if hit == 1:
+                    # Drop connection after reading full POST /infer body without sending any response
+                    self.close_connection = True
+                    return
+                req = decode_infer_request(raw_body)
+                chunk = np.zeros((10, 7), dtype=np.float32)
+                chunk[:, 6] = 0.5
+                resp = InferResponse(
+                    request_id=req.request_id,
+                    frame_seq=req.frame_seq,
+                    server_ts_ns=time.time_ns(),
+                    chunk=chunk,
+                    infer_ms=1.0,
+                    decode_ms=0.1,
+                    has_norm_stats=False,
+                    action_semantics="base_uncalibrated_test",
+                    model_id="mock-pi05",
+                )
+                body = encode_infer_response(resp)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+
+        port = _find_free_port()
+        httpd = ThreadingHTTPServer(("127.0.0.1", port), _DropFirstInferHandler)
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{port}"
+            api = load_safety_api(allow_fallback=False)
+            cfg_rs = api.SafetyConfig(
+                mode=api.ExecutionMode.STEP_CONFIRM,
+                active_arms=("right",),
+                install_signal_handlers=False,
+            )
+            mock_backend = rs_ros.MockRobotBackend()
+            executor = api.SafeMotionExecutor(cfg_rs, backend=mock_backend, confirm_fn=lambda _p: True)
+
+            client_cfg = ClientConfig(
+                server_url=url,
+                token=token,
+                mode="step_confirm",
+                state_format="eef20d",
+                active_arms=("right",),
+                steps=2,
+                k_exec=1,
+                hz=10.0,
+                max_consecutive_timeouts=1,
+                install_signal_handlers=False,
+            )
+            summary = SyncInferenceClient(
+                client_cfg,
+                camera_rig=MockCameraRig(),
+                executor=executor,
+                safety_api=api,
+            ).run()
+
+            self.assertEqual(state["health_hits"], 1)
+            self.assertEqual(state["infer_hits"], 1)
+            self.assertTrue(summary.estopped)
+            self.assertTrue(executor.is_estopped)
+            self.assertIn("network_timeout_or_disconnect", summary.stop_reason or "")
+            self.assertEqual(summary.steps_completed, 0)
+            self.assertEqual(len(mock_backend.published_eef_commands), 0)
+            self.assertEqual(len(mock_backend.published_gripper_commands), 0)
+
+            # Direct _send_stdlib guard: even if caller forces retry_stale_keepalive=True on POST, attempts == 1
+            with state_lock:
+                state["infer_hits"] = 0
+            transport = C2HttpTransport(server_url=url, token=token)
+            try:
+                transport.check_health()  # establishes reusable keep-alive connection
+                with self.assertRaises(HttpTransportError):
+                    transport._send_stdlib(
+                        "POST",
+                        "/infer",
+                        headers={**transport.auth_headers, "Content-Type": CONTENT_TYPE_INFER},
+                        body=b"ping",
+                        read_timeout_s=1.0,
+                        retry_stale_keepalive=True,
+                    )
+                self.assertEqual(state["infer_hits"], 1)
+            finally:
+                transport.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=2.0)
+
+    def test_p1_3_sync_to_310_rejects_root_symlink_and_bare_system_dirs(self) -> None:
+        """P1-3: sync_to_310.sh must reject symlinks resolving to '/' or bare system top-level dirs with exit code 2."""
+        import os
+
+        sync_script = _EXPERIMENT_ROOT / "scripts" / "sync_to_310.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            link_root = Path(tmp) / "symlink_to_root"
+            os.symlink("/", link_root)
+            link_tmp = Path(tmp) / "symlink_to_tmp"
+            os.symlink("/tmp", link_tmp)
+
+            for extra_args in (
+                ["--local-dest", str(link_root), "--dry-run"],
+                ["--local-dest", str(link_root)],
+                ["--local-dest", str(link_tmp), "--dry-run"],
+                ["--dir", "/tmp/..", "--dry-run"],
+                ["--dir", "/etc", "--dry-run"],
+            ):
+                proc = subprocess.run(
+                    ["bash", str(sync_script), *extra_args],
+                    cwd=str(_EXPERIMENT_ROOT),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    2,
+                    f"Expected exit code 2 for args={extra_args}, got {proc.returncode}: {proc.stderr}",
+                )
+
+    def test_p1_4_pre_pose_strict_type_validation_and_adapter_rot6d_object_dtype(self) -> None:
+        """P1-4: reject JSON boolean / invalid gripper in pre-pose 20D state (0 publishes) and object-dtype rot6d."""
+        import robot_safety
+        import robot_safety.ros2_bridge as rs_ros
+        from inference.robot import safety_adapter as rs_adapter
+        from inference.robot.client import _load_pre_pose_state
+        from inference.robot.pre_pose import (
+            DEFAULT_UMI_EGO_READY_STATE_20D,
+            canonical_c_state_to_autolife_wrist_targets,
+            run_pre_pose,
+        )
+
+        # 1) Boolean at index 8 in JSON file & in-memory tuple/list
+        bad_bool_list: list[object] = [float(v) for v in DEFAULT_UMI_EGO_READY_STATE_20D.tolist()]
+        bad_bool_list[8] = False
+
+        bad_grip_list: list[object] = [float(v) for v in DEFAULT_UMI_EGO_READY_STATE_20D.tolist()]
+        bad_grip_list[9] = 1.5
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_bool_json = Path(tmp) / "bad_bool.json"
+            bad_bool_json.write_text(json.dumps(bad_bool_list), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                _load_pre_pose_state(str(bad_bool_json))
+
+            bad_grip_json = Path(tmp) / "bad_grip.json"
+            bad_grip_json.write_text(json.dumps(bad_grip_list), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                _load_pre_pose_state(str(bad_grip_json))
+
+        api = load_safety_api(allow_fallback=False)
+        rp = json.loads(ROLLOUT_INIT_POSE_JSON.read_text(encoding="utf-8"))
+        obs_standby = rs_ros.combine_feedback_to_observation(rp["raw_eef_msg"], rp["raw_joints_msg"])
+        obs_standby.ts_ns, obs_standby.recv_monotonic_ns = time.time_ns(), time.monotonic_ns()
+
+        for bad_vec in (bad_bool_list, bad_grip_list):
+            bad_cfg = ClientConfig(
+                token="tok-p1-4",
+                mode="closed_loop_safe",
+                state_format="canonical_c_e_star_20d",
+                active_arms=("left", "right"),
+                pre_pose="umi_ego_ready",
+                pre_pose_state_20d=tuple(bad_vec),  # type: ignore[arg-type]
+                pre_pose_max_steps=1,
+                steps=1,
+                hz=10.0,
+                install_signal_handlers=False,
+            )
+            with self.assertRaises(ValueError):
+                bad_cfg.validate()
+            with self.assertRaises(ValueError):
+                canonical_c_state_to_autolife_wrist_targets(obs_standby, target_state_20d=bad_vec)
+
+            cfg_rs = api.SafetyConfig(
+                mode=api.ExecutionMode.CLOSED_LOOP_SAFE,
+                active_arms=("left", "right"),
+                ws_min_m=rs_adapter.CANONICAL_BIMANUAL_WS_MIN_M,
+                install_signal_handlers=False,
+            )
+            mock_backend = rs_ros.MockRobotBackend(initial_obs=obs_standby.copy())
+            executor = api.SafeMotionExecutor(cfg_rs, backend=mock_backend)
+            rs_adapter.register_calibrated_canonical_adapter(executor, api)
+            with self.assertRaises(ValueError):
+                run_pre_pose(bad_cfg, executor, api, should_stop=lambda: False, signal_reason=lambda: None)
+            self.assertEqual(len(mock_backend.published_eef_commands), 0)
+            self.assertEqual(len(mock_backend.published_gripper_commands), 0)
+
+            with self.assertRaises(ValueError):
+                SyncInferenceClient(bad_cfg, camera_rig=MockCameraRig(), executor=executor, safety_api=api)
+            self.assertEqual(len(mock_backend.published_eef_commands), 0)
+            self.assertEqual(len(mock_backend.published_gripper_commands), 0)
+
+        # 2) safety_adapter.rot6d_colmajor_to_rotmat must match C1 and reject dtype=object arrays
+        obj_rot6d = np.array([1, 0, 0, 0, 1, 0], dtype=object)
+        with self.assertRaises(ValueError):
+            robot_safety.rot6d_col_major_to_rotmat(obj_rot6d)
+        with self.assertRaises(ValueError):
+            rs_adapter.rot6d_colmajor_to_rotmat(obj_rot6d)
+
 
 if __name__ == "__main__":
     unittest.main()

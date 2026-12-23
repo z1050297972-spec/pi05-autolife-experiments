@@ -90,6 +90,51 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+is_forbidden_root() {
+  case "$1" in
+    ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+normalize_lexical_path() {
+  local p="$1"
+  local is_abs=0
+  [[ "$p" == /* ]] && is_abs=1
+  local IFS='/'
+  local -a parts=()
+  local -a stack=()
+  read -ra parts <<< "$p"
+  local seg
+  for seg in "${parts[@]}"; do
+    if [[ -z "$seg" || "$seg" == "." ]]; then
+      continue
+    elif [[ "$seg" == ".." ]]; then
+      if [[ "${#stack[@]}" -gt 0 && "${stack[-1]}" != ".." ]]; then
+        unset "stack[$((${#stack[@]} - 1))]"
+      elif [[ "$is_abs" -eq 0 ]]; then
+        stack+=("..")
+      fi
+    else
+      stack+=("$seg")
+    fi
+  done
+  local joined=""
+  if [[ "${#stack[@]}" -gt 0 ]]; then
+    local IFS='/'
+    joined="${stack[*]}"
+  fi
+  if [[ "$is_abs" -eq 1 ]]; then
+    printf '/%s\n' "$joined"
+  else
+    printf '%s\n' "${joined:-.}"
+  fi
+}
+
 if [[ "$USE_LOCAL_DEST" -eq 1 ]]; then
   TARGET_DIR="$LOCAL_DEST"
   while [[ "$TARGET_DIR" == */ ]]; do
@@ -99,13 +144,15 @@ if [[ "$USE_LOCAL_DEST" -eq 1 ]]; then
     echo "ERROR: Refusing unsafe --local-dest='${LOCAL_DEST}'" >&2
     exit 2
   fi
-  RESOLVED_EXP="$(cd "$EXP_ROOT" && pwd -P)"
-  if [[ -d "$TARGET_DIR" ]]; then
-    RESOLVED_LOCAL="$(cd "$TARGET_DIR" && pwd -P)"
-    if [[ "$RESOLVED_LOCAL" == "$RESOLVED_EXP" ]]; then
-      echo "ERROR: Refusing --local-dest equal to source workspace: ${RESOLVED_EXP}" >&2
-      exit 2
-    fi
+  RESOLVED_EXP="$(readlink -f -- "$EXP_ROOT")"
+  RESOLVED_LOCAL="$(readlink -f -- "$TARGET_DIR" 2>/dev/null || readlink -m -- "$TARGET_DIR" 2>/dev/null || true)"
+  if is_forbidden_root "$RESOLVED_LOCAL"; then
+    echo "ERROR: Refusing unsafe resolved --local-dest='${LOCAL_DEST}' -> '${RESOLVED_LOCAL}'" >&2
+    exit 2
+  fi
+  if [[ "$RESOLVED_LOCAL" == "$RESOLVED_EXP" ]]; then
+    echo "ERROR: Refusing --local-dest equal to source workspace: ${RESOLVED_EXP}" >&2
+    exit 2
   fi
   DEST_PREFIX="${TARGET_DIR}"
   TARGET_LABEL="${TARGET_DIR} (local staging)"
@@ -117,6 +164,11 @@ else
   done
   if [[ -z "${ROBOT_HOST//[[:space:]]/}" || "$ROBOT_HOST" == "/" || -z "${TARGET_DIR//[[:space:]]/}" || "$TARGET_DIR" == "/" ]]; then
     echo "ERROR: Refusing unsafe target host='${ROBOT_HOST}' dir='${ROBOT_DIR}'" >&2
+    exit 2
+  fi
+  NORM_REMOTE_DIR="$(normalize_lexical_path "$TARGET_DIR")"
+  if is_forbidden_root "$NORM_REMOTE_DIR"; then
+    echo "ERROR: Refusing unsafe target dir='${ROBOT_DIR}' (normalized='${NORM_REMOTE_DIR}')" >&2
     exit 2
   fi
   DEST_PREFIX="${ROBOT_HOST}:${TARGET_DIR}"
@@ -149,6 +201,13 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
   run_on_target '
     set -euo pipefail
     ROOT="$1"
+    REAL_ROOT="$(readlink -f -- "$ROOT" 2>/dev/null || readlink -m -- "$ROOT" 2>/dev/null || true)"
+    case "$REAL_ROOT" in
+      ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+        echo "ERROR: Refusing unsafe resolved target root: ${ROOT} -> ${REAL_ROOT}" >&2
+        exit 2
+        ;;
+    esac
     mkdir -p "${ROOT}/se3_math" "${ROOT}/rigid_body" "${ROOT}/relative_pose" "${ROOT}/robot_safety" "${ROOT}/inference"
   '
 else
@@ -224,6 +283,13 @@ LEGACY_CLEANUP_SCRIPT='
 set -euo pipefail
 ROOT="$1"
 DRY="$2"
+REAL_ROOT="$(readlink -f -- "$ROOT" 2>/dev/null || readlink -m -- "$ROOT" 2>/dev/null || true)"
+case "$REAL_ROOT" in
+  ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+    echo "ERROR: Refusing unsafe resolved target root: ${ROOT} -> ${REAL_ROOT}" >&2
+    exit 2
+    ;;
+esac
 
 LEGACY_PATHS=(
   "common"
@@ -285,6 +351,13 @@ run_on_target "$LEGACY_CLEANUP_SCRIPT"
 MANIFEST_VERIFY_SCRIPT='
 set -euo pipefail
 ROOT="$1"
+REAL_ROOT="$(readlink -f -- "$ROOT" 2>/dev/null || readlink -m -- "$ROOT" 2>/dev/null || true)"
+case "$REAL_ROOT" in
+  ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+    echo "ERROR: Refusing unsafe resolved target root: ${ROOT} -> ${REAL_ROOT}" >&2
+    exit 2
+    ;;
+esac
 
 REQUIRED_FILES=(
   "se3_math/__init__.py"

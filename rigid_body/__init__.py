@@ -18,16 +18,23 @@ from rigid_body.autolife_extrinsics import (
     AUTOLIFE_R_ROBOT_FROM_E_STAR,
     AUTOLIFE_T_HEAD_LINK_TO_OPTICAL,
     VALID_GRIPPER_REFS,
+    ArmSide,
     GripperRef,
     compute_autolife_head_camera_pose,
     compute_autolife_head_camera_pose_analytic,
     get_autolife_T_robot_from_e_star,
+    validate_gripper_ref,
+    validate_side,
 )
 from rigid_body.rigid_attachment import (
+    R_PIKA_FROM_CANONICAL,
+    THREE_LOCATOR_BAKED_RPY_DEG,
+    THREE_LOCATOR_BAKED_TRANS_M,
     attach_distal_frame,
     conjugate_rigid_delta_rot,
     conjugate_rigid_delta_se3,
     detach_distal_frame,
+    get_pika_canonical_rotation,
 )
 
 __all__ = [
@@ -38,7 +45,11 @@ __all__ = [
     "AUTOLIFE_R_LINK_FROM_OPTICAL",
     "AUTOLIFE_R_ROBOT_FROM_E_STAR",
     "AUTOLIFE_T_HEAD_LINK_TO_OPTICAL",
+    "ArmSide",
     "GripperRef",
+    "R_PIKA_FROM_CANONICAL",
+    "THREE_LOCATOR_BAKED_RPY_DEG",
+    "THREE_LOCATOR_BAKED_TRANS_M",
     "VALID_GRIPPER_REFS",
     "attach_distal_frame",
     "compute_autolife_head_camera_pose",
@@ -47,4 +58,7 @@ __all__ = [
     "conjugate_rigid_delta_se3",
     "detach_distal_frame",
     "get_autolife_T_robot_from_e_star",
+    "get_pika_canonical_rotation",
+    "validate_gripper_ref",
+    "validate_side",
 ]

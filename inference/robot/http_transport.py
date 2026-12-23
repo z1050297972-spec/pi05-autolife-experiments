@@ -119,7 +119,7 @@ class C2HttpTransport:
         retry_stale_keepalive: bool = False,
     ) -> tuple[int, bytes]:
         path = f"{self._base_path}{subpath}"
-        attempts = 2 if retry_stale_keepalive else 1
+        attempts = 2 if (retry_stale_keepalive and method.upper() == "GET") else 1
         with self._lock:
             for attempt in range(attempts):
                 reused = self._conn is not None and self._conn.sock is not None
@@ -231,7 +231,7 @@ class C2HttpTransport:
             headers=headers,
             body=payload,
             read_timeout_s=self._read_timeout_s,
-            retry_stale_keepalive=True,
+            retry_stale_keepalive=False,
         )
         rtt_ms = (time.perf_counter() - t0) * 1000.0
         if status != 200:

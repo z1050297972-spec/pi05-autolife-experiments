@@ -1,6 +1,6 @@
 """AutoLife 310 实机 ``rollout_init_pose.json`` 严格解析与关节名/通信健康/镜像一致性校验。
 
-仅依赖标准库、``numpy``、``se3_math``、``relative_pose.contract_20d`` 与同包模块，
+仅依赖标准库、``numpy``、``se3_math`` 与同包模块，
 返回结构与 ``e2e/kinematics.py`` 中的 ``load_rollout_init_pose_json`` 100% 等价。
 """
 
@@ -12,8 +12,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from relative_pose.contract_20d import ArmSide
-from rigid_body.autolife_extrinsics import AUTOLIFE_LEG_WAIST_JOINTS, AUTOLIFE_NECK_JOINTS
+from rigid_body.autolife_extrinsics import AUTOLIFE_LEG_WAIST_JOINTS, AUTOLIFE_NECK_JOINTS, ArmSide
 from rigid_body.gripper_four_bar import default_motor_deg_to_gripper_01
 from se3_math.quaternion import quat_xyzw_to_rotmat
 from se3_math.se3_transform import make_se3

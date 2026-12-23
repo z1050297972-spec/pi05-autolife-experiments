@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 
 from inference.shared.protocol import VALID_IMAGE_ENCODINGS, ImageEncoding
+from relative_pose.gripper_norm import parse_gripper_01
+from se3_math.validators import as_finite_vec
 
 __all__ = ["ClientConfig", "SessionSummary"]
 
@@ -93,6 +95,10 @@ class ClientConfig:
             tv = getattr(self, tname)
             if not np.isfinite(tv) or float(tv) <= 0.0:
                 raise ValueError(f"{tname} must be finite > 0, got {tv!r}")
+        if self.pre_pose_state_20d is not None:
+            st = as_finite_vec(self.pre_pose_state_20d, 20, "target_state_20d")
+            parse_gripper_01(st[9], "left_gripper", clip=False)
+            parse_gripper_01(st[19], "right_gripper", clip=False)
 
 
 @dataclass

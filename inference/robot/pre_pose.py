@@ -13,10 +13,12 @@ import numpy as np
 
 from inference.robot.client_config import ClientConfig
 from inference.robot.state_encoder import resolve_head_camera_pose_from_obs
+from relative_pose.gripper_norm import parse_gripper_01
 from rigid_body.autolife_extrinsics import get_autolife_T_robot_from_e_star
 from se3_math.quaternion import quat_geodesic_angle_deg, quat_xyzw_to_rotmat, rotmat_to_quat_xyzw
 from se3_math.rot6d import rot6d_col_major_to_rotmat
 from se3_math.se3_transform import invert_se3, make_se3
+from se3_math.validators import as_finite_vec
 
 __all__ = [
     "DEFAULT_UMI_EGO_READY_STATE_20D",
@@ -74,12 +76,12 @@ def canonical_c_state_to_autolife_wrist_targets(
 ) -> tuple[Poses, dict[str, float]]:
     """把 20D ``canonical_c_e_star_20d`` 状态映射为 AutoLife base 系手腕位姿与夹爪目标。"""
     st = (
-        DEFAULT_UMI_EGO_READY_STATE_20D
+        DEFAULT_UMI_EGO_READY_STATE_20D.astype(np.float64, copy=False)
         if target_state_20d is None
-        else np.asarray(target_state_20d, dtype=np.float64).reshape(-1)
+        else as_finite_vec(target_state_20d, 20, "target_state_20d")
     )
-    if st.shape != (20,) or not np.all(np.isfinite(st)):
-        raise ValueError(f"target_state_20d must be finite 20D vector, got shape={st.shape}")
+    left_g, _ = parse_gripper_01(st[9], "left_gripper", clip=False)
+    right_g, _ = parse_gripper_01(st[19], "right_gripper", clip=False)
 
     T_BC = resolve_head_camera_pose_from_obs(
         obs,
@@ -90,7 +92,7 @@ def canonical_c_state_to_autolife_wrist_targets(
     )
     target_poses: Poses = {}
     target_grippers: dict[str, float] = {}
-    for side, i0 in (("left", 0), ("right", 10)):
+    for side, i0, g_val in (("left", 0, left_g), ("right", 10, right_g)):
         T_CE = make_se3(
             rot6d_col_major_to_rotmat(st[i0 + 3 : i0 + 9], norm_eps=1e-8, collinear_eps=1e-6),
             st[i0 : i0 + 3],
@@ -98,7 +100,7 @@ def canonical_c_state_to_autolife_wrist_targets(
         T_er = invert_se3(get_autolife_T_robot_from_e_star(side, reference=reference))
         T_Bw = T_BC @ T_CE @ T_er
         target_poses[side] = (T_Bw[:3, 3].copy(), rotmat_to_quat_xyzw(T_Bw[:3, :3]))
-        target_grippers[side] = float(np.clip(st[i0 + 9], 0.0, 1.0))
+        target_grippers[side] = g_val
     return target_poses, target_grippers
 
 
@@ -163,11 +165,12 @@ def run_pre_pose(
     if not getattr(safety_api, "is_real_safety", getattr(safety_api, "is_real_stage5", False)):
         raise RuntimeError("pre_pose requires real robot_safety SafeMotionExecutor (not fallback stub)")
 
-    target_vec = (
-        np.asarray(config.pre_pose_state_20d, dtype=np.float64)
-        if config.pre_pose_state_20d is not None
-        else DEFAULT_UMI_EGO_READY_STATE_20D
-    )
+    if config.pre_pose_state_20d is not None:
+        target_vec = as_finite_vec(config.pre_pose_state_20d, 20, "target_state_20d")
+        parse_gripper_01(target_vec[9], "left_gripper", clip=False)
+        parse_gripper_01(target_vec[19], "right_gripper", clip=False)
+    else:
+        target_vec = DEFAULT_UMI_EGO_READY_STATE_20D
     cur_obs = executor.read_observation(timeout_s=config.obs_timeout_s)
     require_full_head = config.require_full_head_pose
     T_BC_init = resolve_head_camera_pose_from_obs(

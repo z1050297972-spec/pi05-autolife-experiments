@@ -16,9 +16,9 @@ from typing import Any
 
 import numpy as np
 
-from relative_pose.canonical_frame import get_pika_canonical_rotation
-from relative_pose.contract_20d import validate_gripper_ref, validate_side
-from se3_math.quaternion import quat_xyzw_to_rotmat
+from rigid_body.autolife_extrinsics import validate_gripper_ref, validate_side
+from rigid_body.rigid_attachment import get_pika_canonical_rotation
+from se3_math.quaternion import quat_xyzw_to_rotmat_euclidean
 from se3_math.rotation_matrix import geodesic_angle_deg
 from se3_math.se3_transform import make_validated_se3, validate_se3
 from se3_math.validators import as_finite_float, as_float_array, reject_booleans
@@ -71,7 +71,7 @@ def load_ego_extrinsics_se3(
             )
     if "quaternion_xyzw" in entry and entry["quaternion_xyzw"] is not None:
         reject_booleans(entry["quaternion_xyzw"], f"{key}.quaternion_xyzw")
-        R_q = quat_xyzw_to_rotmat(entry["quaternion_xyzw"])
+        R_q = quat_xyzw_to_rotmat_euclidean(entry["quaternion_xyzw"])
         r_diff = float(geodesic_angle_deg(R_q, T[:3, :3]))
         if r_diff > 1e-2:
             raise ValueError(

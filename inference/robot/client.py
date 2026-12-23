@@ -35,7 +35,9 @@ from inference.robot.safety_adapter import (
 from inference.robot.shm_camera import AutoLifeCameraRig, CameraRig
 from inference.robot.state_encoder import CANONICAL_STATE_FORMATS, VALID_STATE_FORMATS
 from inference.shared.frame_header import DEFAULT_TOKEN_ENV, VALID_IMAGE_ENCODINGS
+from relative_pose.gripper_norm import parse_gripper_01
 from rigid_body.autolife_extrinsics import VALID_GRIPPER_REFS
+from se3_math.validators import as_finite_vec
 
 __all__ = [
     "ClientConfig",
@@ -151,11 +153,27 @@ def _load_pre_pose_state(raw: str | None) -> tuple[float, ...] | None:
         return None
     cand_path = Path(raw).expanduser()
     if cand_path.is_file():
-        loaded = json.loads(cand_path.read_text(encoding="utf-8"))
-        if not isinstance(loaded, list) or len(loaded) != 20:
+        try:
+            loaded = json.loads(cand_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"ERROR: Failed to parse --pre-pose-state JSON file {cand_path}: {exc}") from exc
+        if not isinstance(loaded, list):
             raise SystemExit(f"ERROR: --pre-pose-state JSON file must contain a 20-float list: {cand_path}")
-        return tuple(float(v) for v in loaded)
-    return _parse_csv_floats(raw, 20, "--pre-pose-state")
+        raw_vals = loaded
+    else:
+        try:
+            raw_vals = _parse_csv_floats(raw, 20, "--pre-pose-state")
+        except ValueError as exc:
+            raise SystemExit(f"ERROR: {exc}") from exc
+        if raw_vals is None:
+            return None
+    try:
+        vec = as_finite_vec(raw_vals, 20, "--pre-pose-state")
+        parse_gripper_01(vec[9], "left_gripper", clip=False)
+        parse_gripper_01(vec[19], "right_gripper", clip=False)
+    except ValueError as exc:
+        raise SystemExit(f"ERROR: {exc}") from exc
+    return tuple(float(v) for v in vec.tolist())
 
 
 def main(argv: list[str] | None = None) -> int:

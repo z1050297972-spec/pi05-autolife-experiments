@@ -16,7 +16,7 @@ from rigid_body.pika_extrinsics import REFERENCE_SETBACK_M
 from rigid_body.pivot_solver import solve_pivot_calibration
 from se3_math.axis_angle import axis_angle_to_rotmat
 from se3_math.euler_rpy import rpy_to_rotmat
-from se3_math.quaternion import quat_xyzw_to_rotmat
+from se3_math.quaternion import quat_xyzw_to_rotmat_euclidean
 
 
 def _parse_numeric_vector(raw: Any, expected_len: int, label: str) -> np.ndarray:
@@ -97,7 +97,7 @@ def load_pivot_capture_with_metadata(
         pos = _parse_numeric_vector(item.get("position"), 3, f"poses[{i}].position")
         if "quat_xyzw" in item:
             q = _parse_numeric_vector(item["quat_xyzw"], 4, f"poses[{i}].quat_xyzw")
-            R = quat_xyzw_to_rotmat(q)
+            R = quat_xyzw_to_rotmat_euclidean(q)
         elif "rpy_rad" in item:
             r, p_ang, y = _parse_numeric_vector(item["rpy_rad"], 3, f"poses[{i}].rpy_rad")
             R = rpy_to_rotmat(float(r), float(p_ang), float(y))

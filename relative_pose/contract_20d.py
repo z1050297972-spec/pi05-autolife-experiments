@@ -7,10 +7,15 @@ from __future__ import annotations
 
 from typing import Literal
 
-from rigid_body.autolife_extrinsics import VALID_GRIPPER_REFS, GripperRef
+from rigid_body.autolife_extrinsics import (
+    VALID_GRIPPER_REFS,
+    ArmSide,
+    GripperRef,
+    validate_gripper_ref,
+    validate_side,
+)
 
 # --- 通用枚举类型 -------------------------------------------------------------------
-ArmSide = Literal["left", "right"]
 ActionRepresentation = Literal["chunk_anchored", "step_delta"]
 
 # --- 20D 双臂布局（每臂：xyz + 列优先 rot6d + 绝对夹爪 [0, 1]） ---------------------
@@ -65,20 +70,6 @@ EXPECTED_CAMERA_FEATURE_MAP_BY_MODE: dict[str, dict[str, str]] = {
         RIGHT_RAW_CHANNEL: RIGHT_WRIST_CAM_KEY,
     },
 }
-
-
-def validate_side(side: str) -> ArmSide:
-    """校验左右臂标识，仅允许 ``'left'`` 或 ``'right'``。"""
-    if side not in ("left", "right"):
-        raise ValueError(f"Unsupported arm side {side!r}; expected 'left' or 'right'.")
-    return side  # type: ignore[return-value]
-
-
-def validate_gripper_ref(reference: str) -> GripperRef:
-    """校验 AutoLife 夹爪规范参考点名称。"""
-    if reference not in VALID_GRIPPER_REFS:
-        raise ValueError(f"Unsupported reference {reference!r}; expected one of {VALID_GRIPPER_REFS}.")
-    return reference  # type: ignore[return-value]
 
 
 def validate_state_mode(mode: str) -> StateMode:

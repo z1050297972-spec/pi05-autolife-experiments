@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from relative_pose.canonical_frame import R_PIKA_FROM_CANONICAL
+from rigid_body.rigid_attachment import R_PIKA_FROM_CANONICAL
 from rigid_body.pika_extrinsics import (
     DEFAULT_PAD_CENTER_SETBACK_M,
     PIKA_DRIVER_ROT_RPY_DEG,

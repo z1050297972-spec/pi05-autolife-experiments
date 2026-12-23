@@ -137,6 +137,7 @@ def test_onboard_init_untouched_and_workstation_import_hygiene() -> None:
         "stage_4",
         "stage_5",
         "e2e",
+        "relative_pose",
         "verification",
         "robot_safety",
         "torch",
@@ -796,3 +797,124 @@ def test_handeye_axxb_pair_selection_recovery_and_quality_gates() -> None:
                 drift_pairs.append((X_cur @ RB @ X_cur.T, RB))
     res_drift = solve_axxb_rotation_pairs(drift_pairs)
     assert not res_drift["stability_ok"] and res_drift["status"] != "PASS"
+
+
+# ---------------------------------------------------------------------------
+# 8. P2-6 & P2-8 regressions: URDF FK bit-exactness & Euclidean quat boundary
+# ---------------------------------------------------------------------------
+
+
+def test_p2_6_urdf_fk_base_inv_bit_exact_and_p2_8_euclidean_quat_boundary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # P2-6: bit-exact parity between URDF computation and stored Stage 2.3 constants
+    s22_offsets = compute_autolife_translation_offsets(URDF_PATH, default_reference="pad_bbox_center")
+    for side in ("left", "right"):
+        T_s23 = rb.get_autolife_T_robot_from_e_star(side, reference="pad_bbox_center")
+        t_s22 = np.asarray(
+            s22_offsets["arms"][side]["references"]["pad_bbox_center"]["t_robot_from_canonical_m"],
+            dtype=np.float64,
+        )
+        assert float(np.linalg.norm(T_s23[:3, 3] - t_s22)) == 0.0
+
+    # P2-8: offline calibration loaders use Euclidean ||q||_2 > 1e-12 boundary
+    q_accept = [6e-13, 6e-13, 6e-13, 6e-13]  # ||q||_2 = 1.2e-12 > 1e-12 -> accepted
+    q_reject = [1e-12, 0.0, 0.0, 0.0]  # ||q||_2 = 1e-12 <= 1e-12 -> rejected
+
+    # 1) load_ego_extrinsics_se3 (use decimal-point scientific notation so YAML 1.1 parses as float)
+    R_acc = sm.quat_xyzw_to_rotmat_euclidean(q_accept)
+    T_acc = sm.make_validated_se3(R_acc, [0.01, -0.02, 0.03])
+    q_accept_yaml = "[" + ", ".join(f"{v:.16e}" for v in q_accept) + "]"
+    yaml_acc = tmp_path / "ego_accept.yaml"
+    yaml_acc.write_text(
+        "T_tracker_to_camera_h_color_optical:\n"
+        f"  quaternion_xyzw: {q_accept_yaml}\n"
+        "  matrix_4x4:\n"
+        + "".join(f"    - {row.tolist()}\n" for row in T_acc),
+        encoding="utf-8",
+    )
+    T_loaded = load_ego_extrinsics_se3(yaml_acc)
+    assert np.allclose(T_loaded, T_acc, atol=1e-15)
+
+    R_rej = sm.quat_xyzw_to_rotmat(q_reject)
+    T_rej = sm.make_validated_se3(R_rej, [0.01, -0.02, 0.03])
+    q_reject_yaml = "[" + ", ".join(f"{v:.16e}" for v in q_reject) + "]"
+    yaml_rej = tmp_path / "ego_reject.yaml"
+    yaml_rej.write_text(
+        "T_tracker_to_camera_h_color_optical:\n"
+        f"  quaternion_xyzw: {q_reject_yaml}\n"
+        "  matrix_4x4:\n"
+        + "".join(f"    - {row.tolist()}\n" for row in T_rej),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        load_ego_extrinsics_se3(yaml_rej)
+
+    # 2) load_pivot_capture_json
+    cap_acc = tmp_path / "pivot_accept.json"
+    cap_acc.write_text(
+        json.dumps({"poses": [{"t": 0.0, "position": [0.1, 0.2, 0.3], "quat_xyzw": q_accept}]}),
+        encoding="utf-8",
+    )
+    _, _, rots_acc = load_pivot_capture_json(cap_acc)
+    assert np.allclose(rots_acc[0], R_acc, atol=1e-15)
+
+    cap_rej = tmp_path / "pivot_reject.json"
+    cap_rej.write_text(
+        json.dumps({"poses": [{"t": 0.0, "position": [0.1, 0.2, 0.3], "quat_xyzw": q_reject}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        load_pivot_capture_json(cap_rej)
+
+    # 3) pivot_cli._capture_live_pika_poses
+    from rigid_body import pivot_cli as cli_mod
+
+    for q_val, expect_ok in ((q_accept, True), (q_reject, False)):
+        cb_holder: dict[str, Any] = {}
+        msg = types.SimpleNamespace(
+            header=types.SimpleNamespace(stamp=types.SimpleNamespace(sec=0, nanosec=0)),
+            pose=types.SimpleNamespace(
+                position=types.SimpleNamespace(x=0.1, y=0.2, z=0.3),
+                orientation=types.SimpleNamespace(x=q_val[0], y=q_val[1], z=q_val[2], w=q_val[3]),
+            ),
+        )
+
+        class _MockNode:
+            def __init__(self, *_a: Any, **_k: Any) -> None:
+                pass
+
+            def create_subscription(self, _t: Any, _topic: str, cb: Any, _qos: Any) -> None:
+                cb_holder["cb"] = cb
+
+            def destroy_node(self) -> None:
+                pass
+
+        fake_rclpy = types.ModuleType("rclpy")
+        fake_rclpy.init = lambda **_k: None
+        fake_rclpy.shutdown = lambda: None
+        fake_rclpy.spin_once = lambda _n, timeout_sec=0.02: cb_holder["cb"](msg)
+        fake_node = types.ModuleType("rclpy.node")
+        fake_node.Node = _MockNode
+        fake_qos = types.ModuleType("rclpy.qos")
+        fake_qos.qos_profile_sensor_data = 10
+        fake_geom = types.ModuleType("geometry_msgs")
+        fake_geom_msg = types.ModuleType("geometry_msgs.msg")
+        fake_geom_msg.PoseStamped = object
+
+        monkeypatch.setitem(sys.modules, "rclpy", fake_rclpy)
+        monkeypatch.setitem(sys.modules, "rclpy.node", fake_node)
+        monkeypatch.setitem(sys.modules, "rclpy.qos", fake_qos)
+        monkeypatch.setitem(sys.modules, "geometry_msgs", fake_geom)
+        monkeypatch.setitem(sys.modules, "geometry_msgs.msg", fake_geom_msg)
+        monkeypatch.setattr(cli_mod.time, "sleep", lambda _s: None)
+        t_seq = iter([200.0, 200.01, 200.5])
+        monkeypatch.setattr(cli_mod.time, "monotonic", lambda: next(t_seq, 201.0))
+
+        if expect_ok:
+            _, _, rots_live, _ = cli_mod._capture_live_pika_poses("/pika_pose_l", 0.1, countdown_sec=0)
+            assert np.allclose(rots_live[0], R_acc, atol=1e-15)
+        else:
+            with pytest.raises(ValueError):
+                cli_mod._capture_live_pika_poses("/pika_pose_l", 0.1, countdown_sec=0)

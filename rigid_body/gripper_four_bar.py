@@ -1,6 +1,6 @@
 """AutoLife 310 四连杆平行夹爪接触面几何提取与 361 点单调开合运动学。
 
-仅依赖标准库、``numpy``、``se3_math``、``relative_pose.contract_20d`` 与同包刚体模块，
+仅依赖标准库、``numpy``、``se3_math`` 与同包刚体模块，
 不顶层硬依赖 ``robot_safety`` 或 ``stage_5``：
 - ``compute_autolife_translation_offsets``：由 URDF + 双指二进制 STL 精确二分求解闭合/满开状态、
   内侧平面接触面几何（``pad_bbox_center`` / ``pad_area_centroid`` / ``distal_tip``）与回缩曲线；
@@ -17,8 +17,12 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from relative_pose.contract_20d import ArmSide, VALID_GRIPPER_REFS, validate_side
-from rigid_body.autolife_extrinsics import AUTOLIFE_R_ROBOT_FROM_E_STAR
+from rigid_body.autolife_extrinsics import (
+    AUTOLIFE_R_ROBOT_FROM_E_STAR,
+    VALID_GRIPPER_REFS,
+    ArmSide,
+    validate_side,
+)
 from rigid_body.stl_mesh import read_binary_stl_triangles
 from rigid_body.urdf_loader import UrdfKinematics, load_urdf_kinematics
 from se3_math.validators import as_finite_float

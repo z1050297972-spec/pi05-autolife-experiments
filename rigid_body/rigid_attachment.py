@@ -14,8 +14,23 @@ from typing import Any
 
 import numpy as np
 
+from rigid_body.autolife_extrinsics import ArmSide, validate_side
 from se3_math.rotation_matrix import validate_rotation_matrix
 from se3_math.se3_transform import invert_validated_se3, validate_se3
+
+# 松灵 three_locator_node 驱动在发布 /pika_pose_l, /pika_pose_r 前已内置右乘：
+# M_rot(roll=0, pitch=+70°, yaw=180°) 与 M_trans(+0.172, 0, -0.076) m，禁止二次叠加。
+THREE_LOCATOR_BAKED_RPY_DEG: tuple[float, float, float] = (0.0, 70.0, 180.0)
+THREE_LOCATOR_BAKED_TRANS_M: tuple[float, float, float] = (0.172, 0.0, -0.076)
+
+R_PIKA_FROM_CANONICAL: np.ndarray = np.eye(3, dtype=np.float64)
+R_PIKA_FROM_CANONICAL.setflags(write=False)
+
+
+def get_pika_canonical_rotation(side: ArmSide) -> np.ndarray:
+    """返回松灵 Pika 端常数旋转外参 ``R_{pika <- E*}``（左右手标称值均为 ``I_3``）。"""
+    validate_side(side)
+    return R_PIKA_FROM_CANONICAL.copy()
 
 
 def attach_distal_frame(T_ref_body: Any, T_body_distal: Any) -> np.ndarray:
@@ -57,8 +72,12 @@ def conjugate_rigid_delta_rot(
 
 
 __all__ = [
+    "R_PIKA_FROM_CANONICAL",
+    "THREE_LOCATOR_BAKED_RPY_DEG",
+    "THREE_LOCATOR_BAKED_TRANS_M",
     "attach_distal_frame",
     "conjugate_rigid_delta_rot",
     "conjugate_rigid_delta_se3",
     "detach_distal_frame",
+    "get_pika_canonical_rotation",
 ]

@@ -1,7 +1,7 @@
 """Park-Martin ``AX = XB`` 手眼旋转配对筛选、SVD 正交投影求解与残差/可观测性评估核心模块。
 
 纯数学实现（零 OpenCV / 零 YAML / 零磁盘 IO 依赖），仅依赖标准库、``numpy``、``se3_math`` 与
-``relative_pose.canonical_frame``。
+``rigid_body.rigid_attachment``。
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from relative_pose.canonical_frame import R_PIKA_FROM_CANONICAL
+from rigid_body.rigid_attachment import R_PIKA_FROM_CANONICAL
 from se3_math.axis_angle import axis_angle_to_rotmat, rotmat_to_rotvec
 from se3_math.euler_rpy import rotmat_to_rpy_deg
 from se3_math.rotation_matrix import geodesic_angle_deg_unchecked, validate_rotation_matrix

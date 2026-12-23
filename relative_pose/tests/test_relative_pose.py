@@ -314,3 +314,79 @@ def test_onboard_packages_zero_heavy_dependencies_and_no_sys_path_ast() -> None:
                     assert alias.name.split(".")[0] not in banned, f"Banned import {alias.name} in {py_file}"
             elif isinstance(node, ast.ImportFrom) and node.module:
                 assert node.module.split(".")[0] not in banned, f"Banned import {node.module} in {py_file}"
+
+
+def test_top_level_eight_packages_strict_dag_zero_cycles() -> None:
+    """P2-7: AST-scan all 8 top-level packages (excluding tests/) and enforce a strict cycle-free DAG."""
+    from collections import deque
+
+    exp_root = Path(__file__).resolve().parents[2]
+    packages = (
+        "se3_math",
+        "rigid_body",
+        "relative_pose",
+        "robot_safety",
+        "data_pipeline",
+        "train",
+        "inference",
+        "verification",
+    )
+    pkg_set = set(packages)
+    edges: dict[str, set[str]] = {pkg: set() for pkg in packages}
+    self_loops: list[tuple[str, str]] = []
+
+    for pkg in packages:
+        for py_file in sorted((exp_root / pkg).rglob("*.py")):
+            if any(part in ("tests", "outputs", "rollouts", "artifacts", "__pycache__") for part in py_file.parts):
+                continue
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                imported_tops: list[str] = []
+                if isinstance(node, ast.Import):
+                    imported_tops.extend(alias.name.split(".", 1)[0] for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                    imported_tops.append(node.module.split(".", 1)[0])
+                for top in imported_tops:
+                    if top in pkg_set and top != pkg:
+                        edges[pkg].add(top)
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == pkg:
+                            self_loops.append((str(py_file.relative_to(exp_root)), alias.name))
+
+    assert self_loops == [], f"Unexpected package self-imports: {self_loops}"
+    assert "relative_pose" not in edges["rigid_body"], f"Reverse edge rigid_body -> relative_pose detected: {edges}"
+    assert edges["rigid_body"] <= {"se3_math"}, f"Unexpected dependencies for rigid_body: {edges['rigid_body']}"
+
+    # Kahn topological sort on dependency DAG (edge u -> v means u depends on v)
+    in_degree = {pkg: 0 for pkg in packages}
+    rev_adj: dict[str, list[str]] = {pkg: [] for pkg in packages}
+    for u, deps in edges.items():
+        in_degree[u] = len(deps)
+        for dep in deps:
+            rev_adj[dep].append(u)
+
+    queue = deque(sorted(pkg for pkg, deg in in_degree.items() if deg == 0))
+    topo_order: list[str] = []
+    while queue:
+        cur = queue.popleft()
+        topo_order.append(cur)
+        for nxt in sorted(rev_adj[cur]):
+            in_degree[nxt] -= 1
+            if in_degree[nxt] == 0:
+                queue.append(nxt)
+
+    assert len(topo_order) == len(packages), f"Package dependency cycle detected! edges={edges}, topo={topo_order}"
+    assert topo_order.index("se3_math") < topo_order.index("rigid_body") < topo_order.index("relative_pose")
+
+    # Verify relative_pose keeps 100% public API re-exports intact
+    import relative_pose as rp
+    import rigid_body as rb
+
+    assert rp.ArmSide == rb.ArmSide
+    assert rp.validate_side is rb.validate_side
+    assert rp.validate_gripper_ref is rb.validate_gripper_ref
+    assert rp.R_PIKA_FROM_CANONICAL is rb.R_PIKA_FROM_CANONICAL
+    assert rp.THREE_LOCATOR_BAKED_RPY_DEG == rb.THREE_LOCATOR_BAKED_RPY_DEG
+    assert rp.THREE_LOCATOR_BAKED_TRANS_M == rb.THREE_LOCATOR_BAKED_TRANS_M
+    assert rp.get_pika_canonical_rotation is rb.get_pika_canonical_rotation

@@ -85,8 +85,8 @@ def _check_robot_safety_observation_bridge(
     s_path = Path(robot_safety_path).resolve()
     with load_safety_submodule(s_path, "ros2_bridge") as (bridge_mod, resolved_mod_file):
         obs = bridge_mod.combine_feedback_to_observation(eef_payload, joints_payload)
-        s_obs_ego = encode_robot_observation_state_20d(obs, mode="umi_ego", reference=valid_ref, kin=kin)
-        s_obs_umi = encode_robot_observation_state_20d(obs, mode="umi", reference=valid_ref, kin=kin)
+    s_obs_ego = encode_robot_observation_state_20d(obs, mode="umi_ego", reference=valid_ref, kin=kin)
+    s_obs_umi = encode_robot_observation_state_20d(obs, mode="umi", reference=valid_ref, kin=kin)
 
     knot_deg = np.array([0.0, 150.0, 250.0, 360.0], dtype=np.float64)
     knot_gap = np.array([9.00, 5.25, 2.25, 0.00], dtype=np.float64)

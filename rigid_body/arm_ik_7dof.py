@@ -14,8 +14,12 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from relative_pose.contract_20d import ArmSide, validate_side
-from rigid_body.autolife_extrinsics import AUTOLIFE_NECK_JOINTS, AUTOLIFE_R_LINK_FROM_OPTICAL
+from rigid_body.autolife_extrinsics import (
+    AUTOLIFE_NECK_JOINTS,
+    AUTOLIFE_R_LINK_FROM_OPTICAL,
+    ArmSide,
+    validate_side,
+)
 from rigid_body.gripper_four_bar import AUTOLIFE_GRIPPER_MIMICS, DEFAULT_AUTOLIFE_URDF_PATH
 from rigid_body.rollout_init_pose import AUTOLIFE_ARM_JOINT_NAMES
 from rigid_body.urdf_loader import JointSpec, load_urdf_kinematics

@@ -18,7 +18,7 @@ import numpy as np
 from rigid_body.autolife_extrinsics import AUTOLIFE_NECK_JOINTS, AUTOLIFE_R_LINK_FROM_OPTICAL
 from se3_math.axis_angle import axis_angle_to_rotmat
 from se3_math.euler_rpy import rpy_to_rotmat
-from se3_math.se3_transform import invert_se3, make_se3, validate_se3
+from se3_math.se3_transform import make_se3, validate_se3
 from se3_math.validators import as_finite_float, as_float_array
 
 DEFAULT_CAMERA_LINK = "Link_Camera_Head_Forehead"
@@ -167,7 +167,7 @@ class UrdfKinematics:
             return T_root_target
         if base_link not in self.all_links:
             raise KeyError(f"Base link {base_link!r} not found in URDF.")
-        return invert_se3(_fk_from_root(base_link)) @ T_root_target
+        return np.linalg.inv(_fk_from_root(base_link)) @ T_root_target
 
 
 def _parse_origin(elem: ET.Element | None) -> tuple[np.ndarray, np.ndarray]:

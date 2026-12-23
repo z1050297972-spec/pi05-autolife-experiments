@@ -44,6 +44,7 @@ from rigid_body.autolife_extrinsics import (
 )
 from se3_math.quaternion import quat_xyzw_to_rotmat, rotmat_to_quat_xyzw
 from se3_math.rot6d import rot6d_col_major_to_rotmat, rotmat_to_rot6d_col_major
+from se3_math.validators import as_finite_vec
 
 _LOGGER = logging.getLogger("inference.safety_adapter")
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -59,7 +60,8 @@ def rotmat_to_rot6d_colmajor(rotmat: Any) -> np.ndarray:
 
 def rot6d_colmajor_to_rotmat(rot6d: Any) -> np.ndarray:
     """按机载严格近共线阈值（``norm_eps=1e-8, collinear_eps=1e-6``）还原 SO(3)。"""
-    return rot6d_col_major_to_rotmat(rot6d, norm_eps=1e-8, collinear_eps=1e-6)
+    v = as_finite_vec(rot6d, 6, "rot6d")
+    return rot6d_col_major_to_rotmat(v, norm_eps=1e-8, collinear_eps=1e-6)
 
 
 @dataclass

@@ -1150,3 +1150,61 @@ def test_generate_stage_4_rerun_when_installed(tmp_path: Path) -> None:
     )
     assert Path(info["rrd_path"]).is_file()
     assert info["logged_frames"] >= 10
+
+
+def test_p1_2_external_isolation_blocks_lazy_import_from_third_party_sys_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-2: external safety package lacking rigid_body must NOT borrow rigid_body from another sys.path dir during yield."""
+    import rigid_body as orig_rb_mod
+    import robot_safety as orig_rs_mod
+    import se3_math as orig_se3_mod
+
+    ext_a = tmp_path / "ext_a_no_rigid_body"
+    shutil.copytree(
+        EXP_ROOT / "se3_math",
+        ext_a / "se3_math",
+        ignore=shutil.ignore_patterns("__pycache__", "tests"),
+    )
+    shutil.copytree(
+        EXP_ROOT / "robot_safety",
+        ext_a / "robot_safety",
+        ignore=shutil.ignore_patterns("__pycache__", "tests"),
+    )
+    parsers_py = ext_a / "robot_safety" / "ros2_parsers.py"
+    parsers_src = parsers_py.read_text(encoding="utf-8")
+    target_line = "    eef = parse_eef_pose_payload(eef_payload)\n"
+    assert target_line in parsers_src
+    parsers_py.write_text(
+        parsers_src.replace(
+            target_line,
+            "    import rigid_body.autolife_extrinsics  # noqa: F401\n" + target_line,
+            1,
+        ),
+        encoding="utf-8",
+    )
+
+    ext_b = tmp_path / "ext_b_has_rigid_body"
+    shutil.copytree(
+        EXP_ROOT / "rigid_body",
+        ext_b / "rigid_body",
+        ignore=shutil.ignore_patterns("__pycache__", "tests"),
+    )
+
+    monkeypatch.syspath_prepend(str(ext_b))
+    orig_sys_path = list(sys.path)
+    orig_meta_path = list(sys.meta_path)
+
+    with pytest.raises(ModuleNotFoundError, match="rigid_body"):
+        s4.verify_autolife_head_camera_and_live_snapshot(
+            live_joints_json=s4.DEFAULT_LIVE_JOINTS_JSON,
+            live_eef_json=s4.DEFAULT_LIVE_EEF_JSON,
+            robot_safety_path=ext_a / "robot_safety" / "safe_executor.py",
+        )
+
+    assert sys.modules.get("robot_safety") is orig_rs_mod
+    assert sys.modules.get("se3_math") is orig_se3_mod
+    assert sys.modules.get("rigid_body") is orig_rb_mod
+    assert sys.path == orig_sys_path
+    assert sys.meta_path == orig_meta_path

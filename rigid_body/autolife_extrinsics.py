@@ -24,9 +24,24 @@ def _frozen(arr: np.ndarray) -> np.ndarray:
     return arr
 
 
-# --- AutoLife 夹爪规范参考点（Stage 2.3） -------------------------------------------
+# --- AutoLife 臂侧与夹爪规范参考点（Stage 2.3） --------------------------------------
+ArmSide = Literal["left", "right"]
 GripperRef = Literal["pad_bbox_center", "pad_area_centroid", "distal_tip"]
 VALID_GRIPPER_REFS: tuple[GripperRef, ...] = ("pad_bbox_center", "pad_area_centroid", "distal_tip")
+
+
+def validate_side(side: str) -> ArmSide:
+    """校验左右臂标识，仅允许 ``'left'`` 或 ``'right'``。"""
+    if side not in ("left", "right"):
+        raise ValueError(f"Unsupported arm side {side!r}; expected 'left' or 'right'.")
+    return side  # type: ignore[return-value]
+
+
+def validate_gripper_ref(reference: str) -> GripperRef:
+    """校验 AutoLife 夹爪规范参考点名称。"""
+    if reference not in VALID_GRIPPER_REFS:
+        raise ValueError(f"Unsupported reference {reference!r}; expected one of {VALID_GRIPPER_REFS}.")
+    return reference  # type: ignore[return-value]
 
 # --- Stage 2.1 / 2.2 / 2.3：规范指尖系 E* ------------------------------------------
 AUTOLIFE_R_ROBOT_FROM_E_STAR: np.ndarray = _frozen(
@@ -142,9 +157,12 @@ __all__ = [
     "AUTOLIFE_R_LINK_FROM_OPTICAL",
     "AUTOLIFE_R_ROBOT_FROM_E_STAR",
     "AUTOLIFE_T_HEAD_LINK_TO_OPTICAL",
+    "ArmSide",
     "GripperRef",
     "VALID_GRIPPER_REFS",
     "compute_autolife_head_camera_pose",
     "compute_autolife_head_camera_pose_analytic",
     "get_autolife_T_robot_from_e_star",
+    "validate_gripper_ref",
+    "validate_side",
 ]

@@ -588,7 +588,38 @@ def test_real_bottle_transfer_e2e_source_identity_and_report_parity() -> None:
             "stage_5_safe_motion_and_7dof_ik",
             "four_curve_stage2_to_4_proof",
         ):
-            assert saved[sec] == rep[sec]
+            assert _normalize_migrated_asset_paths(saved[sec]) == _normalize_migrated_asset_paths(rep[sec])
+
+
+def _normalize_migrated_asset_paths(obj: object) -> object:
+    """Normalize relocated static asset path fields (urdf_path / init_pose_json) by basename; keep all metrics exact."""
+    if isinstance(obj, dict):
+        return {
+            k: (
+                Path(v).name
+                if k in ("urdf_path", "init_pose_json") and isinstance(v, str)
+                else _normalize_migrated_asset_paths(v)
+            )
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_normalize_migrated_asset_paths(x) for x in obj]
+    return obj
+
+
+def test_stage2_parity_against_archived_e2e_report() -> None:
+    """Always-run parity check: real URDF Stage 2 recomputation matches archived E2E JSON after asset path normalization."""
+    from verification.e2e_sim.upstream_gates import verify_stage_2
+    from verification.paths import URDF_PATH
+
+    if not (URDF_PATH.is_file() and e2e.DEFAULT_OUT_JSON.is_file()):
+        pytest.skip("URDF or archived E2E JSON missing")
+    saved = json.loads(e2e.DEFAULT_OUT_JSON.read_text(encoding="utf-8"))
+    live_s2, _, _ = verify_stage_2(URDF_PATH, "pad_bbox_center")
+    assert live_s2["s22_vs_s23_max_t_diff_m"] == 0.0
+    assert _normalize_migrated_asset_paths(live_s2) == _normalize_migrated_asset_paths(
+        saved["stage_2_se3_and_gripper"]
+    )
 
 
 @pytest.mark.skipif(not (HAS_RERUN and HAS_REAL_DATA), reason="requires rerun/cv2 and real bottle_transfer dataset")

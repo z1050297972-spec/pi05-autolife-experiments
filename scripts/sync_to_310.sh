@@ -92,7 +92,7 @@ done
 
 is_forbidden_root() {
   case "$1" in
-    ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+    ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/usr/bin|/usr/sbin|/usr/lib|/usr/lib64|/usr/local|/usr/local/bin|/usr/share|/var)
       return 0
       ;;
     *)
@@ -145,6 +145,11 @@ if [[ "$USE_LOCAL_DEST" -eq 1 ]]; then
     exit 2
   fi
   RESOLVED_EXP="$(readlink -f -- "$EXP_ROOT")"
+  LEXICAL_LOCAL="$(normalize_lexical_path "$TARGET_DIR")"
+  if is_forbidden_root "$LEXICAL_LOCAL"; then
+    echo "ERROR: Refusing unsafe --local-dest='${LOCAL_DEST}' (lexical='${LEXICAL_LOCAL}')" >&2
+    exit 2
+  fi
   RESOLVED_LOCAL="$(readlink -f -- "$TARGET_DIR" 2>/dev/null || readlink -m -- "$TARGET_DIR" 2>/dev/null || true)"
   if is_forbidden_root "$RESOLVED_LOCAL"; then
     echo "ERROR: Refusing unsafe resolved --local-dest='${LOCAL_DEST}' -> '${RESOLVED_LOCAL}'" >&2
@@ -197,22 +202,54 @@ echo "Target : ${TARGET_LABEL}"
 echo "Mode   : $([[ "$DRY_RUN" -eq 1 ]] && echo "DRY-RUN (no target changes)" || echo "LIVE SYNC")"
 echo
 
-if [[ "$DRY_RUN" -eq 0 ]]; then
-  run_on_target '
-    set -euo pipefail
-    ROOT="$1"
-    REAL_ROOT="$(readlink -f -- "$ROOT" 2>/dev/null || readlink -m -- "$ROOT" 2>/dev/null || true)"
-    case "$REAL_ROOT" in
-      ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
-        echo "ERROR: Refusing unsafe resolved target root: ${ROOT} -> ${REAL_ROOT}" >&2
-        exit 2
-        ;;
-    esac
-    mkdir -p "${ROOT}/se3_math" "${ROOT}/rigid_body" "${ROOT}/relative_pose" "${ROOT}/robot_safety" "${ROOT}/inference"
-  '
+PREFLIGHT_GUARD_SCRIPT='
+set -euo pipefail
+ROOT="$1"
+DRY="$2"
+REAL_ROOT="$(readlink -f -- "$ROOT" 2>/dev/null || readlink -m -- "$ROOT" 2>/dev/null || true)"
+case "$REAL_ROOT" in
+  ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/usr/bin|/usr/sbin|/usr/lib|/usr/lib64|/usr/local|/usr/local/bin|/usr/share|/var)
+    echo "ERROR: Refusing unsafe resolved target root: ${ROOT} -> ${REAL_ROOT}" >&2
+    exit 2
+    ;;
+esac
+
+MANAGED_SUBDIRS=(
+  "se3_math"
+  "rigid_body"
+  "relative_pose"
+  "robot_safety"
+  "inference"
+  "inference/configs"
+  "inference/shared"
+  "inference/robot"
+)
+for sub in "${MANAGED_SUBDIRS[@]}"; do
+  p="${ROOT}/${sub}"
+  if [[ -L "$p" ]]; then
+    echo "ERROR: Refusing symlinked managed deployment directory: ${sub}" >&2
+    exit 2
+  fi
+  if [[ -e "$p" ]]; then
+    if [[ ! -d "$p" ]]; then
+      echo "ERROR: Expected directory at managed deployment path, found non-directory: ${sub}" >&2
+      exit 2
+    fi
+    rp="$(readlink -f -- "$p")"
+    if [[ "$rp" != "${REAL_ROOT}/${sub}" ]]; then
+      echo "ERROR: Managed deployment directory escapes target root: ${sub} -> ${rp}" >&2
+      exit 2
+    fi
+  fi
+done
+
+if [[ "$DRY" -eq 0 ]]; then
+  mkdir -p "${ROOT}/se3_math" "${ROOT}/rigid_body" "${ROOT}/relative_pose" "${ROOT}/robot_safety" "${ROOT}/inference"
 else
-  echo "[dry-run] Skipping mkdir -p ${TARGET_DIR}/{se3_math,rigid_body,relative_pose,robot_safety,inference}"
+  echo "[dry-run] Preflight containment check passed; skipping mkdir -p ${ROOT}/{se3_math,rigid_body,relative_pose,robot_safety,inference}"
 fi
+'
+run_on_target "$PREFLIGHT_GUARD_SCRIPT"
 
 echo "[1/7] Syncing se3_math/ (excluding tests/, README.md) ..."
 rsync "${RSYNC_ARGS[@]}" \
@@ -285,7 +322,7 @@ ROOT="$1"
 DRY="$2"
 REAL_ROOT="$(readlink -f -- "$ROOT" 2>/dev/null || readlink -m -- "$ROOT" 2>/dev/null || true)"
 case "$REAL_ROOT" in
-  ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+  ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/usr/bin|/usr/sbin|/usr/lib|/usr/lib64|/usr/local|/usr/local/bin|/usr/share|/var)
     echo "ERROR: Refusing unsafe resolved target root: ${ROOT} -> ${REAL_ROOT}" >&2
     exit 2
     ;;
@@ -323,8 +360,40 @@ LEGACY_PATHS=(
 
 found=0
 for rel in "${LEGACY_PATHS[@]}"; do
+  cur="$ROOT"
+  parent_rel="${rel%/*}"
+  if [[ "$parent_rel" != "$rel" ]]; then
+    IFS="/" read -ra segs <<< "$parent_rel"
+    for seg in "${segs[@]}"; do
+      cur="${cur}/${seg}"
+      if [[ -L "$cur" ]]; then
+        echo "ERROR: Refusing legacy cleanup through symlinked ancestor: ${cur}" >&2
+        exit 2
+      fi
+      if [[ -e "$cur" ]]; then
+        rcur="$(readlink -f -- "$cur")"
+        if [[ "$rcur" != "${REAL_ROOT}/"* ]]; then
+          echo "ERROR: Ancestor escapes target root during cleanup: ${cur} -> ${rcur}" >&2
+          exit 2
+        fi
+      fi
+    done
+  fi
   target="${ROOT}/${rel}"
-  if [[ -e "$target" || -L "$target" ]]; then
+  if [[ -L "$target" ]]; then
+    found=$((found + 1))
+    if [[ "$DRY" -eq 1 ]]; then
+      echo "  [dry-run] Would unlink retired legacy symlink: ${rel}"
+    else
+      rm -f -- "$target"
+      echo "  [cleanup] Unlinked retired legacy symlink: ${rel}"
+    fi
+  elif [[ -e "$target" ]]; then
+    rtarget="$(readlink -f -- "$target")"
+    if [[ "$rtarget" != "${REAL_ROOT}/"* ]]; then
+      echo "ERROR: Refusing cleanup outside target root: ${rel} -> ${rtarget}" >&2
+      exit 2
+    fi
     found=$((found + 1))
     if [[ "$DRY" -eq 1 ]]; then
       echo "  [dry-run] Would remove retired legacy path: ${rel}"
@@ -353,11 +422,18 @@ set -euo pipefail
 ROOT="$1"
 REAL_ROOT="$(readlink -f -- "$ROOT" 2>/dev/null || readlink -m -- "$ROOT" 2>/dev/null || true)"
 case "$REAL_ROOT" in
-  ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+  ""|"/"|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/usr/bin|/usr/sbin|/usr/lib|/usr/lib64|/usr/local|/usr/local/bin|/usr/share|/var)
     echo "ERROR: Refusing unsafe resolved target root: ${ROOT} -> ${REAL_ROOT}" >&2
     exit 2
     ;;
 esac
+
+for sub in se3_math rigid_body relative_pose robot_safety inference inference/configs inference/shared inference/robot; do
+  if [[ -L "${ROOT}/${sub}" ]] || [[ "$(readlink -f -- "${ROOT}/${sub}")" != "${REAL_ROOT}/${sub}" ]]; then
+    echo "  [FAIL] Managed deployment directory escaped target root: ${sub}" >&2
+    exit 1
+  fi
+done
 
 REQUIRED_FILES=(
   "se3_math/__init__.py"

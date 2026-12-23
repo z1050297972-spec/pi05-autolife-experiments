@@ -1374,8 +1374,14 @@ class TestServerAndClientIntegration(unittest.TestCase):
                 ["--local-dest", str(link_root), "--dry-run"],
                 ["--local-dest", str(link_root)],
                 ["--local-dest", str(link_tmp), "--dry-run"],
+                ["--local-dest", "/bin", "--dry-run"],
+                ["--local-dest", "/sbin", "--dry-run"],
+                ["--local-dest", "/lib", "--dry-run"],
+                ["--local-dest", "/lib64", "--dry-run"],
+                ["--local-dest", "/usr/bin", "--dry-run"],
                 ["--dir", "/tmp/..", "--dry-run"],
                 ["--dir", "/etc", "--dry-run"],
+                ["--dir", "/bin", "--dry-run"],
             ):
                 proc = subprocess.run(
                     ["bash", str(sync_script), *extra_args],
@@ -1388,6 +1394,30 @@ class TestServerAndClientIntegration(unittest.TestCase):
                     2,
                     f"Expected exit code 2 for args={extra_args}, got {proc.returncode}: {proc.stderr}",
                 )
+
+            # Symlinked managed subdir escaping target root must fail closed with exit code 2 and zero writes/deletes
+            neighbor = Path(tmp) / "neighbor_precious"
+            (neighbor / "tests").mkdir(parents=True)
+            keep_file = neighbor / "tests" / "keep"
+            keep_file.write_text("DO_NOT_DELETE", encoding="utf-8")
+            for bad_sub in ("robot_safety", "inference"):
+                staging = Path(tmp) / f"staging_link_{bad_sub}"
+                staging.mkdir(parents=True)
+                os.symlink(neighbor, staging / bad_sub)
+                for dry_flag in (["--dry-run"], []):
+                    proc = subprocess.run(
+                        ["bash", str(sync_script), "--local-dest", str(staging), *dry_flag],
+                        cwd=str(_EXPERIMENT_ROOT),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(
+                        proc.returncode,
+                        2,
+                        f"Expected exit 2 for symlinked {bad_sub} ({dry_flag}), got {proc.returncode}: {proc.stderr}",
+                    )
+                self.assertTrue(keep_file.is_file(), f"{bad_sub} symlink allowed deleting neighbor/tests/keep")
+                self.assertFalse((neighbor / "safe_executor.py").exists(), f"{bad_sub} symlink wrote into neighbor")
 
     def test_p1_4_pre_pose_strict_type_validation_and_adapter_rot6d_object_dtype(self) -> None:
         """P1-4: reject JSON boolean / invalid gripper in pre-pose 20D state (0 publishes) and object-dtype rot6d."""
@@ -1418,6 +1448,37 @@ class TestServerAndClientIntegration(unittest.TestCase):
             bad_grip_json.write_text(json.dumps(bad_grip_list), encoding="utf-8")
             with self.assertRaises(SystemExit):
                 _load_pre_pose_state(str(bad_grip_json))
+
+            # 1b) Config-file invalid pre_pose_state entries (false, [], "", string-typed element) must fail closed
+            from inference.robot.client import parse_client_args
+
+            bad_str_list: list[object] = [float(v) for v in DEFAULT_UMI_EGO_READY_STATE_20D.tolist()]
+            bad_str_list[8] = "0.0"
+            for idx, bad_val in enumerate((False, [], "", bad_str_list)):
+                cfg_file = Path(tmp) / f"bad_cfg_{idx}.json"
+                cfg_file.write_text(
+                    json.dumps({"pre_pose": {"pre_pose": "umi_ego_ready", "pre_pose_state": bad_val}}),
+                    encoding="utf-8",
+                )
+                ns, _ = parse_client_args(["--config", str(cfg_file), "--token", "tok-p1-4"])
+                with self.assertRaises(SystemExit, msg=f"Config pre_pose_state={bad_val!r} should be rejected"):
+                    _load_pre_pose_state(ns.pre_pose_state)
+
+            # Valid null in config must remain None; valid 20-float list in config must succeed
+            ok_null_cfg = Path(tmp) / "ok_null.json"
+            ok_null_cfg.write_text(json.dumps({"pre_pose": {"pre_pose_state": None}}), encoding="utf-8")
+            ns_null, _ = parse_client_args(["--config", str(ok_null_cfg)])
+            self.assertIsNone(_load_pre_pose_state(ns_null.pre_pose_state))
+
+            ok_list_cfg = Path(tmp) / "ok_list.json"
+            ok_list_cfg.write_text(
+                json.dumps({"pre_pose": {"pre_pose_state": [float(v) for v in DEFAULT_UMI_EGO_READY_STATE_20D.tolist()]}}),
+                encoding="utf-8",
+            )
+            ns_ok, _ = parse_client_args(["--config", str(ok_list_cfg)])
+            parsed_ok = _load_pre_pose_state(ns_ok.pre_pose_state)
+            self.assertIsNotNone(parsed_ok)
+            self.assertEqual(len(parsed_ok), 20)
 
         api = load_safety_api(allow_fallback=False)
         rp = json.loads(ROLLOUT_INIT_POSE_JSON.read_text(encoding="utf-8"))

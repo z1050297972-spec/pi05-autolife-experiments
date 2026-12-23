@@ -122,7 +122,7 @@ def parse_client_args(argv: list[str] | None = None) -> tuple[argparse.Namespace
         parser,
         raw_argv,
         section_keys=frozenset({"connection", "rollout", "pre_pose", "safety", "camera", "robot", "logging"}),
-        csv_list_keys=frozenset({"active_arms", "ws_min_m", "ws_max_m", "neck_deg_fallback", "leg_waist_deg_fallback", "pre_pose_state"}),
+        csv_list_keys=frozenset({"active_arms", "ws_min_m", "ws_max_m", "neck_deg_fallback", "leg_waist_deg_fallback"}),
     )
     return parser.parse_args(raw_argv), cfg_path
 
@@ -148,25 +148,38 @@ def _resolve_active_arms(raw: str, state_format: str) -> tuple[str, ...]:
     return active_arms
 
 
-def _load_pre_pose_state(raw: str | None) -> tuple[float, ...] | None:
-    if not raw:
+def _load_pre_pose_state(raw: object) -> tuple[float, ...] | None:
+    if raw is None:
         return None
-    cand_path = Path(raw).expanduser()
-    if cand_path.is_file():
-        try:
-            loaded = json.loads(cand_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise SystemExit(f"ERROR: Failed to parse --pre-pose-state JSON file {cand_path}: {exc}") from exc
-        if not isinstance(loaded, list):
-            raise SystemExit(f"ERROR: --pre-pose-state JSON file must contain a 20-float list: {cand_path}")
-        raw_vals = loaded
+    if isinstance(raw, (bool, np.bool_)):
+        raise SystemExit(f"ERROR: --pre-pose-state must not be a boolean, got {raw!r}.")
+    if isinstance(raw, (list, tuple, np.ndarray)):
+        raw_vals: object = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            raise SystemExit("ERROR: --pre-pose-state must not be an empty string.")
+        cand_path = Path(text).expanduser()
+        if cand_path.is_file():
+            try:
+                loaded = json.loads(cand_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise SystemExit(f"ERROR: Failed to parse --pre-pose-state JSON file {cand_path}: {exc}") from exc
+            if not isinstance(loaded, list):
+                raise SystemExit(f"ERROR: --pre-pose-state JSON file must contain a 20-float list: {cand_path}")
+            raw_vals = loaded
+        else:
+            parts = [p.strip() for p in text.split(",")]
+            if len(parts) != 20 or any(not p for p in parts):
+                raise SystemExit(f"ERROR: --pre-pose-state expects 20 comma-separated floats or JSON file, got {raw!r}")
+            try:
+                raw_vals = [float(p) for p in parts]
+            except ValueError as exc:
+                raise SystemExit(f"ERROR: --pre-pose-state contains non-numeric token: {exc}") from exc
     else:
-        try:
-            raw_vals = _parse_csv_floats(raw, 20, "--pre-pose-state")
-        except ValueError as exc:
-            raise SystemExit(f"ERROR: {exc}") from exc
-        if raw_vals is None:
-            return None
+        raise SystemExit(
+            f"ERROR: --pre-pose-state expects a 20-float list, CSV string, or JSON file, got {type(raw).__name__}: {raw!r}."
+        )
     try:
         vec = as_finite_vec(raw_vals, 20, "--pre-pose-state")
         parse_gripper_01(vec[9], "left_gripper", clip=False)

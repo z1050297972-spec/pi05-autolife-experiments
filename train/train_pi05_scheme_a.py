@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""方案 A π0.5 微调训练 CLI 入口（对齐 Stage 3 块锚定 SE(3) 契约与 LeRobot 0.6.2）。
+"""方案 A π0.5 微调训练 CLI 入口（对齐 20D 块锚定 SE(3) 契约与 LeRobot 0.6.2）。
 
-实现位于 ``train/scheme_a/``（元数据校验见 ``metadata``，读窗连乘与统计量注入见 ``dataset``，
-``lerobot_train`` 钩子与 checkpoint 落盘见 ``lerobot_patch``，零 GPU 预检见 ``dry_run``）。
+实现位于 ``train/scheme_a/`` 与 ``train/domain_adapt/``：
+- 元数据校验：``train.scheme_a.metadata``
+- 在线 SE(3) 块锚定连乘与统计量注入：``train.scheme_a.dataset``
+- 32D 特征重置 / 权重防静默校验 / checkpoint 双目录落盘 / ``lerobot_train`` 钩子：
+  ``train.scheme_a.{feature_reset,pretrained_loader,checkpoint_meta,lerobot_patch}``
+- 零 GPU 预检：``train.scheme_a.dry_run``
+- 跨本体光学/外观/SE(3) 状态域适应：``train.domain_adapt``
 
 用法::
 
@@ -28,36 +33,52 @@ if "--allow-online" not in sys.argv:
 if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from train import domain_adapt_aug as da
+from train.domain_adapt import (
+    AutolifeDomainAdaptConfig,
+    add_domain_adapt_cli_args,
+    apply_autolife_domain_adapt_sample,
+    expand_state_stats_for_domain_adapt,
+    make_domain_adapt_config,
+)
 from train.scheme_a import (
     DEFAULT_PI05_BASE_SNAPSHOT,
     REQUIRED_STAT_KEYS,
     SchemeAChunkAnchoredDataset,
     SchemeAMetadataBundle,
+    check_local_pretrained_weights_exist,
     compose_step_delta_tensor_to_chunk_anchored,
     inject_chunk_anchored_stats,
     load_and_validate_scheme_a_metadata,
+    load_policy_staggered,
     patch_lerobot_train_for_scheme_a,
     reset_stale_pretrained_input_features_if_needed,
     run_dry_run_check,
     save_scheme_a_checkpoint_metadata,
     validate_train_pipeline_config,
+    verify_loaded_pretrained_weights,
 )
 
 __all__ = [
+    "AutolifeDomainAdaptConfig",
     "DEFAULT_PI05_BASE_SNAPSHOT",
     "REQUIRED_STAT_KEYS",
     "SchemeAChunkAnchoredDataset",
     "SchemeAMetadataBundle",
+    "apply_autolife_domain_adapt_sample",
+    "check_local_pretrained_weights_exist",
     "compose_step_delta_tensor_to_chunk_anchored",
+    "expand_state_stats_for_domain_adapt",
     "inject_chunk_anchored_stats",
     "load_and_validate_scheme_a_metadata",
+    "load_policy_staggered",
     "main",
+    "make_domain_adapt_config",
     "patch_lerobot_train_for_scheme_a",
     "reset_stale_pretrained_input_features_if_needed",
     "run_dry_run_check",
     "save_scheme_a_checkpoint_metadata",
     "validate_train_pipeline_config",
+    "verify_loaded_pretrained_weights",
 ]
 
 
@@ -71,19 +92,7 @@ def _strip_wrapper_flags(argv: list[str]) -> tuple[argparse.Namespace, list[str]
     parser.add_argument("--pretrained-path", type=Path, default=None, help="--dry-run-check 使用的预训练模型目录")
     parser.add_argument("--chunk-size", type=int, default=50, help="--dry-run-check 期望 chunk_size（默认 50）")
     parser.add_argument("--allow-online", action="store_true", help="允许联网访问 HuggingFace Hub（默认强制离线）")
-    parser.add_argument(
-        "--autolife-domain-adapt",
-        action="store_true",
-        help="开启 AutoLife 310 光学视场角对齐 + 腕摄旋转/黑爪中和 + 相机系 SE(3) 状态域随机化",
-    )
-    parser.add_argument(
-        "--autolife-da-preset",
-        type=str,
-        default="v1",
-        choices=("v1", "v2_vis_servo"),
-        help="域适应超参预设（v1 或 v2_vis_servo）",
-    )
-    parser.add_argument("--autolife-da-seed", type=int, default=2026, help="域随机化基础随机种子")
+    add_domain_adapt_cli_args(parser)
     parser.add_argument("--wrapper-help", action="store_true", help="显示包装脚本帮助并退出")
     return parser.parse_known_args(argv)
 
@@ -112,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    da_cfg = da.make_domain_adapt_config(ns.autolife_da_preset) if ns.autolife_domain_adapt else None
+    da_cfg = make_domain_adapt_config(ns.autolife_da_preset) if ns.autolife_domain_adapt else None
 
     if ns.dry_run_check:
         if ns.dataset_root is None:

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# AutoLife 310 机载一键安全同步脚本。
-# 仅同步机载运行时必需的 3 部分（零 torch / 零 lerobot / 零工作站服务端 / 零测试与产物）：
-#   1. common/
-#   2. stage_5/       （排除 tests/、artifacts/、images/、dataset_2_rrd/、README.md）
-#   3. inference/     （仅 __init__.py、configs/{__init__.py,loader.py,robot_autolife_umi_ego.yaml}、shared/、robot/）
+# AutoLife 310 机载一键安全同步脚本（5 模块最小机载运行时）。
+# 仅同步机载运行时必需的 5 部分（零 torch / 零 lerobot / 零 aiohttp / 零工作站服务端 / 零测试与产物）：
+#   1. se3_math/      （排除 tests/、README.md）
+#   2. rigid_body/    （仅 __init__.py、rigid_attachment.py、autolife_extrinsics.py）
+#   3. relative_pose/ （排除 tests/、README.md）
+#   4. robot_safety/  （排除 tests/、README.md）
+#   5. inference/     （仅 __init__.py、configs/{__init__.py,loader.py,robot_autolife_umi_ego.yaml}、shared/、robot/）
 # 同步后执行：
-#   4. 显式白名单定点清理旧版扁平部署退役文件（绝不对根目录做宽泛 --delete，保护机载 inference/rollouts/ 日志）
-#   5. 部署后清单校验（核验必需机载文件齐全且不存在 workstation/、tests/、*e2e_playback* 或残留退役项）
+#   6. 显式白名单定点清理旧版机载目录与退役文件（清理 common/、stage_5/ 与旧 inference/robot 合并文件，
+#      绝不对根目录做宽泛 --delete，完整保护机载 inference/rollouts/ 日志）
+#   7. 部署后清单校验（核验 5 模块必需机载文件齐全且不存在 workstation/、tests/、common/、stage_5/ 或残留退役项）
 set -euo pipefail
 
 EXP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,10 +23,11 @@ usage() {
   cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
 
-Safely rsync onboard runtime modules (common/, stage_5/, inference/ robot subset)
-to AutoLife 310 while strictly excluding workstation/, rollouts/, tests/, artifacts/,
-and workstation YAML configs, then clean whitelisted retired legacy files (preserving
-inference/rollouts/) and verify the deployed onboard manifest.
+Safely rsync the 5 onboard runtime modules (se3_math/, rigid_body/ 3-file core,
+relative_pose/, robot_safety/, inference/ onboard subset) to AutoLife 310 while
+strictly excluding workstation/, rollouts/, tests/, README.md, and workstation YAML
+configs, then clean whitelisted retired legacy paths (preserving inference/rollouts/)
+and verify the deployed onboard manifest.
 
 Options:
   -n, --dry-run         Preview file transfers and legacy removals without modifying target
@@ -135,7 +139,7 @@ run_on_target() {
   fi
 }
 
-echo "=== AutoLife 310 Onboard Safe Sync ==="
+echo "=== AutoLife 310 Onboard Safe Sync (5 Modules) ==="
 echo "Source : ${EXP_ROOT}"
 echo "Target : ${TARGET_LABEL}"
 echo "Mode   : $([[ "$DRY_RUN" -eq 1 ]] && echo "DRY-RUN (no target changes)" || echo "LIVE SYNC")"
@@ -145,38 +149,59 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
   run_on_target '
     set -euo pipefail
     ROOT="$1"
-    mkdir -p "${ROOT}/common" "${ROOT}/stage_5" "${ROOT}/inference"
+    mkdir -p "${ROOT}/se3_math" "${ROOT}/rigid_body" "${ROOT}/relative_pose" "${ROOT}/robot_safety" "${ROOT}/inference"
   '
 else
-  echo "[dry-run] Skipping mkdir -p ${TARGET_DIR}/{common,stage_5,inference}"
+  echo "[dry-run] Skipping mkdir -p ${TARGET_DIR}/{se3_math,rigid_body,relative_pose,robot_safety,inference}"
 fi
 
-echo "[1/5] Syncing common/ ..."
-rsync "${RSYNC_ARGS[@]}" \
-  --exclude='__pycache__/' \
-  --exclude='*.pyc' \
-  --exclude='.pytest_cache/' \
-  "${EXP_ROOT}/common/" \
-  "${DEST_PREFIX}/common/"
-
-echo
-echo "[2/5] Syncing stage_5/ (excluding tests/, artifacts/, images/, dataset_2_rrd/, README.md) ..."
+echo "[1/7] Syncing se3_math/ (excluding tests/, README.md) ..."
 rsync "${RSYNC_ARGS[@]}" \
   --exclude='__pycache__/' \
   --exclude='*.pyc' \
   --exclude='.pytest_cache/' \
   --exclude='tests/' \
-  --exclude='artifacts/' \
-  --exclude='images/' \
-  --exclude='dataset_2_rrd/' \
   --exclude='README.md' \
-  --exclude='*.rrd' \
-  --exclude='*.ipynb' \
-  "${EXP_ROOT}/stage_5/" \
-  "${DEST_PREFIX}/stage_5/"
+  "${EXP_ROOT}/se3_math/" \
+  "${DEST_PREFIX}/se3_math/"
 
 echo
-echo "[3/5] Syncing inference/ (onboard subset only: __init__.py, robot config, shared/, robot/) ..."
+echo "[2/7] Syncing rigid_body/ (onboard 3-file core only: __init__.py, rigid_attachment.py, autolife_extrinsics.py) ..."
+rsync "${RSYNC_ARGS[@]}" \
+  --exclude='__pycache__/' \
+  --exclude='*.pyc' \
+  --exclude='.pytest_cache/' \
+  --include='/__init__.py' \
+  --include='/rigid_attachment.py' \
+  --include='/autolife_extrinsics.py' \
+  --exclude='*' \
+  "${EXP_ROOT}/rigid_body/" \
+  "${DEST_PREFIX}/rigid_body/"
+
+echo
+echo "[3/7] Syncing relative_pose/ (excluding tests/, README.md) ..."
+rsync "${RSYNC_ARGS[@]}" \
+  --exclude='__pycache__/' \
+  --exclude='*.pyc' \
+  --exclude='.pytest_cache/' \
+  --exclude='tests/' \
+  --exclude='README.md' \
+  "${EXP_ROOT}/relative_pose/" \
+  "${DEST_PREFIX}/relative_pose/"
+
+echo
+echo "[4/7] Syncing robot_safety/ (excluding tests/, README.md) ..."
+rsync "${RSYNC_ARGS[@]}" \
+  --exclude='__pycache__/' \
+  --exclude='*.pyc' \
+  --exclude='.pytest_cache/' \
+  --exclude='tests/' \
+  --exclude='README.md' \
+  "${EXP_ROOT}/robot_safety/" \
+  "${DEST_PREFIX}/robot_safety/"
+
+echo
+echo "[5/7] Syncing inference/ (onboard subset only: __init__.py, robot config, shared/, robot/) ..."
 rsync "${RSYNC_ARGS[@]}" \
   --exclude='__pycache__/' \
   --exclude='*.pyc' \
@@ -201,6 +226,8 @@ ROOT="$1"
 DRY="$2"
 
 LEGACY_PATHS=(
+  "common"
+  "stage_5"
   "inference/client.py"
   "inference/protocol.py"
   "inference/camera_capture.py"
@@ -209,23 +236,23 @@ LEGACY_PATHS=(
   "inference/test_inference_comm.py"
   "inference/README.md"
   "inference/configs/workstation_pi05.yaml"
+  "inference/robot/camera_capture.py"
+  "inference/robot/gates.py"
+  "inference/robot/logger.py"
+  "inference/robot/rollout.py"
+  "inference/robot/stage5_adapter.py"
+  "inference/robot/stage5_fallback.py"
+  "inference/robot/state_encoding.py"
   "inference/robot/dry_run.py"
   "inference/robot/signals.py"
   "inference/workstation"
   "inference/tests"
-  "stage_5/stage_1_to_5_e2e_playback.py"
-  "stage_5/test_stage_1_to_5_e2e_playback.py"
-  "stage_5/test_stage_5_safety.py"
-  "stage_5/rollout_init_pose.json"
-  "stage_5/stage_1_to_5_e2e_report.json"
-  "stage_5/stage_5_dry_run_report.json"
-  "stage_5/stage_1_to_5_e2e_verify.ipynb"
-  "stage_5/stage_1_to_5_e2e_autolife.rrd"
-  "stage_5/README.md"
-  "stage_5/tests"
-  "stage_5/artifacts"
-  "stage_5/images"
-  "stage_5/dataset_2_rrd"
+  "robot_safety/README.md"
+  "robot_safety/tests"
+  "se3_math/README.md"
+  "se3_math/tests"
+  "relative_pose/README.md"
+  "relative_pose/tests"
 )
 
 found=0
@@ -252,7 +279,7 @@ fi
 '
 
 echo
-echo "[4/5] Cleaning whitelisted retired legacy files (preserving inference/rollouts/) ..."
+echo "[6/7] Cleaning whitelisted retired legacy files (preserving inference/rollouts/) ..."
 run_on_target "$LEGACY_CLEANUP_SCRIPT"
 
 MANIFEST_VERIFY_SCRIPT='
@@ -260,41 +287,70 @@ set -euo pipefail
 ROOT="$1"
 
 REQUIRED_FILES=(
-  "common/__init__.py"
-  "common/action.py"
-  "common/autolife.py"
-  "common/contract.py"
-  "common/geometry.py"
-  "common/paths.py"
-  "stage_5/__init__.py"
-  "stage_5/dry_run_cli.py"
-  "stage_5/gripper_mapper.py"
-  "stage_5/ros2_bridge.py"
-  "stage_5/safety_guard.py"
-  "stage_5/safety_interface.py"
-  "stage_5/safety_types.py"
+  "se3_math/__init__.py"
+  "se3_math/axis_angle.py"
+  "se3_math/euler_rpy.py"
+  "se3_math/quaternion.py"
+  "se3_math/rot6d.py"
+  "se3_math/rotation_matrix.py"
+  "se3_math/se3_transform.py"
+  "se3_math/validators.py"
+  "rigid_body/__init__.py"
+  "rigid_body/rigid_attachment.py"
+  "rigid_body/autolife_extrinsics.py"
+  "relative_pose/__init__.py"
+  "relative_pose/autolife_action_rollout.py"
+  "relative_pose/camera_relative_state.py"
+  "relative_pose/canonical_frame.py"
+  "relative_pose/chunk_composition.py"
+  "relative_pose/contract_20d.py"
+  "relative_pose/gripper_norm.py"
+  "relative_pose/inter_hand_state.py"
+  "relative_pose/local_action_delta.py"
+  "robot_safety/__init__.py"
+  "robot_safety/action_adapters.py"
+  "robot_safety/dry_run_cli.py"
+  "robot_safety/estop_signals.py"
+  "robot_safety/gripper_mapper.py"
+  "robot_safety/kinematic_fuses.py"
+  "robot_safety/mock_backend.py"
+  "robot_safety/payload_validators.py"
+  "robot_safety/ros2_backend.py"
+  "robot_safety/ros2_bridge.py"
+  "robot_safety/ros2_parsers.py"
+  "robot_safety/safe_executor.py"
+  "robot_safety/safety_guard.py"
+  "robot_safety/safety_types.py"
+  "robot_safety/workspace_clamp.py"
   "inference/__init__.py"
   "inference/configs/__init__.py"
   "inference/configs/loader.py"
   "inference/configs/robot_autolife_umi_ego.yaml"
   "inference/shared/__init__.py"
+  "inference/shared/frame_header.py"
+  "inference/shared/request_codec.py"
+  "inference/shared/response_codec.py"
   "inference/shared/protocol.py"
   "inference/robot/__init__.py"
-  "inference/robot/camera_capture.py"
   "inference/robot/camera_image.py"
   "inference/robot/client.py"
   "inference/robot/client_config.py"
-  "inference/robot/gates.py"
   "inference/robot/heartbeat.py"
-  "inference/robot/logger.py"
+  "inference/robot/http_transport.py"
+  "inference/robot/mock_camera.py"
+  "inference/robot/ood_gates.py"
   "inference/robot/pre_pose.py"
-  "inference/robot/rollout.py"
-  "inference/robot/stage5_adapter.py"
-  "inference/robot/stage5_fallback.py"
-  "inference/robot/state_encoding.py"
+  "inference/robot/rollout_loop.py"
+  "inference/robot/safety_adapter.py"
+  "inference/robot/safety_fallback.py"
+  "inference/robot/shm_camera.py"
+  "inference/robot/state_encoder.py"
+  "inference/robot/telemetry_logger.py"
 )
 
 LEGACY_FORBIDDEN=(
+  "common"
+  "stage_5"
   "inference/client.py"
   "inference/protocol.py"
   "inference/camera_capture.py"
@@ -303,23 +359,23 @@ LEGACY_FORBIDDEN=(
   "inference/test_inference_comm.py"
   "inference/README.md"
   "inference/configs/workstation_pi05.yaml"
+  "inference/robot/camera_capture.py"
+  "inference/robot/gates.py"
+  "inference/robot/logger.py"
+  "inference/robot/rollout.py"
+  "inference/robot/stage5_adapter.py"
+  "inference/robot/stage5_fallback.py"
+  "inference/robot/state_encoding.py"
   "inference/robot/dry_run.py"
   "inference/robot/signals.py"
   "inference/workstation"
   "inference/tests"
-  "stage_5/stage_1_to_5_e2e_playback.py"
-  "stage_5/test_stage_1_to_5_e2e_playback.py"
-  "stage_5/test_stage_5_safety.py"
-  "stage_5/rollout_init_pose.json"
-  "stage_5/stage_1_to_5_e2e_report.json"
-  "stage_5/stage_5_dry_run_report.json"
-  "stage_5/stage_1_to_5_e2e_verify.ipynb"
-  "stage_5/stage_1_to_5_e2e_autolife.rrd"
-  "stage_5/README.md"
-  "stage_5/tests"
-  "stage_5/artifacts"
-  "stage_5/images"
-  "stage_5/dataset_2_rrd"
+  "robot_safety/README.md"
+  "robot_safety/tests"
+  "se3_math/README.md"
+  "se3_math/tests"
+  "relative_pose/README.md"
+  "relative_pose/tests"
 )
 
 errors=0
@@ -342,11 +398,24 @@ while IFS= read -r bad_path; do
   echo "  [FAIL] Forbidden onboard artifact detected: ${bad_path#${ROOT}/}" >&2
   errors=$((errors + 1))
 done < <(
-  find "${ROOT}/common" "${ROOT}/stage_5" "${ROOT}/inference" \
+  find "${ROOT}/se3_math" "${ROOT}/rigid_body" "${ROOT}/relative_pose" "${ROOT}/robot_safety" "${ROOT}/inference" \
     -path "${ROOT}/inference/rollouts" -prune -o \
-    \( \( -type d \( -name workstation -o -name tests \) \) -o -name "*e2e_playback*" \) \
+    \( \( -type d \( -name workstation -o -name tests \) \) -o -name "README.md" -o -name "*e2e_playback*" \) \
     -print
 )
+
+# Verify rigid_body/ contains strictly the 3 onboard runtime Python files (no URDF/IK/offline modules)
+while IFS= read -r rb_file; do
+  [[ -z "$rb_file" ]] && continue
+  base="$(basename "$rb_file")"
+  case "$base" in
+    __init__.py|rigid_attachment.py|autolife_extrinsics.py) ;;
+    *)
+      echo "  [FAIL] Unexpected non-onboard file in rigid_body/: ${rb_file#${ROOT}/}" >&2
+      errors=$((errors + 1))
+      ;;
+  esac
+done < <(find "${ROOT}/rigid_body" -type f ! -path "*/__pycache__/*" -print)
 
 if [[ "$errors" -gt 0 ]]; then
   echo "  [verify] Post-sync onboard manifest check FAILED (${errors} issue(s))." >&2
@@ -357,7 +426,7 @@ echo "  [verify] Post-sync onboard manifest check: PASS (${#REQUIRED_FILES[@]} r
 '
 
 echo
-echo "[5/5] Verifying deployed onboard manifest ..."
+echo "[7/7] Verifying deployed onboard manifest ..."
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "  [dry-run] Skipping post-sync target manifest check."
 else

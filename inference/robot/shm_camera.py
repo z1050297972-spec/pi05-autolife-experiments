@@ -1,0 +1,373 @@
+"""AutoLife 310 三路硬件 SHM 相机采集封装（SDK / void-cog / legacy SHM，零 ML 依赖）。
+
+协议相机名与 AutoLife 310 硬件标签映射：
+- ``head``        → ``rgbd_head``
+- ``left_wrist``  → ``hand_left``
+- ``right_wrist`` → ``hand_right``
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import logging
+import os
+from pathlib import Path
+import struct
+import sys
+import time
+from typing import Any, Mapping, Protocol
+
+import cv2
+import numpy as np
+
+from inference.robot.camera_image import (
+    CameraCaptureError,
+    bgr_to_rgb224,
+    compute_camera_skew_ms,
+    compute_frame_age_ms,
+)
+from inference.shared.frame_header import CAMERA_NAMES
+
+_LOGGER = logging.getLogger("inference.camera")
+
+# 传统 hand_camera_producer SHM 元数据布局：timestamp_ns(i64) + width/height/channels/pixel_format/nbytes (i32 x 5)
+_LEGACY_META_FMT = "<qiiiii"
+_LEGACY_META_SIZE = struct.calcsize(_LEGACY_META_FMT)
+
+AUTOLIFE_CAMERA_LABELS: dict[str, str] = {
+    "head": "rgbd_head",
+    "left_wrist": "hand_left",
+    "right_wrist": "hand_right",
+}
+
+
+@dataclass(slots=True)
+class CameraFrameBundle:
+    """三路必选相机的同步快照。"""
+
+    images: dict[str, np.ndarray]  # head, left_wrist, right_wrist -> (224,224,3) uint8 RGB
+    timestamps_ns: dict[str, int]
+    capture_ts_ns: int
+    max_age_ms: float
+    skew_ms: float
+
+
+CameraBundle = CameraFrameBundle
+
+
+class CameraRig(Protocol):
+    """``AutoLifeCameraRig`` 与 ``MockCameraRig`` 共同实现的采集接口。"""
+
+    def health_check(
+        self, *, max_frame_age_ms: float | None = None, max_skew_ms: float | None = None
+    ) -> dict[str, Any]: ...
+    def capture(
+        self, *, max_frame_age_ms: float | None = None, max_skew_ms: float | None = None
+    ) -> CameraFrameBundle: ...
+    def close(self) -> None: ...
+
+
+class _LegacyShmReader:
+    """直读 ``/dev/shm/camera_{metadata_struct,image_buffer}_<name>`` 的兼容读取器。"""
+
+    def __init__(self, camera_label: str, shm_dir: str = "/dev/shm") -> None:
+        self.camera_label = camera_label
+        self._meta_path = Path(shm_dir) / f"camera_metadata_struct_{camera_label}"
+        self._buf_path = Path(shm_dir) / f"camera_image_buffer_{camera_label}"
+        if not self._meta_path.exists() or not self._buf_path.exists():
+            raise CameraCaptureError(
+                f"Legacy SHM camera '{camera_label}' not found: {self._meta_path} / {self._buf_path}"
+            )
+
+    def read_bgr_with_ts(self) -> tuple[np.ndarray, int] | None:
+        try:
+            raw_meta = self._meta_path.read_bytes()
+            if len(raw_meta) < _LEGACY_META_SIZE:
+                return None
+            ts_ns, width, height, channels, _pf, nbytes = struct.unpack_from(_LEGACY_META_FMT, raw_meta, 0)
+            if ts_ns <= 0 or width <= 0 or height <= 0 or channels <= 0 or nbytes != width * height * channels:
+                return None
+            raw_img = self._buf_path.read_bytes()
+            if len(raw_img) < nbytes or self._meta_path.read_bytes() != raw_meta:
+                return None
+            frame = np.frombuffer(raw_img[:nbytes], dtype=np.uint8).reshape(height, width, channels).copy()
+            return frame, int(ts_ns)
+        except OSError:
+            return None
+
+    def close(self) -> None:
+        return
+
+
+def _unpack_consumer_result(res: Any) -> tuple[Any, Any]:
+    if not isinstance(res, tuple):
+        return res, None
+    if len(res) >= 3:
+        return res[0], res[2]
+    if len(res) == 2:
+        return res[0], res[1]
+    return (res[0], None) if len(res) == 1 else (None, None)
+
+
+def _extract_meta_ts_ns(meta: Any) -> int | None:
+    if isinstance(meta, Mapping):
+        for key in ("publish_epoch_ns", "timestamp_ns", "ts_ns", "pts_ns", "timestamp"):
+            val = meta.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                iv = int(val)
+                return int(round(float(val) * 1e9)) if iv < 10_000_000_000 else iv
+    return None
+
+
+def _read_shm_consumers(
+    *, color_consumer: Any, jpeg_consumer: Any, camera_label: str, backend_tag: str, is_rgb: bool = False
+) -> tuple[np.ndarray, int] | None:
+    """依次尝试原始彩色与 JPEG SHM 消费者，返回带生产者时间戳的 BGR 帧。"""
+    if color_consumer is not None:
+        res = color_consumer.get_latest(nonblock=True, with_meta=True)
+        if res is not None:
+            frame, meta = _unpack_consumer_result(res)
+            if frame is not None:
+                ts_ns = _extract_meta_ts_ns(meta)
+                if ts_ns is None:
+                    raise CameraCaptureError(
+                        f"{backend_tag} color camera '{camera_label}' returned frame without producer timestamp"
+                    )
+                arr = np.asarray(frame)
+                if is_rgb and arr.ndim == 3 and arr.shape[2] == 3:
+                    arr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+                return arr, ts_ns
+    if jpeg_consumer is not None:
+        res = jpeg_consumer.get_latest(nonblock=True, with_meta=True)
+        if res is not None:
+            raw_jpeg, meta = _unpack_consumer_result(res)
+            if raw_jpeg is not None:
+                ts_ns = _extract_meta_ts_ns(meta)
+                if ts_ns is None:
+                    raise CameraCaptureError(
+                        f"{backend_tag} JPEG camera '{camera_label}' returned frame without producer timestamp"
+                    )
+                buf = raw_jpeg if isinstance(raw_jpeg, np.ndarray) else np.frombuffer(bytes(raw_jpeg), dtype=np.uint8)
+                frame = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+                if frame is not None:
+                    return frame, ts_ns
+    return None
+
+
+class _AutolifeSdkCameraWrapper:
+    """直连 ``autolife_robot_sdk.utils`` SHM 消费者（零 ``void-cog`` 依赖）。"""
+
+    _LABEL_TO_MOD: dict[str, str] = {
+        "rgbd_head": "mod_camera_rgbd_head",
+        "hand_left": "mod_camera_hand_left",
+        "hand_right": "mod_camera_hand_right",
+        "head_left": "mod_camera_head_left",
+        "head_right": "mod_camera_head_right",
+        "head_rear": "mod_camera_head_rear",
+        "head_binocular": "mod_camera_head_binocular",
+    }
+
+    def __init__(self, camera_label: str, *, robot_model: str = "autolife_s1", robot_version: str = "robot_v2_2") -> None:
+        import ssl  # noqa: F401
+        from autolife_robot_sdk.utils import list_camera_shm_outputs, open_camera_shm_consumer  # type: ignore[import-not-found]
+
+        self.camera_label = camera_label
+        target_mod = self._LABEL_TO_MOD.get(camera_label, camera_label)
+        color_out = jpeg_out = None
+        for o in list_camera_shm_outputs(robot_model, robot_version):
+            if getattr(o, "module_name", None) != target_mod:
+                continue
+            out_name, pf = getattr(o, "output_name", ""), getattr(o, "pixel_format", "")
+            if out_name in ("decoded", "color") and pf in ("BGR", "RGB"):
+                color_out = o
+            elif out_name in ("JPEG", "jpeg", "jpg") and pf in ("JPEG", "jpeg"):
+                jpeg_out = o
+        if color_out is None and jpeg_out is None:
+            raise CameraCaptureError(f"SDK SHM output not found for {camera_label} ({target_mod})")
+        self._color_consumer = open_camera_shm_consumer(color_out, name=camera_label) if color_out is not None else None
+        self._is_rgb = bool(color_out is not None and getattr(color_out, "pixel_format", "BGR") == "RGB")
+        self._jpeg_consumer = open_camera_shm_consumer(jpeg_out, name=f"{camera_label}_jpeg") if jpeg_out is not None else None
+
+    def read_bgr_with_ts(self) -> tuple[np.ndarray, int] | None:
+        return _read_shm_consumers(
+            color_consumer=self._color_consumer,
+            jpeg_consumer=self._jpeg_consumer,
+            camera_label=self.camera_label,
+            backend_tag="SDK",
+            is_rgb=self._is_rgb,
+        )
+
+    def close(self) -> None:
+        for con in (self._color_consumer, self._jpeg_consumer):
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+        self._color_consumer = self._jpeg_consumer = None
+
+
+class _VoidCogCameraWrapper:
+    """``void-cog`` ``RgbdCamera`` 薄封装，强制保留生产者 SHM 时间戳。"""
+
+    def __init__(
+        self, camera_label: str, *, robot_model: str = "autolife_s1",
+        robot_version: str = "robot_v2_2", void_cog_root: str | None = None,
+    ) -> None:
+        self.camera_label = camera_label
+        rgbd_cls = self._import_rgbd_camera(void_cog_root)
+        self._cam = rgbd_cls(camera_name=camera_label, robot_model=robot_model, robot_version=robot_version)
+
+    @staticmethod
+    def _import_rgbd_camera(void_cog_root: str | None) -> Any:
+        raw_roots: list[Path] = []
+        if void_cog_root:
+            raw_roots.append(Path(void_cog_root))
+        if env_root := os.environ.get("VOID_COG_ROOT"):
+            raw_roots.append(Path(env_root))
+        raw_roots.extend([Path("/home/ubuntu/code/void-cog"), Path("/home/ubuntu/void-cog"), Path("/home/shawn/桌面/void-cog")])
+        for r in raw_roots:
+            repo_root = r.parent.parent if (r.name == "autolife_s2" and r.parent.name == "robots") else r
+            if (repo_root / "robots" / "autolife_s2" / "run" / "camera" / "camera.py").is_file():
+                if str(repo_root) not in sys.path:
+                    sys.path.insert(0, str(repo_root))
+                from robots.autolife_s2.run.camera.camera import RgbdCamera  # type: ignore[import-not-found]
+                return RgbdCamera
+        for r in raw_roots:
+            sub = r if (r / "run" / "camera" / "camera.py").is_file() else (r / "robots" / "autolife_s2")
+            if (sub / "run" / "camera" / "camera.py").is_file():
+                if str(sub) not in sys.path:
+                    sys.path.insert(0, str(sub))
+                break
+        from run.camera.camera import RgbdCamera  # type: ignore[import-not-found]
+        return RgbdCamera
+
+    def read_bgr_with_ts(self) -> tuple[np.ndarray, int] | None:
+        sample = _read_shm_consumers(
+            color_consumer=getattr(self._cam, "_color_consumer", None),
+            jpeg_consumer=getattr(self._cam, "_jpeg_consumer", None),
+            camera_label=self.camera_label,
+            backend_tag="void-cog",
+        )
+        if sample is not None:
+            return sample
+        if self._cam.read() is not None:
+            raise CameraCaptureError(
+                f"void-cog camera '{self.camera_label}' has no timestamped SHM consumer; refusing untimestamped read()"
+            )
+        return None
+
+    def close(self) -> None:
+        self._cam.release()
+
+
+class AutoLifeCameraRig:
+    """AutoLife 310 三路同步 SHM 相机组（``rgbd_head``、``hand_left``、``hand_right``）。"""
+
+    def __init__(
+        self, *, camera_labels: Mapping[str, str] | None = None, robot_model: str = "autolife_s1",
+        robot_version: str = "robot_v2_2", void_cog_root: str | None = None,
+        shm_dir: str = "/dev/shm", read_retries: int = 5, retry_sleep_s: float = 0.01,
+    ) -> None:
+        self._labels = dict(AUTOLIFE_CAMERA_LABELS)
+        if camera_labels:
+            self._labels.update(camera_labels)
+        self._read_retries = max(1, int(read_retries))
+        self._retry_sleep_s = max(0.0, float(retry_sleep_s))
+        self._readers: dict[str, Any] = {}
+        self._last_ts_ns: dict[str, int] = {}
+        self._last_change_mono_ns: dict[str, int] = {}
+        for cam_name in CAMERA_NAMES:
+            self._readers[cam_name] = self._open_single_camera(
+                cam_name=cam_name, label=self._labels[cam_name], robot_model=robot_model,
+                robot_version=robot_version, void_cog_root=void_cog_root, shm_dir=shm_dir,
+            )
+
+    def _open_single_camera(
+        self, *, cam_name: str, label: str, robot_model: str, robot_version: str, void_cog_root: str | None, shm_dir: str
+    ) -> Any:
+        sdk_exc = void_cog_exc = None
+        try:
+            reader = _AutolifeSdkCameraWrapper(label, robot_model=robot_model, robot_version=robot_version)
+            _LOGGER.info("Opened direct AutoLife SDK SHM camera: %s -> %s", cam_name, label)
+            return reader
+        except Exception as exc:
+            sdk_exc = exc
+        try:
+            reader = _VoidCogCameraWrapper(label, robot_model=robot_model, robot_version=robot_version, void_cog_root=void_cog_root)
+            _LOGGER.info("Opened AutoLife void-cog camera: %s -> %s", cam_name, label)
+            return reader
+        except Exception as exc:
+            void_cog_exc = exc
+            _LOGGER.warning("SDK/void-cog camera open failed for %s (%s): sdk=%s; void_cog=%s; trying legacy SHM", cam_name, label, sdk_exc, void_cog_exc)
+        try:
+            reader = _LegacyShmReader(label, shm_dir=shm_dir)
+            _LOGGER.info("Opened direct legacy SHM camera: %s -> %s", cam_name, label)
+            return reader
+        except Exception as legacy_exc:
+            raise CameraCaptureError(
+                f"Failed to open camera '{cam_name}' (label={label}): sdk={sdk_exc}; void_cog={void_cog_exc}; legacy_shm={legacy_exc}"
+            ) from legacy_exc
+
+    def health_check(self, *, max_frame_age_ms: float | None = 250.0, max_skew_ms: float | None = 100.0) -> dict[str, Any]:
+        bundle = self.capture(max_frame_age_ms=max_frame_age_ms, max_skew_ms=max_skew_ms)
+        return {
+            "ok": True,
+            "backend": "autolife_shm",
+            "cameras": {cam: {"label": self._labels[cam], "shape": list(bundle.images[cam].shape), "ts_ns": bundle.timestamps_ns[cam]} for cam in CAMERA_NAMES},
+            "max_age_ms": bundle.max_age_ms,
+            "skew_ms": bundle.skew_ms,
+        }
+
+    def capture(self, *, max_frame_age_ms: float | None = None, max_skew_ms: float | None = None) -> CameraFrameBundle:
+        images: dict[str, np.ndarray] = {}
+        timestamps_ns: dict[str, int] = {}
+        ages_ms: list[float] = []
+        for cam_name in CAMERA_NAMES:
+            reader = self._readers[cam_name]
+            sample: tuple[np.ndarray, int] | None = None
+            for attempt in range(self._read_retries):
+                sample = reader.read_bgr_with_ts()
+                if sample is not None:
+                    break
+                if attempt + 1 < self._read_retries and self._retry_sleep_s > 0:
+                    time.sleep(self._retry_sleep_s)
+            if sample is None:
+                raise CameraCaptureError(f"Camera '{cam_name}' ({self._labels[cam_name]}) returned no frame after {self._read_retries} attempts")
+            frame_bgr, ts_ns = sample
+            images[cam_name] = bgr_to_rgb224(frame_bgr)
+            timestamps_ns[cam_name] = int(ts_ns)
+
+        now_wall_ns, now_mono_ns = time.time_ns(), time.monotonic_ns()
+        for cam_name in CAMERA_NAMES:
+            ts_ns = timestamps_ns[cam_name]
+            age = compute_frame_age_ms(ts_ns, now_wall_ns, now_mono_ns)
+            if age is None:
+                raise CameraCaptureError(
+                    f"Camera '{cam_name}' ({self._labels[cam_name]}) timestamp {ts_ns} is >1h outside recognized wall/monotonic clock domains."
+                )
+            self._last_ts_ns[cam_name], self._last_change_mono_ns[cam_name] = ts_ns, now_mono_ns
+            ages_ms.append(age)
+
+        max_age = max(ages_ms) if ages_ms else 0.0
+        skew_ms = compute_camera_skew_ms(timestamps_ns, ages_ms=ages_ms)
+        if max_frame_age_ms is not None and max_age > max_frame_age_ms:
+            raise CameraCaptureError(f"Stale camera frame detected: max_age_ms={max_age:.1f} > limit={max_frame_age_ms:.1f}")
+        if max_skew_ms is not None and skew_ms > max_skew_ms:
+            raise CameraCaptureError(f"Excessive inter-camera skew: skew_ms={skew_ms:.1f} > limit={max_skew_ms:.1f}")
+        return CameraFrameBundle(images=images, timestamps_ns=timestamps_ns, capture_ts_ns=now_wall_ns, max_age_ms=max_age, skew_ms=skew_ms)
+
+    def close(self) -> None:
+        for reader in self._readers.values():
+            try:
+                reader.close()
+            except Exception:
+                pass
+        self._readers.clear()
+
+
+__all__ = [
+    "AUTOLIFE_CAMERA_LABELS", "AutoLifeCameraRig", "CameraBundle", "CameraCaptureError",
+    "CameraFrameBundle", "CameraRig", "_LEGACY_META_FMT", "_LEGACY_META_SIZE",
+    "_LegacyShmReader", "_read_shm_consumers",
+]

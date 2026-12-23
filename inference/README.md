@@ -1,126 +1,72 @@
 # Inference：工作站与 AutoLife 310 分块推理架构及超参数配置
 
-本目录按**部署位置与职责**严格拆分为 5 个独立模块，不再混放；推理超参数独立沉淀在 [`configs/`](configs/) 的 YAML 文件中（支持 `--config` 加载，且任意 CLI 参数均可临时覆盖）。
+本目录按**部署位置与单功能原子模块**拆分；推理超参数独立沉淀在 [`configs/`](configs/) 的 YAML 文件中（支持 `--config` 加载，CLI 显式参数优先）。机载子集（`configs/` 机载项、`shared/`、`robot/`）零 `torch` / `lerobot` / `aiohttp` / `pickle` / `common` / `stage_1..5` 依赖，统一复用 `se3_math`、`rigid_body.autolife_extrinsics`、`relative_pose` 与 `robot_safety`。
 
 ```text
 inference/
-├── configs/                        # 推理超参数文件与零 ML 加载器（CLI 参数 > YAML > 代码默认）
+├── configs/                        # 推理超参数文件与零 ML 加载器（CLI 参数 > YAML > 默认）
 │   ├── loader.py                   # 严格键名校验（拼写错误直接报错拒启）
-│   ├── workstation_pi05.yaml       # 本地工作站 GPU 推理超参（去噪步数/精度/权重路径/背压）
-│   └── robot_autolife_umi_ego.yaml # AutoLife 310 机器人滚动控制、预置姿态与安全围栏超参
-├── shared/                         # 双端共享二进制通信协议 C2（零 torch/lerobot/pickle）
-│   └── protocol.py
-├── workstation/                    # 仅运行在本地 RTX 3090 工作站（依赖 torch/lerobot/aiohttp，无需拷到 310）
-│   ├── engine.py                   # PI05 GPU 推理引擎、Mock 引擎、相机特征映射与权重/契约校验
-│   └── server.py                   # aiohttp HTTP 服务端（鉴权/单卡互斥/429 背压）与 CLI 入口
-├── robot/                          # 仅运行在 AutoLife 310 机器人端（纯 httpx/numpy/cv2，零 ML 依赖）
-│   ├── client.py                   # CLI 参数解析、依赖装配与入口
-│   ├── client_config.py            # ClientConfig / SessionSummary 数据类与构造期边界校验
-│   ├── rollout.py                  # SyncInferenceClient 同步滚动推理主循环、急停与无锁信号处理
-│   ├── gates.py                    # 纯判定门禁（/health 契约、t=0 OOD 分布、每帧响应契约）
-│   ├── heartbeat.py                # 后台 Wi-Fi /health 心跳看门狗守护线程
-│   ├── pre_pose.py                 # 20D 预置姿态反解、Stage 5 限幅平滑移入与 dry_run 位姿推演
-│   ├── state_encoding.py           # RobotObservation → 20D/16D/32D 状态编码与分位数 OOD 评估
-│   ├── stage5_adapter.py           # Stage 5 C1 契约加载、执行器工厂与已标定适配器注册
-│   ├── stage5_fallback.py          # Stage 5 内存版 dry_run 回退桩（仅开发测试，永不驱真机）
-│   ├── camera_image.py             # 纯图像等比 letterbox 补黑边、颜色转换与时间戳新鲜度/偏差校验
-│   ├── camera_capture.py           # 三路 SHM 硬件相机采集封装（SDK / void-cog / legacy）与 Mock 相机
-│   └── logger.py                   # 严格 JSONL 遥测与可选 RGB 帧留存记录器
+│   ├── workstation_pi05.yaml       # 本地工作站 GPU 推理超参
+│   └── robot_autolife_umi_ego.yaml # AutoLife 310 滚动控制、预置姿态与安全围栏超参
+├── shared/                         # 双端共享二进制通信协议 C2（零 torch/lerobot/aiohttp/pickle）
+│   ├── frame_header.py             # C2 魔数、版本、相机/鉴权常量、ProtocolError 与二进制头读写
+│   ├── request_codec.py            # InferRequest 与无 pickle 请求帧编解码
+│   ├── response_codec.py           # InferResponse、HealthResponse、错误负载与响应编解码
+│   └── protocol.py                 # 统一门面重导出上述全部 C2 协议符号
+├── workstation/                    # 仅运行在本地 RTX 3090 工作站（依赖 torch/lerobot/aiohttp）
+│   ├── checkpoint_validator.py     # 默认基座快照、相机特征映射、统计量提取与方案 A 契约校验
+│   ├── mock_engine.py              # EngineOutput、InferenceEngine 协议与纯 CPU MockPI05Engine
+│   ├── pi05_engine.py              # PI05InferenceEngine（strict=True 权重加载与 GPU 推理）
+│   ├── http_app.py                 # InferenceServerApp（aiohttp 鉴权、单卡互斥锁与 429 背压）
+│   └── server.py                   # 薄 CLI 入口与核心符号重导出
+├── robot/                          # 仅运行在 AutoLife 310 机器人端（标准库 HTTP + numpy + cv2）
+│   ├── client_config.py            # ClientConfig / SessionSummary 与构造期边界校验
+│   ├── camera_image.py             # 纯图像等比 letterbox 预处理与时间戳新鲜度/偏差计算
+│   ├── shm_camera.py               # AutoLifeCameraRig（SDK / void-cog / legacy SHM 相机采集）
+│   ├── mock_camera.py              # MockCameraRig（确定性合成图与本地目录回放）
+│   ├── state_encoder.py            # 观测 → 20D/16D/32D 状态编码与分位数 OOD 诊断
+│   ├── ood_gates.py                # /health 契约、初始状态 OOD 与每帧响应动作契约门禁
+│   ├── pre_pose.py                 # 20D 就绪姿态反解（P0-01 严格阈值）、安全预置与位姿推演
+│   ├── heartbeat.py                # 后台 Wi-Fi /health 心跳看门狗
+│   ├── safety_fallback.py          # 无外部安全包时的内存 dry-run 降级桩（永不驱真机）
+│   ├── safety_adapter.py           # 对接 robot_safety C1 SafeMotionExecutor 与标定适配器注册
+│   ├── http_transport.py           # 零 aiohttp 标准库 HTTP C2 客户端传输封装
+│   ├── rollout_loop.py             # 无锁链式信号安装/恢复与 SyncInferenceClient 20 Hz 主循环
+│   ├── telemetry_logger.py         # 严格 JSONL 轨迹/耗时遥测与可选 RGB 帧留存日志器
+│   └── client.py                   # 薄 CLI 入口与核心客户端符号导出
 ├── tests/                          # 自动化联调与安全回归套件
 │   └── test_inference_comm.py
-└── rollouts/                       # Rollout 遥测日志与留存图像
+└── rollouts/                       # Rollout 遥测日志与留存图像（受 sync_to_310.sh 保护）
 ```
 
----
+## 快速命令
 
-## 一、推理阶段有哪些需要调的超参数？
-
-### 1. 工作站模型侧（[`configs/workstation_pi05.yaml`](configs/workstation_pi05.yaml)）
-| 参数 | 默认值 | 作用与调参建议 |
-| :--- | :--- | :--- |
-| `model.num_inference_steps` | `10` | **最核心模型推理超参**（Flow Matching 去噪步数，`1..100`）。`10` 是 π0.5 精度-速度甜点（RTX 3090 `~100–150 ms`）；追求更低延迟可试 `6~8`，更平滑可试 `12~15` |
-| `model.dtype` | `bfloat16` | RTX 3090 必选 `bfloat16`（反归一化前代码自动转 `float32`，零精度损失） |
-| `model.checkpoint` | `pi05_base` 缓存 | 微调完成后改为 `<output_dir>/checkpoints/<step>/pretrained_model`（启动时 `strict=True` 强校验 `model.safetensors`） |
-| `server.max_wait_ms` | `0.0` | GPU 忙时直接返回 `429` 防队头积压 |
-
-### 2. 机器人滚动控制与安全侧（[`configs/robot_autolife_umi_ego.yaml`](configs/robot_autolife_umi_ego.yaml)）
-| 参数 | 默认值 | 作用与调参建议 |
-| :--- | :--- | :--- |
-| `rollout.k_exec` | `10` | **最核心闭环超参**：每个 50 步 chunk 执行前 `k_exec` 步后再重拍推理。空中交接对准偏紧时可调小到 `6~8` 加密视觉纠偏；动作偏碎可调大到 `12~15` |
-| `rollout.hz` | `10.0` | **执行倍速超参**：相对 `30 Hz` 演示为 `1/3` 慢速安全首飞；跑稳后可渐进提到 `15~20 Hz` |
-| `rollout.task` | 48 集统一英文指令 | 必须与训练集 `meta/tasks.parquet` 一字不差 |
-| `connection.image_encoding` | `raw_rgb224` | 无损 `~452 KB` 首选；Wi-Fi 抖动时切 `jpeg_q90`（`<60 KB`） |
-| `pre_pose.pre_pose` | `umi_ego_ready` | 启动前经 Stage 5 限幅张爪（`1.0`）并平滑移入 48 集演示起点分布（距瓶身 `>12 cm` 净空） |
-| `pre_pose.strict_init_state` | `true` | `t=0` 状态超出微调权重 `[q01, q99]` 阈值（`1.15`）直接拒启 |
-| `safety.ws_min_m` / `table_height_m` | `[0.06, -0.60, 0.45]` / `null` | `X_min=0.06` 严守原厂 `0.05` 底线并释放双手交接空间；**实机前请填入实测桌面高度 `table_height_m`** 同步护住指尖 |
-| `safety.command_timeout_s` / `anchor_max_age_s` | `4.0` / `5.0` | 留足 Wi-Fi RTT + GPU 推理余量；`step_confirm` 人工慢速确认时可在命令行临时加 `--anchor-max-age-s 15` |
-
----
-
-## 二、两地启动与 310 精准同步命令
-
-### 1. 仅将机器人端必要模块同步到 AutoLife 310（绝不拷贝 `workstation/`、`tests/`、`artifacts/` 与 `rollouts/`）
-
-> **重要提醒**：请统一使用仓库标准同步脚本 [`scripts/sync_to_310.sh`](../scripts/sync_to_310.sh)（不再手工拼写多段 `rsync`）。该脚本仅同步机载运行时必需的 `common/`、`stage_5/`（排除 `tests/`、`artifacts/`、`README.md`）与 `inference/` 机器人子集（`__init__.py`、`configs/robot_autolife_umi_ego.yaml`、`shared/`、`robot/`），按显式白名单定点清理旧版扁平部署遗留文件（**绝不做根目录 `--delete`，完整保留机载 `inference/rollouts/` 日志**），并在同步后自动执行部署清单校验。
-
+### 1. 机载 5 模块最小同步（`se3_math` + `rigid_body` 3 文件 + `relative_pose` + `robot_safety` + `inference` 机载子集）
 ```bash
 cd "/home/shawn/Desktop/pi0.5微调实验记录"
-
-# 1) 预检（仅打印传输与待清理退役文件清单，不修改 310）
 bash scripts/sync_to_310.sh --dry-run
-
-# 2) 正式同步并自动执行部署后清单校验（默认同步到 ubuntu@10.1.244.50:/home/ubuntu/code/pi05_rollout）
 bash scripts/sync_to_310.sh
-
-# （可选）覆盖目标主机/目录，或在本地临时目录做离线升级演练：
-# ROBOT_HOST=ubuntu@10.1.244.50 ROBOT_DIR=/home/ubuntu/code/pi05_rollout bash scripts/sync_to_310.sh
-# bash scripts/sync_to_310.sh --local-dest /tmp/test_310_sync
 ```
 
 ### 2. 本地工作站启动 GPU 推理服务（RTX 3090）
 ```bash
 export PI05_INFER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
-echo "Token: $PI05_INFER_TOKEN"
-
-# 启动推理服务（通过 --config 加载工作站超参，--checkpoint 指定微调权重）
 HF_HUB_OFFLINE=1 /home/shawn/miniconda3/envs/lerobot/bin/python \
-  "/home/shawn/Desktop/pi0.5微调实验记录/inference/workstation/server.py" \
-  --config "/home/shawn/Desktop/pi0.5微调实验记录/inference/configs/workstation_pi05.yaml" \
+  inference/workstation/server.py \
+  --config inference/configs/workstation_pi05.yaml \
   --token "$PI05_INFER_TOKEN" \
   --checkpoint /path/to/finetuned_pi05/pretrained_model
-
-# （可选）若走 SSH 反向隧道：
-ssh -N -R 8080:127.0.0.1:8080 ubuntu@10.1.244.50
 ```
 
-### 3. AutoLife 310 启动机器人客户端（渐进式 Level 0 → Level 2）
+### 3. AutoLife 310 启动机器人客户端（Level 0 → Level 2）
 ```bash
-source /opt/ros/jazzy/setup.bash
-cd /home/ubuntu/code/pi05_rollout
-
-# Level 0：影子模式（零运动，核对日志、letterbox 留存图与 t=0 分布检查）
 /usr/bin/python3 inference/robot/client.py \
   --config inference/configs/robot_autolife_umi_ego.yaml \
   --token "$PI05_INFER_TOKEN" \
   --real-robot --mode dry_run --steps 5
-
-# Level 1：单步人工确认（按需临时覆盖 --anchor-max-age-s 15 留足确认时间）
-/usr/bin/python3 inference/robot/client.py \
-  --config inference/configs/robot_autolife_umi_ego.yaml \
-  --token "$PI05_INFER_TOKEN" \
-  --real-robot --mode step_confirm --anchor-max-age-s 15 --steps 3
-
-# Level 2：安全闭环执行（支持临时覆盖任意超参，如 --k-exec 8 --hz 12）
-/usr/bin/python3 inference/robot/client.py \
-  --config inference/configs/robot_autolife_umi_ego.yaml \
-  --token "$PI05_INFER_TOKEN" \
-  --real-robot --mode closed_loop_safe --table-height-m 0.78
 ```
 
----
-
-## 三、运行全套自动化测试
+### 4. 运行自动化测试
 ```bash
-cd "/home/shawn/Desktop/pi0.5微调实验记录"
-/home/shawn/miniconda3/envs/lerobot/bin/python -m unittest -v inference/tests/test_inference_comm.py
+/home/shawn/miniconda3/envs/lerobot/bin/python -m pytest -W ignore robot_safety/tests inference/tests
 ```

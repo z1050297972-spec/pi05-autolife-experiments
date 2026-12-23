@@ -7,15 +7,14 @@ requires-python = ">=3.10"
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = [
-    "stage_1/tests",
-    "stage_2/tests",
-    "stage_3/tests",
-    "stage_4/tests",
-    "stage_5/tests",
-    "e2e/tests",
-    "data_tools/tests",
+    "se3_math/tests",
+    "rigid_body/tests",
+    "relative_pose/tests",
+    "robot_safety/tests",
+    "data_pipeline/tests",
     "train/tests",
     "inference/tests",
+    "verification/tests",
 ]
 norecursedirs = ["outputs", "rollouts", "artifacts", "assets", ".git", "__pycache__"]
 addopts = "-q --import-mode=importlib -p no:cacheprovider"

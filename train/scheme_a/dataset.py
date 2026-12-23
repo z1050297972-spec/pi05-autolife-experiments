@@ -10,8 +10,11 @@ from typing import Any, Mapping
 import numpy as np
 import torch
 
-from common.action import compose_step_deltas_to_chunk_anchored
-from train import domain_adapt_aug as da
+from relative_pose.chunk_composition import compose_step_deltas_to_chunk_anchored
+from train.domain_adapt import (
+    AutolifeDomainAdaptConfig,
+    apply_autolife_domain_adapt_sample,
+)
 from train.scheme_a.metadata import SchemeAMetadataBundle
 
 _LOGGER = logging.getLogger("train.pi05_scheme_a")
@@ -23,7 +26,7 @@ def inject_chunk_anchored_stats(
     *,
     state_parity_atol: float = 1e-4,
 ) -> None:
-    """将 dataset.meta.stats['action']（及 observation.state）替换为方案 A 块锚定统计量。"""
+    """将 ``dataset.meta.stats['action']``（及 ``observation.state``）替换为方案 A 块锚定统计量。"""
     if getattr(dataset_meta, "stats", None) is None:
         dataset_meta.stats = {}
     existing_state = dataset_meta.stats.get("observation.state")
@@ -57,7 +60,7 @@ def compose_step_delta_tensor_to_chunk_anchored(
     *,
     expected_chunk_size: int | None = None,
 ) -> Any:
-    """将单个 (H, 20) 或批量 (B, H, 20) 单步增量张量在 SE(3) 上实时连乘为块锚定增量（保持输入类型、dtype 与设备）。"""
+    """将单个 ``(H, 20)`` 或批量 ``(B, H, 20)`` 单步增量张量在 SE(3) 上实时连乘为块锚定增量。"""
     is_tensor = isinstance(step_actions, torch.Tensor)
     if is_tensor:
         orig_device = step_actions.device
@@ -91,10 +94,7 @@ def compose_step_delta_tensor_to_chunk_anchored(
 
 
 class SchemeAChunkAnchoredDataset:
-    """在 LeRobotDataset 读窗边界即时把 (H, 20) 单步增量连乘为方案 A 块锚定 SE(3) 标签的轻量包装器。
-
-    构造时即把底层数据集的 ``meta.stats`` 替换为块锚定统计量；其余属性透传给底层数据集。
-    """
+    """在 LeRobotDataset 读窗边界即时把 ``(H, 20)`` 单步增量连乘为方案 A 块锚定 SE(3) 标签的轻量包装器。"""
 
     def __init__(
         self,
@@ -102,7 +102,7 @@ class SchemeAChunkAnchoredDataset:
         bundle: SchemeAMetadataBundle,
         *,
         action_key: str = "action",
-        domain_adapt_cfg: da.AutolifeDomainAdaptConfig | None = None,
+        domain_adapt_cfg: AutolifeDomainAdaptConfig | None = None,
         deterministic_eval: bool = False,
         da_seed: int = 2026,
     ) -> None:
@@ -141,11 +141,10 @@ class SchemeAChunkAnchoredDataset:
             item[self.action_key],
             expected_chunk_size=self.bundle.chunk_size,
         )
-        # 返回浅拷贝避免原地修改底层缓存对象
         out = dict(item)
         out[self.action_key] = composed
         if self.domain_adapt_cfg is not None:
-            out = da.apply_autolife_domain_adapt_sample(
+            out = apply_autolife_domain_adapt_sample(
                 out,
                 self.domain_adapt_cfg,
                 rng=None if self.deterministic_eval else self._get_rng(),
@@ -155,10 +154,16 @@ class SchemeAChunkAnchoredDataset:
         return out
 
     def __getattr__(self, name: str) -> Any:
-        # 避免 spawn DataLoader 反序列化时在 base_dataset 恢复前触发 __setstate__ 递归
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
         base = self.__dict__.get("base_dataset")
         if base is None:
             raise AttributeError(name)
         return getattr(base, name)
+
+
+__all__ = [
+    "SchemeAChunkAnchoredDataset",
+    "compose_step_delta_tensor_to_chunk_anchored",
+    "inject_chunk_anchored_stats",
+]

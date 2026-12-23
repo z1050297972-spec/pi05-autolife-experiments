@@ -9,7 +9,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from common.contract import (
+from relative_pose.contract_20d import (
     EXPECTED_ACTION_CHUNK_REPRESENTATION,
     EXPECTED_ACTION_SEMANTICS,
     EXPECTED_CHUNK_STATS_SCHEMA,
@@ -18,7 +18,10 @@ from common.contract import (
     EXPECTED_ROTATION_6D_ORDER,
     EXPECTED_STATE_FORMAT_BY_MODE,
 )
-from train import domain_adapt_aug as da
+from train.domain_adapt import (
+    AutolifeDomainAdaptConfig,
+    expand_state_stats_for_domain_adapt,
+)
 
 REQUIRED_STAT_KEYS: tuple[str, ...] = (
     "min",
@@ -86,7 +89,7 @@ def _convert_stats_feature_to_numpy(
 
 
 def _validate_action_contract(deploy_meta: Mapping[str, Any]) -> None:
-    """动作语义 / 块表示 / Parquet 存储 / rot6d 列序必须与 Stage 3 契约一致。"""
+    """动作语义 / 块表示 / Parquet 存储 / rot6d 列序必须与 20D 冻结契约一致。"""
     for key, expected in (
         ("action_semantics", EXPECTED_ACTION_SEMANTICS),
         ("action_chunk_representation", EXPECTED_ACTION_CHUNK_REPRESENTATION),
@@ -103,7 +106,9 @@ def _validate_mode(deploy_meta: Mapping[str, Any]) -> tuple[str, str]:
     """返回 ``(mode, expected_state_format)``，二者必须匹配。"""
     mode = str(deploy_meta.get("mode", ""))
     if mode not in EXPECTED_STATE_FORMAT_BY_MODE:
-        raise ValueError(f"Unsupported dataset mode={mode!r}; expected one of {tuple(EXPECTED_STATE_FORMAT_BY_MODE)}.")
+        raise ValueError(
+            f"Unsupported dataset mode={mode!r}; expected one of {tuple(EXPECTED_STATE_FORMAT_BY_MODE)}."
+        )
     expected_state_format = EXPECTED_STATE_FORMAT_BY_MODE[mode]
     if deploy_meta.get("expected_state_format") != expected_state_format:
         raise ValueError(
@@ -166,12 +171,9 @@ def load_and_validate_scheme_a_metadata(
     dataset_root: Path | str,
     *,
     expected_chunk_size: int | None = None,
-    domain_adapt_cfg: da.AutolifeDomainAdaptConfig | None = None,
+    domain_adapt_cfg: AutolifeDomainAdaptConfig | None = None,
 ) -> SchemeAMetadataBundle:
-    """加载并严格校验方案 A 数据集的 deploy_meta、chunk_anchored 统计量与 info.json。
-
-    传入 ``domain_adapt_cfg`` 时，``observation.state`` 统计量按域适应增广范围同步扩张。
-    """
+    """加载并严格校验方案 A 数据集的 deploy_meta、chunk_anchored 统计量与 info.json。"""
     root = Path(dataset_root).resolve()
     meta_dir = root / "meta"
     info_path = meta_dir / "info.json"
@@ -211,7 +213,7 @@ def load_and_validate_scheme_a_metadata(
         ),
     }
     if domain_adapt_cfg is not None:
-        chunk_stats_numpy["observation.state"] = da.expand_state_stats_for_domain_adapt(
+        chunk_stats_numpy["observation.state"] = expand_state_stats_for_domain_adapt(
             chunk_stats_numpy["observation.state"],
             domain_adapt_cfg,
             mode=mode,
@@ -232,3 +234,10 @@ def load_and_validate_scheme_a_metadata(
         chunk_stats_numpy=chunk_stats_numpy,
         stats_meta=stats_meta,
     )
+
+
+__all__ = [
+    "REQUIRED_STAT_KEYS",
+    "SchemeAMetadataBundle",
+    "load_and_validate_scheme_a_metadata",
+]

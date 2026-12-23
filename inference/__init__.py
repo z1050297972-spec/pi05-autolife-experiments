@@ -4,7 +4,7 @@ Modular layout:
 - ``inference/configs/``      : Hyperparameter YAML/JSON configs & loader
 - ``inference/shared/``       : Shared binary C2 protocol (zero torch/lerobot/pickle)
 - ``inference/workstation/``  : Local RTX 3090 GPU inference server (torch/lerobot/aiohttp)
-- ``inference/robot/``        : AutoLife 310 robot client, SHM cameras, Stage 5 adapter & logger (zero ML)
+- ``inference/robot/``        : AutoLife 310 robot client, SHM cameras, ``robot_safety`` adapter & logger (zero ML)
 - ``inference/tests/``        : Integration & regression test suite
 
 Top-level import deliberately avoids pulling in ``torch``, ``lerobot``, or ``aiohttp``.

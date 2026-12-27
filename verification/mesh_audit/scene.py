@@ -128,4 +128,11 @@ class CollisionScene:
                                        tolerance_m=tolerance_m)
             hits.extend(dict(step=int(i), group=group, link_a=a, link_b=b, **asdict(hit))
                         for i, hit in zip(steps, contacts, strict=True) if hit is not None)
-        return sorted(hits, key=lambda h: h["step"])
+        hits.sort(key=lambda h: h["step"])
+        # 仅存每类首次命中的姿态，供三角面见证复核，不复制整段轨迹。
+        seen = set()
+        for hit in hits:
+            if hit["group"] not in seen:
+                seen.add(hit["group"])
+                hit["T_world_link"] = {name: ts[hit["step"]].tolist() for name, ts in poses.items()}
+        return hits

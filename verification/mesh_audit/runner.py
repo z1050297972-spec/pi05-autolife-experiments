@@ -120,6 +120,13 @@ def audit_dataset(dataset: Path, output: Path, *, workers: int = 1,
             passed_sources=[s for s in statuses if statuses[s] == "PASS"],
             episodes=rows,
         )
+        witnesses = []
+        for _, contacts in results:
+            for c in contacts:
+                if "T_world_link" in c:
+                    poses = c.pop("T_world_link")
+                    witnesses.append(dict(**c, T_world_link=poses))
+        write_json(staging / "witnesses.json", witnesses, indent=2, allow_nan=False)
         write_json(staging / "audit.json", summary, indent=2, allow_nan=False)
         with (staging / "episodes.csv").open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]))

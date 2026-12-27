@@ -74,6 +74,12 @@ def test_offline_gate_invalidates_only_colliding_source_and_keeps_inputs(dataset
     assert {h["episode_index"] for h in hits} == {"1"}
     assert {h["mode"] for h in hits} == {"recorded"}
     assert {h["step"] for h in hits} == set(map(str, range(30)))
+    witness, = json.loads((out / "witnesses.json").read_text())
+    assert witness["source_episode"] == "episode93" and witness["step"] == 0
+    assert witness["group"] == "cross_arm"
+    assert len(witness["T_world_link"]) == 17
+    for name in (hits[0]["link_a"], hits[0]["link_b"], "table"):
+        assert witness["T_world_link"][name][3] == [0., 0., 0., 1.]
     assert main(["--dataset", str(dataset), "--output", str(dataset / "bad")]) == 2
     assert main(["--dataset", str(dataset), "--output", str(out)]) == 2
     assert {p: sha256(p.read_bytes()).digest() for p in dataset.rglob("*") if p.is_file()} == files

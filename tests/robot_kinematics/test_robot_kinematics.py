@@ -179,6 +179,7 @@ def test_l0_zero_hardware_identity_and_dependency_gate() -> None:
     assert {p.name for p in py_files} == {
         "__init__.py",
         "four_bar_contact.py",
+        "mesh_collision.py",
         "serial_arm_ik.py",
         "stl_mesh.py",
         "urdf_loader.py",

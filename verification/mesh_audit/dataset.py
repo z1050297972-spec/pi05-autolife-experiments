@@ -11,9 +11,11 @@ from data_pipeline.table_poses import TABLE_POSES, check_table_poses
 from data_pipeline.umi_strip import read_json, read_parquet_table
 from policy_contract import (
     CANONICAL_INTER_HAND_STATE_FORMAT, STATE_20D_NAMES, encode_trajectory_step_actions_20d, unpack_state_20d,
+    validate_scheme_a_deploy,
 )
 from relative_pose import transform_bimanual_20d_to_inter_hand
-from se3_math import as_finite_int
+from robot_posture.config_loader import load_posture_config
+from se3_math import as_finite_int, as_strict_bool
 from verification.dataset_checks import (
     check_dataset_counts, is_exact_int, load_lerobot_parquet_episodes_strict, read_audit_metadata,
 )
@@ -26,6 +28,15 @@ def read_dataset(dataset: Path) -> tuple[dict, list[dict]]:
     if not check_table_poses(meta, report):
         raise ValueError("Mesh audit requires calibrated table_poses.parquet")
     info, deploy, _, stats, _, chunk, errors = check_action_manifest(*read_audit_metadata(dataset))
+    max_open_m = validate_scheme_a_deploy(deploy)
+    cfg = load_posture_config()
+    if (report.get("pika_pivot_reference", cfg.gripper_reference) != cfg.gripper_reference
+            or report["gripper_normalization"]["max_open_m"] != max_open_m
+            or max_open_m > cfg.pika_gripper.max_open_m
+            or deploy != report["autolife_deploy_meta"]
+            or as_strict_bool(report["pika_offset_calibrated"], "pika_offset_calibrated")
+            is not deploy["pika_offset_calibrated"]):
+        raise ValueError("Incompatible fingertip reference, gripper calibration or deployment metadata")
     data = load_lerobot_parquet_episodes_strict(dataset)
     eps = data["episodes"]
     errors.extend(data["schema_mismatches"])
@@ -64,9 +75,10 @@ def read_dataset(dataset: Path) -> tuple[dict, list[dict]]:
         part = poses[indices]
         if not np.allclose(transform_bimanual_20d_to_inter_hand(part), ep["states"], rtol=0, atol=1e-7):
             raise ValueError(f"observation.state disagrees with table poses for {name}")
-        hands = [unpack_state_20d(row) for row in part]
+        hands = [unpack_state_20d(row, max_open_m=max_open_m) for row in part]
         actions = encode_trajectory_step_actions_20d(
             [h["left"][0] for h in hands], part[:, 9], [h["right"][0] for h in hands], part[:, 19],
+            max_open_m=max_open_m,
         )
         if not np.allclose(actions, ep["actions"], rtol=0, atol=1e-7):
             raise ValueError(f"action disagrees with table poses for {name}")
@@ -83,5 +95,6 @@ def read_dataset(dataset: Path) -> tuple[dict, list[dict]]:
         geometry_sha256=digest.hexdigest(), table_fingerprint=report["table_calibration"]["fingerprint"],
         origin_from_left_mm=report["table_calibration"].get("origin_from_left_mm"),
         calibration_fingerprint=report["calibration_fingerprint"],
+        expected_state_format=deploy["expected_state_format"], max_open_m=max_open_m,
         pika_offset_calibrated=report["pika_offset_calibrated"],
     ), result

@@ -63,12 +63,15 @@ def _audit_partition(args: tuple) -> tuple[dict, list]:
                 contacts.append(dict(**key, mode=mode, **hit, frame_index=frame, ref_frame=key["ref_start"] + frame,
                                      source_s=frame / meta["source_hz"], replay_s=step / replay.hz if mode == "replay" else None,
                                      x_m=x, y_m=y, z_m=z))
-        status = "PASS" if trace.complete and not trace.clamped_steps else "INCOMPLETE"
+        status = "PASS" if trace.faithful else "INCOMPLETE"
         if contacts:
             status = "FAIL"
         row = dict(
             **key, status=status, source_frames=len(ep["actions"]), planned_steps=len(trace.source_frames),
             replayed_steps=len(trace.frames), complete=trace.complete, clamped_steps=trace.clamped_steps,
+            faithful=trace.faithful, max_ik_pos_mm=trace.max_ik_pos_mm, max_ik_rot_deg=trace.max_ik_rot_deg,
+            min_joint_margin_deg=trace.min_joint_margin_deg, max_speed_ratio=trace.max_speed_ratio,
+            joint_jump=trace.joint_jump,
             stop_reason=trace.stop_reason, last_replayed_frame=float(trace.source_frames[len(trace.frames)-1]),
             recorded_hit_frames=len({h["step"] for h in recorded}),
             replay_hit_steps=len({h["step"] for h in simulated}),

@@ -16,7 +16,7 @@ from robot_safety import (
 )
 from verification.e2e_sim import AutolifeUrdfSimBackend, VirtualClock, make_autolife_arm_ik
 from verification.e2e_sim.dataset_episode_loader import DEFAULT_CHUNK_SIZE, DEFAULT_K_EXEC
-from verification.e2e_sim.upstream_gates import build_chunk_anchored_window, verify_init_pose_fk
+from verification.e2e_sim.upstream_gates import build_chunk_anchored_window
 from verification.mesh_audit.scene import CollisionScene
 
 
@@ -26,10 +26,22 @@ class ReplayTrace:
     source_frames: np.ndarray
     clamped_steps: int
     stop_reason: str | None
+    max_ik_pos_mm: float
+    max_ik_rot_deg: float
+    min_joint_margin_deg: float
+    max_speed_ratio: float
+    joint_jump: bool
 
     @property
     def complete(self) -> bool:
         return self.stop_reason is None and len(self.frames) == len(self.source_frames)
+
+    @property
+    def faithful(self) -> bool:
+        # 后端也会提交未收敛的 IK 帧。使用闭环验收的关节余量和残差标准。
+        return (self.complete and not self.clamped_steps and not self.joint_jump
+                and self.max_ik_pos_mm < .5 and self.max_ik_rot_deg < .1
+                and self.min_joint_margin_deg > .5 and self.max_speed_ratio <= 1.0)
 
 
 class FixedStartReplay:
@@ -43,8 +55,6 @@ class FixedStartReplay:
             model.model_urdf_path, neck_deg=self.init["neck_deg"], base_body_joints_deg=self.init["leg_waist_deg"],
             arm_rest_deg=self.init["arm_rest_deg"],
         )
-        if max(verify_init_pose_fk(self.ik, self.init)) > 1e-3:
-            raise ValueError("Initial wrist/head transforms disagree with robot FK")
         self.q0 = {s: np.radians(self.init["arm_rest_deg"][s]) for s in VALID_ARM_SIDES}
         self.wr0 = {s: self.ik.fk(s, self.q0[s]) for s in VALID_ARM_SIDES}
         self.tools = {s: cfg.T_wrist_from_e_star(s) for s in VALID_ARM_SIDES}
@@ -91,7 +101,7 @@ class FixedStartReplay:
         steps, source = self._substeps(actions)
         clock = VirtualClock()
         backend = AutolifeUrdfSimBackend(
-            self.ik, self.scene.gripper, initial_q_rad=self.q0, initial_T_wrist=self.wr0,
+            self.ik, self.scene.gripper, initial_q_rad=self.q0, initial_T_wrist=self.init["measured_T_wrist"],
             initial_gripper_01=self.init["initial_gripper_01"], neck_deg=self.init["neck_deg"],
             clock=clock, gripper_mapper=self.scene.mapper,
         )
@@ -123,4 +133,19 @@ class FixedStartReplay:
                     stop = report.stop_reason or next((s.rejection_reason for s in report.step_results
                                                        if s.rejection_reason), "execution interrupted")
                     break
-        return ReplayTrace(backend.frame_states, source, clamped, stop)
+        frames = backend.frame_states
+        if len(backend.published_gripper_commands) != len(frames) - 1:
+            stop = stop or "partial gripper command"
+        ratios = [0.]
+        for side in VALID_ARM_SIDES:
+            dq = np.array([f[side]["joint_step_rad"] for f in frames])
+            dg = np.diff(np.radians([f[side]["urdf_gripper_deg"] for f in frames]))
+            ratios.extend([np.max(dq * self.hz / self.ik.arm_velocity_limits_rad_s(side)),
+                           np.max(abs(dg), initial=0.) * self.hz / self.ik.gripper_velocity_limit_rad_s(side)])
+        arms = [f[side] for f in frames for side in VALID_ARM_SIDES]
+        return ReplayTrace(
+            frames, source, clamped, stop,
+            max(a["pos_err_mm"] for a in arms), max(a["rot_err_deg"] for a in arms),
+            min(a["min_limit_margin_deg"] for a in arms), float(max(ratios)),
+            any(a["max_joint_step_deg"] >= self.safety.max_measured_joint_step_deg for a in arms),
+        )

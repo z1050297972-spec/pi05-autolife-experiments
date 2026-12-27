@@ -77,3 +77,23 @@ def test_offline_gate_invalidates_only_colliding_source_and_keeps_inputs(dataset
     assert main(["--dataset", str(dataset), "--output", str(dataset / "bad")]) == 2
     assert main(["--dataset", str(dataset), "--output", str(out)]) == 2
     assert {p: sha256(p.read_bytes()).digest() for p in dataset.rglob("*") if p.is_file()} == files
+
+
+def test_rejects_unusable_opening_and_incompatible_fingertip_reference(dataset):
+    from verification.mesh_audit.dataset import read_dataset
+
+    meta = dataset / "meta"
+    dp, rp = meta / "autolife_deploy_meta.json", meta / "pi05_export_report.json"
+    deploy, report = json.loads(dp.read_text()), json.loads(rp.read_text())
+    for limit in (0., -1., .00005):
+        bad = dict(deploy, gripper_max_open_m=limit)
+        dp.write_text(json.dumps(bad))
+        rp.write_text(json.dumps(dict(report, autolife_deploy_meta=bad,
+                                      gripper_normalization=dict(report["gripper_normalization"], max_open_m=limit))))
+        with pytest.raises(ValueError):
+            read_dataset(dataset)
+    dp.write_text(json.dumps(deploy))
+    for patch in (dict(pika_offset_calibrated=True), dict(pika_pivot_reference="distal_tip")):
+        rp.write_text(json.dumps(dict(report, **patch)))
+        with pytest.raises(ValueError):
+            read_dataset(dataset)

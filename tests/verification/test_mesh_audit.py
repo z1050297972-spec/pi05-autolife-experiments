@@ -62,3 +62,17 @@ def test_recorded_table_origin_is_measured_from_left_corner(scene):
     assert any(h["link_b"] == "table" for h in scene.check_recorded(states, origin_from_left_mm=100.))
     with pytest.raises(ValueError):
         scene.check_recorded(states, origin_from_left_mm=1500.)
+
+
+def test_infeasible_ik_cannot_count_as_a_faithful_replay(scene):
+    from policy_contract import pack_bimanual_action_20d
+    from verification.mesh_audit.replay import FixedStartReplay
+
+    replay = FixedStartReplay(scene)
+    tip = replay.wr0["left"] @ replay.tools["left"]
+    up = make_se3(np.eye(3), tip[:3, :3].T @ [0, 0, .004])
+    actions = np.stack([pack_bimanual_action_20d(up, .09, np.eye(4), .09)] * 92
+                       + [pack_bimanual_action_20d(np.eye(4), .09, np.eye(4), .09)])
+    trace = replay.run(actions)
+    assert not trace.faithful
+    assert trace.max_ik_rot_deg > .1 or not trace.complete or trace.clamped_steps

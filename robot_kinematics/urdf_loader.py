@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -14,7 +14,7 @@ from se3_math.axis_angle import axis_angle_to_rotmat
 from se3_math.euler_rpy import rpy_to_rotmat
 from se3_math.rotation_matrix import validate_rotation_matrix
 from se3_math.se3_transform import invert_validated_se3, make_se3, validate_se3
-from se3_math.validators import as_finite_float, as_finite_vec
+from se3_math.validators import as_finite_float, as_finite_vec, as_real_numeric_array
 
 
 @dataclass(frozen=True)
@@ -64,10 +64,10 @@ class UrdfKinematics:
     def _resolve_joint_value(
         self,
         joint_name: str,
-        q_vals: Mapping[str, float],
+        q_vals: Mapping[str, float | np.ndarray],
         *,
         _visited: frozenset[str] = frozenset(),
-    ) -> float:
+    ) -> float | np.ndarray:
         """解析关节当前位置（旋转关节：度；平移关节：米），沿 ``<mimic>`` 链递归传播并检测环路。"""
         if joint_name in q_vals:
             return q_vals[joint_name]
@@ -112,6 +112,49 @@ class UrdfKinematics:
         chain.reverse()
         return chain
 
+    @staticmethod
+    def _local_transform(spec: JointSpec, val: float) -> np.ndarray:
+        T_j = make_se3(rpy_to_rotmat(*spec.origin_rpy), spec.origin_xyz)
+        if val != 0.0:
+            if spec.joint_type in ("revolute", "continuous"):
+                T_m = make_se3(axis_angle_to_rotmat(spec.axis, math.radians(val)), (0.0, 0.0, 0.0))
+                T_j = T_j @ T_m
+            elif spec.joint_type == "prismatic":
+                ax_norm = float(np.linalg.norm(spec.axis))
+                if ax_norm <= 1e-12:
+                    raise ValueError(f"Prismatic joint {spec.name!r} has zero axis norm.")
+                T_m = make_se3(np.eye(3, dtype=np.float64), (spec.axis / ax_norm) * val)
+                T_j = T_j @ T_m
+        return T_j
+
+    def fk_trajectory(
+        self,
+        target_links: Sequence[str],
+        joint_values_deg: Mapping[str, Sequence[float] | np.ndarray],
+        *,
+        base_link: str | None = None,
+    ) -> dict[str, np.ndarray]:
+        """对共同祖先下的目标连杆计算 (F,4,4) 轨迹，复用公共支链和重复的关节值。"""
+        q = {k: as_real_numeric_array(v, k, ndim=1) for k, v in joint_values_deg.items()}
+        unknown = q.keys() - self.known_joints
+        if unknown:
+            raise KeyError(f"Unknown URDF joint names: {sorted(unknown)}.")
+        lengths = {len(v) for v in q.values()}
+        if len(lengths) != 1 or 0 in lengths:
+            raise ValueError("Joint trajectories must have equal nonzero length.")
+        n = lengths.pop()
+        base = self.root_link if base_link is None else base_link
+        poses = {base: np.broadcast_to(np.eye(4), (n, 4, 4))}
+        for name in target_links:
+            for joint in self.chain_between(name, base_link=base):
+                if joint.child in poses:
+                    continue
+                values = self._resolve_joint_value(joint.name, q)
+                unique, index = np.unique(np.broadcast_to(values, (n,)), return_inverse=True)
+                local = np.stack([self._local_transform(joint, float(v)) for v in unique])
+                poses[joint.child] = poses[joint.parent] @ local[index]
+        return {name: poses[name] for name in target_links}
+
     def fk(
         self,
         target_link: str,
@@ -143,18 +186,8 @@ class UrdfKinematics:
         def _eval_chain(chain: list[JointSpec]) -> np.ndarray:
             T_acc = np.eye(4, dtype=np.float64)
             for spec in chain:
-                T_j = make_se3(rpy_to_rotmat(*spec.origin_rpy), spec.origin_xyz)
                 val = self._resolve_joint_value(spec.name, validated_q)
-                if val != 0.0:
-                    if spec.joint_type in ("revolute", "continuous"):
-                        T_m = make_se3(axis_angle_to_rotmat(spec.axis, math.radians(val)), (0.0, 0.0, 0.0))
-                        T_j = T_j @ T_m
-                    elif spec.joint_type == "prismatic":
-                        ax_norm = float(np.linalg.norm(spec.axis))
-                        if ax_norm <= 1e-12:
-                            raise ValueError(f"Prismatic joint {spec.name!r} has zero axis norm.")
-                        T_m = make_se3(np.eye(3, dtype=np.float64), (spec.axis / ax_norm) * val)
-                        T_j = T_j @ T_m
+                T_j = self._local_transform(spec, float(val))
                 T_acc = T_acc @ T_j
             return validate_se3(T_acc)
 
@@ -188,6 +221,53 @@ def _parse_origin(elem: ET.Element | None) -> tuple[np.ndarray, np.ndarray]:
     return _parse_vec3_attr(xyz_str, "origin.xyz"), _parse_vec3_attr(rpy_str, "origin.rpy")
 
 
+def _mesh_specs(link_el: ET.Element, path: Path, tag: str) -> tuple[VisualMeshSpec, ...]:
+    lname = link_el.attrib["name"]
+    specs: list[VisualMeshSpec] = []
+    for vis in link_el.findall(tag):
+        mesh_el = vis.find("geometry/mesh")
+        if mesh_el is None or "filename" not in mesh_el.attrib:
+            if tag == "collision":
+                raise ValueError(f"Unsupported collision geometry on {lname!r}.")
+            continue
+        if tag == "collision":
+            scale = _parse_vec3_attr(mesh_el.get("scale", "1 1 1"), "mesh.scale")
+            if (not np.array_equal(scale, np.ones(3)) or len(vis.findall("geometry")) != 1
+                    or len(vis.findall("geometry/*")) != 1):
+                raise ValueError(f"Expected a single unscaled collision mesh on {lname!r}.")
+        raw_fn = mesh_el.attrib["filename"]
+        resolved_mesh = (
+            (path.parent / raw_fn).resolve() if not raw_fn.startswith("package://") else Path(raw_fn)
+        )
+        v_xyz, v_rpy = _parse_origin(vis.find("origin"))
+        color_el = vis.find("material/color")
+        rgba: tuple[float, float, float, float] | None = None
+        if color_el is not None and "rgba" in color_el.attrib:
+            parts = [float(v) for v in color_el.attrib["rgba"].split()]
+            if len(parts) == 4 and all(math.isfinite(v) for v in parts):
+                rgba = (parts[0], parts[1], parts[2], parts[3])
+        specs.append(
+            VisualMeshSpec(
+                link_name=lname,
+                mesh_filename=raw_fn,
+                mesh_path=resolved_mesh,
+                origin_xyz=v_xyz,
+                origin_rpy=v_rpy,
+                color_rgba=rgba,
+            )
+        )
+    return tuple(specs)
+
+
+def load_collision_meshes(urdf_path: Path | str) -> dict[str, tuple[VisualMeshSpec, ...]]:
+    """只读显式碰撞网格，遇到未支持的几何体或非单位缩放即停止。"""
+    path = Path(urdf_path).resolve()
+    return {
+        link.attrib["name"]: _mesh_specs(link, path, "collision")
+        for link in ET.parse(path).findall("link") if link.find("collision") is not None
+    }
+
+
 def load_urdf_kinematics(urdf_path: Path | str | UrdfKinematics) -> UrdfKinematics:
     """解析 URDF 文件的连杆运动学树（含 ``<mimic>``、限位与视觉网格），返回不可变求解器对象。"""
     if isinstance(urdf_path, UrdfKinematics):
@@ -207,34 +287,9 @@ def load_urdf_kinematics(urdf_path: Path | str | UrdfKinematics) -> UrdfKinemati
     for link_el in root.findall("link"):
         lname = link_el.attrib["name"]
         link_names.add(lname)
-        specs: list[VisualMeshSpec] = []
-        for vis in link_el.findall("visual"):
-            mesh_el = vis.find("geometry/mesh")
-            if mesh_el is None or "filename" not in mesh_el.attrib:
-                continue
-            raw_fn = mesh_el.attrib["filename"]
-            resolved_mesh = (
-                (path.parent / raw_fn).resolve() if not raw_fn.startswith("package://") else Path(raw_fn)
-            )
-            v_xyz, v_rpy = _parse_origin(vis.find("origin"))
-            color_el = vis.find("material/color")
-            rgba: tuple[float, float, float, float] | None = None
-            if color_el is not None and "rgba" in color_el.attrib:
-                parts = [float(v) for v in color_el.attrib["rgba"].split()]
-                if len(parts) == 4 and all(math.isfinite(v) for v in parts):
-                    rgba = (parts[0], parts[1], parts[2], parts[3])
-            specs.append(
-                VisualMeshSpec(
-                    link_name=lname,
-                    mesh_filename=raw_fn,
-                    mesh_path=resolved_mesh,
-                    origin_xyz=v_xyz,
-                    origin_rpy=v_rpy,
-                    color_rgba=rgba,
-                )
-            )
+        specs = _mesh_specs(link_el, path, "visual")
         if specs:
-            visual_meshes[lname] = tuple(specs)
+            visual_meshes[lname] = specs
 
     for j in root.findall("joint"):
         name = j.attrib["name"]
@@ -370,5 +425,6 @@ __all__ = [
     "VisualMeshSpec",
     "compute_urdf_camera_optical_pose",
     "compute_urdf_fk",
+    "load_collision_meshes",
     "load_urdf_kinematics",
 ]

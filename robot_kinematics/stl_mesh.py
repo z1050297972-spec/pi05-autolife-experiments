@@ -9,7 +9,23 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from se3_math.se3_transform import validate_se3
-from se3_math.validators import as_real_numeric_array, as_strict_bool
+from se3_math.validators import as_finite_vec, as_real_numeric_array, as_strict_bool
+
+
+def box_triangles(size_m: Sequence[float]) -> np.ndarray:
+    """以原点为中心、沿坐标轴的闭合长方体，面法向朝外。"""
+    half = as_finite_vec(size_m, 3, "size_m") / 2
+    if np.any(half <= 0):
+        raise ValueError("Box dimensions must be positive.")
+    corners = half * np.array([
+        [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+        [-1, -1,  1], [1, -1,  1], [1, 1,  1], [-1, 1,  1],
+    ])
+    return corners[[
+        [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
+        [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
+        [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
+    ]]
 
 
 def read_binary_stl_vertices(stl_path: Path | str) -> np.ndarray:
@@ -121,6 +137,7 @@ def build_urdf_links_mesh(
 
 
 __all__ = [
+    "box_triangles",
     "build_urdf_links_mesh",
     "merge_transformed_stl_meshes",
     "merge_triangle_meshes",

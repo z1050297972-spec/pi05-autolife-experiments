@@ -24,12 +24,16 @@ struct Hit {
 
 struct Face {
     V p[3], normal, center;
+    double distance_error;
     int index;
 
     Face(const V& a, const V& b, const V& c, int i)
         : p{a,b,c}, normal((b-a).cross(c-a)), center((a+b+c)/3), index(i) {
         const double length = normal.norm();
         if (!(length > 0 && std::isfinite(length))) throw std::invalid_argument("triangle area");
+        // The normalized cross product loses accuracy as the two edges become parallel.
+        distance_error = 32*std::numeric_limits<double>::epsilon()*
+                         ((b-a).norm()*(c-a).norm()/length);
         normal /= length;
     }
 
@@ -92,7 +96,9 @@ struct Mesh {
             centers.extend(faces[i].center);
         }
         int id = int(nodes.size());
-        nodes.push_back({box.center(), box.sizes()/2, begin, end});
+        const V magnitude = box.min().cwiseAbs().cwiseMax(box.max().cwiseAbs());
+        const V outward = 4*std::numeric_limits<double>::epsilon()*magnitude;
+        nodes.push_back({box.center(), box.sizes()/2 + outward, begin, end});
         if (end-begin > 3) {
             int axis;
             centers.sizes().maxCoeff(&axis);
@@ -106,28 +112,47 @@ struct Mesh {
     }
 };
 
-// Slice a face by the other plane. Three near-plane vertices indicate coplanarity.
-struct Slice {
-    V points[3];
-    int count = 0;
-    bool straddles = false;
+// The double filter can only reject. Rounded unit normals must never choose a
+// section endpoint, since an error in plane distance is amplified by 1/sin(angle).
+bool beyond_plane(const Face& f, const Face& plane, double eps) {
+    bool above = true, below = true;
+    for (const V& point : f.p) {
+        const V delta = point-plane.p[0];
+        const double error = eps + plane.distance_error*delta.cwiseAbs().sum();
+        const double d = plane.normal.dot(delta);
+        above &= d > error;
+        below &= d < -error;
+    }
+    return above || below;
+}
 
-    Slice(const Face& f, const Face& plane, double eps) {
-        double d[3];
-        for (int i=0; i<3; ++i) d[i] = (f.p[i]-plane.p[0]).dot(plane.normal);
+using Wide = __float128;
+using W = Eigen::Matrix<Wide,3,1>;
+
+struct Slice {
+    W points[3];
+    int count = 0;
+    bool straddles;
+
+    Slice(const Face& f, const Face& plane, Wide eps) {
+        const W a = plane.p[0].cast<Wide>();
+        const W n = (plane.p[1].cast<Wide>()-a).cross(plane.p[2].cast<Wide>()-a);
+        Wide d[3];
+        for (int i=0; i<3; ++i) {
+            const V& p = f.p[i];
+            d[i] = (p == plane.p[0] || p == plane.p[1] || p == plane.p[2]) ? 0 : n.dot(p.cast<Wide>()-a);
+        }
         const auto [low, high] = std::minmax({d[0],d[1],d[2]});
-        if (low > eps || high < -eps) return;
-        // Snapping a vertex to a nearly parallel plane can move the section by eps/sin(angle).
-        const double rounding = std::min(eps, 32*std::numeric_limits<double>::epsilon()*
-            (1 + f.center.norm() + plane.center.norm()));
-        straddles = low < -rounding && high > rounding && (low < -eps || high > eps);
+        straddles = low < 0 && high > 0;
+        const Wide band2 = eps*eps*n.squaredNorm();
         for (int i=0; i<3; ++i) {
             const int j = (i+1)%3;
+            const W p = f.p[i].cast<Wide>();
             if (straddles) {
-                if (d[i] == 0) points[count++] = f.p[i];
+                if (d[i] == 0) points[count++] = p;
                 if ((d[i] > 0 && d[j] < 0) || (d[j] > 0 && d[i] < 0))
-                    points[count++] = f.p[i] + (f.p[j]-f.p[i])*(d[i]/(d[i]-d[j]));
-            } else if (std::abs(d[i]) <= eps) points[count++] = f.p[i];
+                    points[count++] = (d[i]*f.p[j].cast<Wide>() - d[j]*p)/(d[i]-d[j]);
+            } else if (d[i]*d[i] <= band2) points[count++] = p;
         }
     }
 };
@@ -138,6 +163,10 @@ V closest(const V& p, const V& a, const V& b) {
 }
 
 bool clip_edge(const V& p, const V& q, const Face& f, double eps, V& point) {
+    // An exact shared endpoint already proves contact, even if an oblique normal rounds outward.
+    for (const V& vertex : f.p) {
+        if (p == vertex || q == vertex) { point = vertex; return true; }
+    }
     double lo = 0, hi = 1;
     for (int i=0; i<3; ++i) {
         const V inward = f.normal.cross(f.p[(i+1)%3]-f.p[i]).normalized();
@@ -174,23 +203,27 @@ bool clip_edge(const V& p, const V& q, const Face& f, double eps, V& point) {
 }
 
 Kind intersect(const Face& a, const Face& b, double eps, V& point) {
+    if (beyond_plane(a,b,eps) || beyond_plane(b,a,eps)) return separate;
     Slice sa(a,b,eps);
     if (!sa.count) return separate;
     Slice sb(b,a,eps);
     if (!sb.count) return separate;
     if (sa.straddles && sb.straddles) {
-        // Both sections lie on the same line. A zero-length overlap only touches.
-        const V axis = (sa.points[1]-sa.points[0]).normalized();
-        const double len = (sa.points[1]-sa.points[0]).norm();
-        const double p = axis.dot(sb.points[0]-sa.points[0]);
-        const double q = axis.dot(sb.points[1]-sa.points[0]);
-        const double lo = std::max(0., std::min(p,q)), hi = std::min(len, std::max(p,q));
-        if (hi+eps < lo) return separate;
-        point = sa.points[0] + axis*((lo+hi)/2);
-        return hi-lo > eps ? crossing : touching;
+        // Keep the section and projection in the same precision, without normalizing a tiny axis.
+        const W axis = sa.points[1]-sa.points[0];
+        const Wide len2 = axis.squaredNorm();
+        const Wide p = axis.dot(sb.points[0]-sa.points[0]);
+        const Wide q = axis.dot(sb.points[1]-sa.points[0]);
+        const Wide lo = std::max(Wide(0),std::min(p,q)), hi = std::min(len2,std::max(p,q));
+        const bool resolved = (hi-lo)*(hi-lo) > Wide(eps)*eps*len2;
+        if (hi < lo && resolved) return separate;
+        point = (sa.points[0] + axis*(len2 ? (lo+hi)/(2*len2) : 0)).cast<double>();
+        return hi > lo && resolved ? crossing : touching;
     }
-    if (sa.count < 3 && clip_edge(sa.points[0],sa.points[sa.count-1],b,eps,point)) return touching;
-    if (sb.count < 3 && clip_edge(sb.points[0],sb.points[sb.count-1],a,eps,point)) return touching;
+    if (sa.count < 3 && clip_edge(sa.points[0].cast<double>(),sa.points[sa.count-1].cast<double>(),b,eps,point))
+        return touching;
+    if (sb.count < 3 && clip_edge(sb.points[0].cast<double>(),sb.points[sb.count-1].cast<double>(),a,eps,point))
+        return touching;
     for (int i=0; i<3; ++i) {
         if ((sa.count == 3 && clip_edge(a.p[i],a.p[(i+1)%3],b,eps,point)) ||
             (sb.count == 3 && clip_edge(b.p[i],b.p[(i+1)%3],a,eps,point))) return touching;
@@ -252,12 +285,25 @@ struct Query {
     const Mesh& b;
     Transform ab, ba;
     Eigen::Matrix3d abs_ab, abs_ba;
-    double eps;
+    double eps, box_eps;
     Hit hit{separate,-1,-1,{}};
 
     Query(const Mesh& a, const Mesh& b, const Transform& wa, const Transform& wb, double eps)
         : a(a), b(b), ab(wa.inverse()*wb), ba(wb.inverse()*wa),
-          abs_ab(ab.linear().cwiseAbs()), abs_ba(ba.linear().cwiseAbs()), eps(eps) {}
+          abs_ab(ab.linear().cwiseAbs()), abs_ba(ba.linear().cwiseAbs()), eps(eps) {
+        if (wa.matrix() == wb.matrix()) {
+            ab.setIdentity();
+            ba.setIdentity();
+            abs_ab.setIdentity();
+            abs_ba.setIdentity();
+        }
+        // Cover the roundoff of relative transforms, extent projection and center subtraction.
+        // This guard is only for node pruning; the triangle predicate still receives eps.
+        const auto scale = [](const Node& n) { return (n.center.cwiseAbs()+n.half).sum(); };
+        box_eps = eps + 64*std::numeric_limits<double>::epsilon()*
+                  (scale(a.nodes[0])+scale(b.nodes[0])+wa.translation().cwiseAbs().sum()+
+                   wb.translation().cwiseAbs().sum());
+    }
 
     bool enclosed(const Face& f, bool from_a) {
         const V p = from_a ? f.center : ab*f.center;
@@ -310,8 +356,8 @@ struct Query {
     bool visit(int i, int j) {
         const auto& x = a.nodes[i];
         const auto& y = b.nodes[j];
-        if (((ab*y.center-x.center).cwiseAbs()-x.half-abs_ab*y.half).maxCoeff() > eps ||
-            ((ba*x.center-y.center).cwiseAbs()-y.half-abs_ba*x.half).maxCoeff() > eps) return false;
+        if (((ab*y.center-x.center).cwiseAbs()-x.half-abs_ab*y.half).maxCoeff() > box_eps ||
+            ((ba*x.center-y.center).cwiseAbs()-y.half-abs_ba*x.half).maxCoeff() > box_eps) return false;
         if (!x.leaf() && (y.leaf() || x.half.squaredNorm() >= y.half.squaredNorm()))
             return visit(x.left,j) || visit(x.right,j);
         if (!y.leaf()) return visit(i,y.left) || visit(i,y.right);

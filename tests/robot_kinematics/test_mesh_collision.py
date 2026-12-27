@@ -224,3 +224,62 @@ def test_crossing_through_two_face_diagonals_has_an_interior_witness():
         assert hit is not None and hit.penetrating
         assert abs(hit.point_world_m[0] - hit.point_world_m[1]) <= 1e-9
         assert all(-1 <= x <= 1 for x in hit.point_world_m)
+
+
+@pytest.mark.parametrize("exponent", [24, 26, 27])
+def test_shallow_cut_retains_sub_roundoff_opposite_signs(exponent):
+    s = 2.0**-exponent
+    a = MeshBVH(np.array([[[s, s, 0], [-3/32, -1/8, 0], [-5/32, -1/8, 0]]], dtype=np.float32))
+    b = MeshBVH(np.array([[[s, -s, -s*s], [-3/32, 1/8, s/8], [-5/32, 1/8, s/8]]], dtype=np.float32))
+    for first, second in ((a, b), (b, a)):
+        for tolerance in (1e-9, 0):
+            hit = mesh_collision(first, I, second, I, tolerance_m=tolerance)
+            assert hit is not None and hit.kind == "crossing"
+            x, y, z = hit.point_world_m
+            assert abs(x) < s/4 and abs(y) < 1e-15 and abs(z) < 1e-15
+            assert mesh_collision(first, I, second, shift(8*s), tolerance_m=tolerance) is None
+
+
+def test_bvh_roundoff_padding_at_zero_tolerance_does_not_change_the_narrow_phase():
+    a = MeshBVH([[[0, 0, 0], [.1, 0, 0], [.1, .1, 0]]])
+    def right(x):
+        return MeshBVH([[[x, 0, 0], [.3, 0, 0], [x, .1, 0]]])
+    b = right(.1)
+    gap = right(np.nextafter(.1, 1))
+    for first, second in ((a, b), (b, a)):
+        hit = mesh_collision(first, I, second, I, tolerance_m=0)
+        assert hit is not None and hit.kind == "touching"
+        assert hit.point_world_m[0] == .1
+    assert mesh_collision(a, I, gap, I, tolerance_m=0) is None
+    assert mesh_collision(gap, I, a, I, tolerance_m=0) is None
+
+
+def test_near_coplanar_sections_with_a_strict_separating_axis():
+    s = 2.0**-28
+    a = MeshBVH([[[1, 0, 1], [0, -1, 1], [-1, 0, -1]]])
+    b = MeshBVH([[[1+2*s, 0, 1-s], [0, 1+2*s, -1+s], [-1, 2*s, -1+s]]])
+    for first, second in ((a, b), (b, a)):
+        assert mesh_collision(first, I, second, I) is None
+        assert mesh_collision(first, I, second, I, tolerance_m=0) is None
+
+
+def test_short_overlap_of_nearly_parallel_sections_has_a_true_witness():
+    r = 2.0**-30
+    a = MeshBVH([[[-.5, 0, -.5], [.5, 0, .5], [0, -.5, .5]]])
+    b = MeshBVH([[[-.5-5*r, -3*r, -.5+r], [.5-3*r, -5*r, .5-r], [-5*r, .5-3*r, -.5+r]]])
+    for first, second in ((a, b), (b, a)):
+        for tolerance in (1e-9, 0):
+            hit = mesh_collision(first, I, second, I, tolerance_m=tolerance)
+            assert hit is not None and hit.kind == "crossing"
+            x, y, z = hit.point_world_m
+            assert -4*r < x < 0
+            np.testing.assert_allclose([y, z], [x, 0], atol=1e-15)
+
+
+def test_shared_vertex_of_oblique_faces_is_exact_at_zero_tolerance():
+    a = MeshBVH([[[2, 1, 0], [-1, 1, -2], [-2, -1, -1]]])
+    b = MeshBVH([[[2, 1, 0], [0, 2, 1], [0, -2, -1]]])
+    for first, second in ((a, b), (b, a)):
+        hit = mesh_collision(first, I, second, I, tolerance_m=0)
+        assert hit is not None and hit.kind == "touching"
+        assert hit.point_world_m == (2, 1, 0)

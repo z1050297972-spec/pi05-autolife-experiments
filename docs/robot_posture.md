@@ -1,5 +1,7 @@
 # AutoLife 双腕位姿核验
 
+用 Pika 双手实时控制双腕与夹爪，见 [UMI 遥操与现场验收](umi_teleop.md)。
+
 双腕目标直接取自 AutoLife 基座系。头摄的位置、朝向和成像参数不参与确定腕部目标。改变头部角度可以改变预览画面，不能改变双腕目标。
 
 [采集端的 Init Pose](init_pose_capture.md) 保存在 Pika 工位坐标系。桌面与末端标定尚未接入，`station_only` 模板不能用于复位。位姿配置 [robot_posture.yaml](../config/robot_posture.yaml) 只提供机器人、桌面、关节限位和执行参数，不再包含人的示范。

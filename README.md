@@ -57,10 +57,10 @@
 | [`embodiment_specs/`](embodiment_specs/) [说明](docs/embodiment_specs.md) | **L1 硬件规格**（整包同步） | Pika 与 AutoLife 310 只读物理结构常数、连杆/关节拓扑、规范指尖系 $E^*$ 外参唯一真源与零 URDF 解析头摄/躯干 FK（零磁盘 I/O） |
 | [`virtual_camera/`](virtual_camera/) [说明](docs/virtual_camera.md) | **L1 单域模块**（核心 5 文件同步） | 三路 RGB 相机内外参（[`config/virtual_camera.yaml`](config/virtual_camera.yaml)）、传统单文件标定 IO（`legacy_io.py`）、统一虚拟相机重映射与离线 `interactive_cli.py` |
 | [`gripper_mapping/`](gripper_mapping/) [说明](docs/gripper_mapping.md) | **L1 单域模块**（核心 3 文件同步） | Pika `0–0.0967 m` 与 AutoLife `0–0.0900 m` 1:1 物理量程及 4 点分段电机角标定（[`config/gripper_mapping.yaml`](config/gripper_mapping.yaml)）、工作站 `live_tester` / `interactive_cli` |
-| [`device_connect/`](device_connect/) [说明](docs/device_connect.md) | **L1 设备连接**（机载 3 文件同步） | AutoLife 原厂 ROS 2 JSON 线缆协议（`autolife_ros2_protocol.py`）、机载夹爪流代理（`onboard_gripper_agent.py`）、310 SSH 预检、Pika 串口/ROS 2 采集与 `interactive_cli.py` |
+| [`device_connect/`](device_connect/) [说明](docs/device_connect.md) | **L1 设备连接**（机载 4 文件同步） | AutoLife 原厂 ROS 2 协议、夹爪代理、310 SSH 预检、Pika 串口和 ROS 2 采集、UMI 遥操消息传输 |
 | [`policy_contract/`](policy_contract/) [说明](docs/policy_contract.md) | **L2 策略契约**（整包同步） | 方案 A 20D 状态/动作 Schema 常量、相机特征映射与 Pika / AutoLife 双端轨迹↔20D 向量编解码（`schema_20d.py`, `codec_20d.py`） |
 | [`robot_safety/`](robot_safety/) [说明](docs/robot_safety.md) | **L2 机载安全**（核心 14 文件同步） | AutoLife 310 四重安全围栏、三道物理熔断、动作语义适配器、延迟加载 `rclpy` 的 `Ros2RobotBackend` / `SafeMotionExecutor` 与离线 `interactive_cli.py` |
-| [`robot_posture/`](robot_posture/) [说明](docs/robot_posture.md) | **L2 位姿准备**（机载 6 文件同步） | 固定双腕目标安全执行、AutoLife 快照离线核验、三路相机与夹爪探针、URDF 碰撞检查和 Rerun 预览 |
+| [`robot_posture/`](robot_posture/) [说明](docs/robot_posture.md) | **L2 位姿准备与遥操**（机载 9 文件同步） | [UMI 双手遥操与现场验收](docs/umi_teleop.md)、固定双腕目标安全执行、快照离线核验、相机与夹爪探针、URDF 碰撞检查和 Rerun 预览 |
 | [`data_pipeline/`](data_pipeline/) [说明](docs/data_pipeline.md) | **L2 数据管线**（工作站离线） | `raw_sync/`（多传感器纳秒对齐与切段）、`pi05_export/`（LeRobot v3.0 导出）、`umi_strip/`（三路→纯 UMI 无损剥离与自包含契约验收）、`interactive_cli.py` |
 | [`train/`](train/) [说明](docs/train.md) | **L2 微调训练**（工作站离线） | 方案 A π0.5 微调包装（`scheme_a/` 实时 $SE(3)$ 块锚定连乘、分位数统计注入、零 GPU 预检）、跨本体域适应增广（`domain_adapt/`）与 `interactive_cli.py` |
 | [`inference/`](inference/) [说明](docs/inference.md) | **L2 双端推理**（`configs`+`shared`+`robot` 同步） | 工作站 GPU 服务端（`workstation/`）、AutoLife 310 机载客户端（`robot/`）、C2 二进制协议（`shared/`）、配置加载器（`configs/`）与离线 `interactive_cli.py` |

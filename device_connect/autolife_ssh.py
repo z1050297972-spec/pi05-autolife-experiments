@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+import io
 import json
+import os
+from pathlib import Path
 import re
+import select
 import shlex
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Any, Callable, Literal, Protocol
+import zipfile
 
 from device_connect.autolife_ros2_protocol import (
     FACTORY_GRIPPER_MAX_MOTOR_DEG,
     FACTORY_GRIPPER_MIN_MOTOR_DEG,
     validate_motor_window,
 )
+from device_connect.umi_stream import open_channel
 from embodiment_specs import ArmSide
 
 DEFAULT_ROBOT_HOST: str = "ubuntu@10.1.244.50"
@@ -53,6 +62,52 @@ def parse_and_validate_user_host(raw: str) -> tuple[str, str, str]:
 def build_remote_ssh_cmdline(robot_dir: str, robot_python: str, agent_args: list[str]) -> str:
     argv = ["bash", "-lc", _REMOTE_ROS_BOOT_SNIPPET, "_", robot_dir, robot_python, ONBOARD_AGENT_REL_PATH, *agent_args]
     return " ".join(shlex.quote(x) for x in argv)
+
+
+_UMI_BOOT = """
+import io, os, runpy, sys, tempfile, zipfile
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+size = int(sys.argv[1])
+with tempfile.TemporaryDirectory(prefix="pi05-umi-") as root:
+    with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read(size))) as archive:
+        archive.extractall(root)
+    sys.path.insert(0, root)
+    sys.argv = sys.argv[2:]
+    runpy.run_module(sys.argv[0], run_name="__main__", alter_sys=True)
+"""
+
+
+@contextmanager
+def open_umi_agent(host: str, *, mode: str = "probe") -> Iterator[tuple[int, int]]:
+    """只传已校验的机载白名单，临时会话不覆盖推理目录或原厂服务。"""
+    user_host, _, _ = parse_and_validate_user_host(host)
+    if mode not in ("probe", "dry-run", "live"):
+        raise ValueError(f"Invalid UMI agent mode: {mode}")
+    manifest = Path(__file__).resolve().parents[1] / "scripts/sync_to_310.sh"
+    payload = io.BytesIO()
+    with tempfile.TemporaryDirectory() as stage:
+        subprocess.run(["bash", str(manifest), "--local-dest", stage], check=True, stdout=subprocess.DEVNULL)
+        with zipfile.ZipFile(payload, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for path in Path(stage).rglob("*"):
+                if path.is_file():
+                    archive.write(path, path.relative_to(stage))
+    data = payload.getbuffer()
+    cmd = shlex.join([
+        "bash", "-lc", _REMOTE_ROS_BOOT_SNIPPET, "_", "/tmp", DEFAULT_ROBOT_PYTHON,
+        "-B", "-c", _UMI_BOOT, str(len(data)), "robot_posture.umi_teleop.agent", "--mode", mode,
+    ])
+    with open_channel([
+        "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4",
+        "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=2", "--", user_host, cmd,
+    ]) as (rx, tx):
+        deadline = time.monotonic() + 8.
+        os.set_blocking(tx, False)
+        while data:
+            if not select.select([], [tx], [], max(0., deadline - time.monotonic()))[1]:
+                raise TimeoutError("UMI upload timeout")
+            data = data[os.write(tx, data):]
+        os.set_blocking(tx, True)
+        yield rx, tx
 
 
 @dataclass(frozen=True)

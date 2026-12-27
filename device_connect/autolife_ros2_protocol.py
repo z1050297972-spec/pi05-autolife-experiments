@@ -57,6 +57,18 @@ def build_topic_names(node_id: str = DEFAULT_NODE_ID) -> dict[str, str]:
     }
 
 
+def teleop_monitor_topics(node_id: str) -> tuple[str, tuple[str, ...]]:
+    nid = resolve_node_id(node_id)
+    topics = build_topic_names(nid)
+    return f"/robot_state_topic_{nid}", (
+        topics["eef_move"], topics["gripper_target"], f"/control_topic_{nid}",
+        f"/topic_arm_move_eef_pose_in_vr_frame_{nid}", f"/topic_arm_move_up_down_z_{nid}",
+        f"/topic_arm_move_joints_trajectory_{nid}", f"/topic_arm_move_whole_body_joints_by_planning_{nid}",
+        f"/topic_arm_whole_body_target_joints_position_{nid}", f"/topic_arm_whole_body_target_joints_velocity_{nid}",
+        f"/topic_arm_gripper_target_joints_torque_{nid}", f"/control_reset_{nid}",
+    )
+
+
 def _parse_optional_positive_ts(payload: Mapping[str, Any], name: str) -> float | None:
     raw = payload.get("timestamp")
     if raw is None:

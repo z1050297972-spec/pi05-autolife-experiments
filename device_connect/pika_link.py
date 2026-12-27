@@ -20,6 +20,10 @@ PikaSourceMode = Literal["serial_direct", "pika_ros_docker", "mock", "unavailabl
 PIKA_SERIAL_BAUD: int = 460800
 PIKA_MAX_ENCODER_RAD: float = 1.67
 PIKA_STALE_TIMEOUT_MS: float = 1000.0
+PIKA_LIVE_GRIPPER_TOPICS: dict[ArmSide, str] = {
+    "left": "/gripper_l/data",
+    "right": "/gripper_r/data",
+}
 _PIKA_LINK_ANGLE0_RAD: float = (180.0 - 43.99) / 180.0 * math.pi
 _JSON_DECODER = json.JSONDecoder()
 
@@ -317,7 +321,7 @@ class DirectSerialPikaReader:
                     serial_angle_rad=st["rad"] if fresh else None,
                     serial_note=note,
                     ros_open_mm=None,
-                    ros_topic=f"/gripper_{side[0]}/data",
+                    ros_topic=PIKA_LIVE_GRIPPER_TOPICS[side],
                     ros_note="未启动 (串口独占直读)",
                     effective_open_m=eff_m,
                     age_ms=age_ms,
@@ -358,7 +362,7 @@ def _cb(side, topic):
     return _h
 try:
     from data_msgs.msg import Gripper as Msg
-    topics = [("left", "/gripper_l/data"), ("right", "/gripper_r/data"), ("left", "/sensor/gripper/data")]
+    topics = list(json.loads(sys.argv[1]).items()) + [("left", "/sensor/gripper/data")]
 except ImportError:
     from sensor_msgs.msg import JointState as Msg
     topics = [("left", "/gripper_l/joint_state"), ("right", "/gripper_r/joint_state"), ("left", "/sensor/gripper/joint_state")]
@@ -367,6 +371,16 @@ try: rclpy.spin(node)
 except KeyboardInterrupt: pass
 finally: node.destroy_node(); rclpy.shutdown()
 """.strip()
+
+
+def pika_docker_command(binding: PikaStudioBinding, source: str, *args: str) -> list[str]:
+    shell = (
+        "set +u; source /opt/ros/humble/setup.bash; "
+        'for f in $HOME/pika_ros/install/setup.bash /root/pika_ros/install/setup.bash; do [ -f "$f" ] && source "$f"; done; '
+        f'export ROS_DOMAIN_ID={int(binding.ros_domain_id)}; exec python3 -B -u -c "$@"'
+    )
+    return ["docker", "exec", "-i", binding.docker_container, "bash", "-lc", shell, "_",
+            source, json.dumps(PIKA_LIVE_GRIPPER_TOPICS), *args]
 
 
 class DockerRosPikaReader:
@@ -385,7 +399,7 @@ class DockerRosPikaReader:
                 "rad": None,
                 "rec_m": None,
                 "err": False,
-                "topic": f"/gripper_{side[0]}/data",
+                "topic": PIKA_LIVE_GRIPPER_TOPICS[side],
                 "mono_s": None,
                 "hz": 0.0,
                 "status_note": "等待话题首帧...",
@@ -394,13 +408,8 @@ class DockerRosPikaReader:
         }
 
     def start(self) -> None:
-        shell_cmd = (
-            "set +u; source /opt/ros/humble/setup.bash; "
-            'for f in $HOME/pika_ros/install/setup.bash /root/pika_ros/install/setup.bash; do [ -f "$f" ] && source "$f"; done; '
-            f'export ROS_DOMAIN_ID={int(self._binding.ros_domain_id)}; exec python3 -u -c "$1"'
-        )
         self._proc = subprocess.Popen(
-            ["docker", "exec", "-i", self._binding.docker_container, "bash", "-lc", shell_cmd, "_", _DOCKER_ROS_SUB_SNIPPET],
+            pika_docker_command(self._binding, _DOCKER_ROS_SUB_SNIPPET),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -545,7 +554,7 @@ class MockPikaReader:
                 serial_angle_rad=0.80,
                 serial_note="Mock 直读",
                 ros_open_mm=dm * 1000.0,
-                ros_topic=f"/gripper_{side[0]}/data",
+                ros_topic=PIKA_LIVE_GRIPPER_TOPICS[side],
                 ros_note="Mock 订阅",
                 effective_open_m=dm,
                 age_ms=2.0,

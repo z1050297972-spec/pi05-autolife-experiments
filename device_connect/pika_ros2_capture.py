@@ -2,14 +2,36 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+import json
 import math
 import time
 from typing import Any
 
 import numpy as np
 
-from embodiment_specs import PIKA_LIVE_POSE_TOPICS, validate_side
-from se3_math import as_finite_float, as_finite_int, as_finite_vec, quat_xyzw_to_rotmat
+from device_connect.pika_link import (
+    PIKA_MAX_ENCODER_RAD, discover_pika_studio_binding, pika_docker_command, pika_rad_to_distance_m,
+)
+from device_connect.umi_stream import open_channel, read_packet, write_packet
+from embodiment_specs import PIKA_LIVE_POSE_TOPICS, VALID_ARM_SIDES, validate_side
+from se3_math import as_finite_float, as_finite_int, as_finite_vec, as_strict_bool, quat_xyzw_to_rotmat
+
+
+def unpack_pika_sample(sample: dict, *, max_open_m: float) -> dict:
+    hands = {}
+    for side in VALID_ARM_SIDES:
+        hand = sample[side].copy()
+        distance = as_finite_float(hand.pop("distance"), "distance", min_val=0.)
+        expected, angle, invalid = pika_rad_to_distance_m(hand.pop("angle"))
+        error = as_strict_bool(hand.pop("error"), "error")
+        # 驱动在机械端点截断角度并置 error，只有端点与四连杆开度一致才可接受。
+        if invalid or abs(expected - distance) > 1e-5 or (error and angle not in (0., PIKA_MAX_ENCODER_RAD)):
+            raise ValueError(f"UMI {side} encoder mismatch")
+        hand["opening_m"] = min(distance, max_open_m)
+        hands[side] = hand
+    return hands
 
 
 def capture_live_pika_poses(
@@ -136,6 +158,75 @@ def capture_live_pika_poses(
     )
 
 
+# 仅在 Pika 容器内执行，使用容器已编译的 data_msgs，不占用宿主机串口。
+_HAND_TAP = """
+import json, os, select, sys, time
+import rclpy
+from data_msgs.msg import Gripper
+from geometry_msgs.msg import PoseStamped
+from rclpy.qos import qos_profile_sensor_data
+
+grips, poses = map(json.loads, sys.argv[1:])
+rclpy.init(args=["--ros-args", "--disable-external-lib-logs", "--disable-rosout-logs"])
+node = rclpy.create_node("umi_pika_read_only", enable_rosout=False, start_parameter_services=False)
+hands = {side: {} for side in poses}
+def callback(side):
+    def receive(msg):
+        h = hands[side]
+        t = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        if isinstance(msg, PoseStamped):
+            p, q = msg.pose.position, msg.pose.orientation
+            h.update(frame=msg.header.frame_id, pose_ns=t, pos=[p.x,p.y,p.z], quat=[q.x,q.y,q.z,q.w])
+        else:
+            h.update(grip_ns=t, distance=msg.distance, angle=msg.angle, error=msg.error)
+    return receive
+
+try:
+    for side in poses:
+        node.create_subscription(PoseStamped, poses[side], callback(side), qos_profile_sensor_data)
+        node.create_subscription(Gripper, grips[side], callback(side), qos_profile_sensor_data)
+    requested = None
+    deadline = time.monotonic() + 8.
+    while time.monotonic() < deadline:
+        rclpy.spin_once(node, timeout_sec=.005)
+        if select.select([0], [], [], 0)[0]:
+            if not os.read(0, 64):
+                break
+            requested = time.monotonic()
+        if requested is not None:
+            missing = [t for s in poses for t,k in ((poses[s],"pose_ns"),(grips[s],"grip_ns"))
+                       if k not in hands[s] or node.count_publishers(t) != 1]
+            if missing:
+                if time.monotonic() - requested < 2.:
+                    continue
+                print(json.dumps({"missing":missing}), flush=True)
+                break
+            print(json.dumps(hands, allow_nan=False), flush=True)
+            requested = None
+            deadline = time.monotonic() + 8.
+finally:
+    node.destroy_node()
+    rclpy.shutdown()
+"""
+
+
+@contextmanager
+def open_pika_hand_stream(*, max_open_m: float) -> Iterator[Callable[[float], dict]]:
+    binding = discover_pika_studio_binding()
+    cmd = pika_docker_command(binding, _HAND_TAP, json.dumps(PIKA_LIVE_POSE_TOPICS))
+    with open_channel(cmd) as (rx, tx):
+        def sample(timeout_s: float) -> dict:
+            write_packet(tx, {})
+            packet = read_packet(rx, timeout_s)
+            if "missing" in packet:
+                raise RuntimeError(f"Pika 缺帧或发布者数量异常，检查 {packet['missing']}")
+            return unpack_pika_sample(packet, max_open_m=max_open_m)
+
+        yield sample
+
+
 __all__ = [
     "capture_live_pika_poses",
+    "open_pika_hand_stream",
+    "unpack_pika_sample",
 ]

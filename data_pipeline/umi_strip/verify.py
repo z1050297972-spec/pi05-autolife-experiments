@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import filecmp
 import os
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from data_pipeline.table_poses import TABLE_POSES, check_table_poses
 from data_pipeline.umi_strip.chunk_stats import STAT_VALUE_KEYS
 from data_pipeline.umi_strip.inter_hand_invariants import verify_episode_geometric_invariants
 from data_pipeline.umi_strip.parquet_io import (
@@ -67,6 +69,16 @@ def verify_stripped_umi_dataset(
     src, dst = Path(src_dir).expanduser().resolve(), Path(dst_dir).expanduser().resolve()
     dst_stats, dst_deploy, dst_cstats = _check_meta_json_head_free(dst)
     _check_episode_meta_parquets(dst)
+    table_ids = []
+    for root in (src, dst):
+        report = root / "meta/pi05_export_report.json"
+        export = read_json(report) if report.is_file() else {}
+        has_table = check_table_poses(root / "meta", export)
+        table_ids.append(export["table_calibration"]["fingerprint"] if has_table else None)
+    if table_ids[0] != table_ids[1] or (table_ids[0] and not filecmp.cmp(
+        src / "meta" / TABLE_POSES, dst / "meta" / TABLE_POSES, shallow=False
+    )):
+        raise AssertionError(f"Mismatch in {TABLE_POSES} or table calibration")
     parity = _check_data_parquets_against_source(src, dst)
     geom = verify_episode_geometric_invariants(parity.episodes_data)
     stats_state_parity_err = _check_state_stats_parity(dst_stats, dst_cstats)

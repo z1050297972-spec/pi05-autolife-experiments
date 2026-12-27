@@ -57,3 +57,54 @@ python data_pipeline/raw_sync/filter_cli.py /home/shawn/pika_datasets/test/episo
 python data_pipeline/umi_strip/strip_cli.py --src <umi_ego_dir> --dst <umi_dir> --video-mode copy --verify
 PYTHONPATH=. bash scripts/run_tests.sh data_pipeline
 ```
+
+## 桌面标定与逐帧离桌高度
+
+Pika Studio 负责采集。将原生批次交给本仓库转换。未指定桌面标定时沿用原流程。启用后，训练输入仍为原来的 20 维状态，局部动作、训练统计和部署指纹保持原语义。导出器额外保存同一批对齐帧的桌面系双手轨迹。
+
+### 1. 固定标定板
+
+面对桌沿，选前沿固定点 O，向桌内为 +X，向左为 +Y，垂直桌面向上为 +Z。先关遥操作，确认基站和头部定位正常。固定横放的 7×5 ChArUco 板（DICT_5X5_100），标题在远端，标尺靠近人。让格区下边平行桌沿，纸张平整，避免反光。标定后可以拿走纸。
+
+下面是一次实测布局。每次打印须按自己的尺复核，避免缩放两次。
+
+| 测量 | 传给程序的值 |
+| --- | --- |
+| 100 mm 标尺实长 97 mm | 采帧格长 34 × 0.97 = 32.98 mm，码长 25 × 0.97 = 24.25 mm |
+| 原点在桌左前角向右 60 cm | `--origin-from-left-mm 600`，用于记录工位 |
+| 纸底边贴桌沿，格区近边的白边实测 3.05 cm | `--front-gap-mm 30.5`，直接量格区到桌前沿 |
+| 纸宽 296 mm，左右白边各 32.5 mm，纸中心对准 O | `--center-left-mm 0`，格区中心在 O 左边为正，右边为负。另用实测格区宽度 296 − 32.5 × 2 = 231 mm 校核缩放 |
+| 单层薄纸平铺，忽略纸厚 | `--surface-mm 0`，有垫板时填印刷面相对裸桌面的实测高度 |
+
+此例格区中心在 O 向桌内 112.95 mm。程序用头摄原始彩色图、曝光时刻插值的头部定位和已有头摄内外参求 `T_world_from_table`，平移用米。手机照片只能核对摆放和刻度。
+
+### 2. 采集独立标定会话
+
+在已有的 Pika ROS 采集环境运行配套的 `ego_handeye_calib/capture_calib_data.py`。示例假定 Studio 已启动头部定位、D405 和鱼眼，Docker 已挂载工作区。此命令只采集同步帧，不会重算手眼和内参。
+
+```bash
+session="$HOME/pika_ros/output/table_calibration/session_$(date -u +%Y%m%dT%H%M%SZ)"
+docker exec -it -e ROS_DOMAIN_ID=42 -w "$HOME/pika_ros/scripts/ego_handeye_calib" pika_humble \
+  bash -lc 'source /opt/ros/humble/setup.bash && python3 -B capture_calib_data.py \
+    --cols 7 --rows 5 --square-mm 32.98 --marker-mm 24.25 --min-corners 14 --output-dir "$1"' _ "$session"
+```
+
+从中间、左、右、稍高等位置朝向纸中心，保持整块格区可见。每个位置静置至少半秒，按回车采 1–3 帧，确认 D405 至少 14 个角点。最后按 `q` 退出。桌面标定需要至少四个不同机位，相机中心应相隔 5 cm 以上，建议移动约 10 cm，无须精确测量。近邻连拍合并为一组，最后一个独立机位单独验收。更换基站标定、定位器重新定位、板移动或更换相机安装后请新开会话。
+
+### 3. 求解并指定批次
+
+回到本仓库的 Python 环境，使用带 `cv2.aruco.CharucoDetector` 的 OpenCV。运行以下命令，`raw` 设为待转换的原始数据路径。
+
+```bash
+python -m data_pipeline.table_calibration "$session/samples.json" \
+  --board-width-mm 231 --front-gap-mm 30.5 --center-left-mm 0 --origin-from-left-mm 600 --surface-mm 0 \
+  --output "$session/table.json"
+python -m data_pipeline.interactive_cli --input "$raw" --table-calibration "$session/table.json"
+```
+
+单帧角点重投影 RMS 上限 2 px。所有视角（含独立验收）相对拟合结果的原点偏差上限 10 mm，旋转偏差上限 2°，重投影 RMS 上限 8 px。这些检查衡量重复性。尺量、纸张平整度、头摄安装和基站系统偏差仍需现场核验。失败时不会写入新标定，输出路径已有文件时拒绝覆盖。
+
+- 菜单 `[6]` 可选择或清除本批次的标定文件，`[1]` 或 `[3]` 转换。Python 对应参数为 `export_dataset_to_pi05_lerobot(..., table_calibration=path)`。只给同一工位、同一定位坐标的数据指定该标定。程序无法从旧原生数据自动判断桌子是否移动。基站重标后重新标桌，使用新的起手模板和批次。
+- 可追加 `--pika-pivot-reports left.json right.json`，或在 Python 传 `pika_pivot_reports=(left, right)`。两份报告须为 PASS，左右和参考点须与配置一致。只应用驱动输出到 E* 的残差，不能同时指定非零手动偏移。无报告、无手动偏移时使用驱动名义值。
+- `meta/table_poses.parquet` 的 `index`、`episode_index`、`frame_index` 与 LeRobot 数据逐行对应。各手依次记录 XYZ、旋转矩阵前两列和夹爪开度，长度单位米。`left_z` 和 `right_z` 是双手 E* 到桌面的有符号高度。它们不保证是张开时实体指垫最低点的净空。起手高度按示范任务确定，没有固定 10 cm 要求。
+- `meta/pi05_export_report.json` 的 `table_calibration` 保存矩阵、尺寸、相机指纹和质检。每个 `exported_segments` 条目包含 `table_start_20d` 和 `table_min_z_m`。三路剥离为双腕后保留该记录和轨迹。机器人基座相对桌面的变换需要另测，禁止把采集端矩阵直接用作机器人目标。

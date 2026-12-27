@@ -26,6 +26,7 @@ from data_pipeline.dataset_inspector import (
 )
 from data_pipeline.launcher_state import (
     append_conversion_log,
+    get_default_config_path,
     load_launcher_config,
     save_output_root,
 )
@@ -36,6 +37,7 @@ from data_pipeline.pi05_export.exporter import (
 from data_pipeline.raw_sync.channel_loader import discover_episode_dirs
 from data_pipeline.raw_sync.filter_cli import filter_episodes, format_plan_summary
 from data_pipeline.raw_sync.models import FilterConfig
+from data_pipeline.table_poses import TABLE_POSES
 from data_pipeline.umi_strip.parquet_io import check_non_overlapping_paths, resolve_dataset_destination
 from data_pipeline.umi_strip.strip_runner import strip_umi_ego_dataset_to_umi
 from data_pipeline.umi_strip.verify import verify_stripped_umi_dataset
@@ -365,6 +367,8 @@ def _run_umi_strip_flow(
 def _run_pi05_conversion_flow(
     summary: RawDatasetSummary,
     *,
+    table_calibration: Path | None,
+    pika_pivot_reports: tuple[Path, Path] | None,
     config_path: Path | None,
     input_fn: InputFn,
     output_fn: OutputFn,
@@ -410,6 +414,11 @@ def _run_pi05_conversion_flow(
         f"请输入任务指令 task_prompt（直接回车默认: {default_prompt_hint}）: "
     ).strip()
 
+    table_source = str(table_calibration.expanduser().resolve()) if table_calibration is not None else None
+    pivot_sources = [str(p.expanduser().resolve()) for p in pika_pivot_reports] if pika_pivot_reports else None
+    if str((out_root / "log.json").resolve()) in [table_source, *(pivot_sources or ())]:
+        output_fn("转换日志与标定文件路径冲突，已取消转换。")
+        return None
     output_fn(
         "\n--- 转换确认 ---\n"
         f"  转换格式 : {CONVERSION_FORMAT_LABEL}\n"
@@ -417,6 +426,8 @@ def _run_pi05_conversion_flow(
         f"  输出路径 : {target_dir}\n"
         f"  模式/状态: {summary.inferred_mode} / {DEFAULT_TARGET_STATE_FORMAT}\n"
         f"  虚拟相机 : {DEFAULT_VIRTUAL_CAMERA_MODE}\n"
+        f"  桌面标定 : {table_source or '未启用'}（请核对基站和桌子自标定后未移动）\n"
+        f"  双手参考 : {' / '.join(pivot_sources) if pivot_sources else '驱动名义值，未加载实测 Pivot'}\n"
         f"  任务指令 : {task_prompt or '(自动推导)'}\n"
         f"  结果日志 : {out_root / 'log.json'}"
     )
@@ -434,6 +445,8 @@ def _run_pi05_conversion_flow(
             task_prompt=task_prompt,
             mode=summary.inferred_mode,
             virtual_camera_mode=DEFAULT_VIRTUAL_CAMERA_MODE,
+            table_calibration=table_calibration,
+            pika_pivot_reports=pika_pivot_reports,
             trim_double_click=True,
             dry_run=False,
         )
@@ -453,6 +466,9 @@ def _run_pi05_conversion_flow(
                     "task_prompt_override": report.get("task_prompt_override"),
                     "trim_double_click": report.get("trim_double_click_enabled"),
                     "alignment_policy": report.get("alignment_policy"),
+                    "table_calibration": table_source,
+                    "pika_pivot_reports": pivot_sources,
+                    "table_fingerprint": (report.get("table_calibration") or {}).get("fingerprint"),
                 },
                 "summary": {
                     "total_source_episodes": report.get("total_source_episodes"),
@@ -479,6 +495,10 @@ def _run_pi05_conversion_flow(
             f"  标定指纹   : {report.get('calibration_fingerprint')}\n"
             f"  转换日志   : {log_path}"
         )
+        if "table_calibration" in report:
+            output_fn(f"  桌面轨迹   : {target_dir / 'meta' / TABLE_POSES}（双手 E*，单位米）")
+            if not report["pika_offset_calibrated"]:
+                output_fn("  指尖参考采用驱动名义值，未使用实测 Pivot 残差。")
     except Exception as exc:
         elapsed = round(time.perf_counter() - t0, 2)
         msg = (
@@ -497,6 +517,8 @@ def _run_pi05_conversion_flow(
                     "mode": summary.inferred_mode,
                     "state_format": DEFAULT_TARGET_STATE_FORMAT,
                     "virtual_camera_mode": DEFAULT_VIRTUAL_CAMERA_MODE,
+                    "table_calibration": table_source,
+                    "pika_pivot_reports": pivot_sources,
                 },
                 "summary": {"duration_s": elapsed},
                 "error": msg,
@@ -591,11 +613,18 @@ def _select_dataset_path(
 def run_interactive_session(
     *,
     initial_input: Path | None = None,
+    table_calibration: Path | None = None,
+    pika_pivot_reports: tuple[Path, Path] | None = None,
     config_path: Path | None = None,
     input_fn: InputFn = input,
     output_fn: OutputFn = print,
 ) -> int:
     """运行完整交互式终端会话主循环。"""
+    preferences = (config_path or get_default_config_path()).expanduser().resolve()
+    inputs = (table_calibration, *(pika_pivot_reports or ()))
+    if any(p is not None and p.expanduser().resolve() == preferences for p in inputs):
+        output_fn("启动器配置与输入标定不能使用同一文件。")
+        return 2
     cfg = load_launcher_config(config_path)
     saved_root = cfg.get("output_root")
     output_fn("=" * 78)
@@ -606,6 +635,7 @@ def run_interactive_session(
     output_fn("=" * 78)
 
     next_initial = initial_input
+    next_table = table_calibration
     while True:
         selected = _select_dataset_path(next_initial, input_fn=input_fn, output_fn=output_fn)
         next_initial = None
@@ -614,6 +644,9 @@ def run_interactive_session(
             return 0
 
         kind, selected_path = selected
+        table_calibration, next_table = next_table, None
+        if initial_input is not None and not selected_path.is_relative_to(initial_input.expanduser().resolve()):
+            table_calibration = None
         if kind == "raw":
             try:
                 raw_summary = inspect_raw_dataset(selected_path)
@@ -630,39 +663,39 @@ def run_interactive_session(
                     "  [3] 先运行 raw_sync 体检，再决定是否进行格式转换\n"
                     "  [4] 查看 / 更改已保存的输出根目录\n"
                     "  [5] 切换其他数据路径\n"
+                    f"  [6] 设置本批次桌面标定（当前 {table_calibration or '未启用'}）\n"
                     "  [0] 退出"
                 )
                 act = input_fn("请输入选项编号: ").strip()
-                if act == "1":
-                    _run_pi05_conversion_flow(
-                        raw_summary, config_path=config_path, input_fn=input_fn, output_fn=output_fn
-                    )
-                elif act == "2":
+                if act in ("2", "3"):
                     _run_raw_sync_flow(
                         raw_summary, config_path=config_path, input_fn=input_fn, output_fn=output_fn
                     )
-                elif act == "3":
-                    _run_raw_sync_flow(
-                        raw_summary, config_path=config_path, input_fn=input_fn, output_fn=output_fn
-                    )
-                    if _prompt_yes_no(
+                    if act == "2" or not _prompt_yes_no(
                         f"\n是否继续执行格式转换（{CONVERSION_FORMAT_LABEL}）？",
-                        default=True,
-                        input_fn=input_fn,
-                        output_fn=output_fn,
+                        default=True, input_fn=input_fn, output_fn=output_fn,
                     ):
-                        _run_pi05_conversion_flow(
-                            raw_summary, config_path=config_path, input_fn=input_fn, output_fn=output_fn
-                        )
+                        continue
+                if act in ("1", "3"):
+                    _run_pi05_conversion_flow(
+                        raw_summary, config_path=config_path, table_calibration=table_calibration,
+                        pika_pivot_reports=pika_pivot_reports, input_fn=input_fn, output_fn=output_fn,
+                    )
                 elif act == "4":
                     _prompt_output_root(config_path=config_path, input_fn=input_fn, output_fn=output_fn)
                 elif act == "5":
                     break
+                elif act == "6":
+                    raw = _clean_user_path(input_fn("桌面标定 JSON 路径（回车停用）: "))
+                    table_calibration = Path(raw).expanduser().resolve() if raw else None
+                    if table_calibration == preferences:
+                        output_fn("启动器配置与输入标定不能使用同一文件。")
+                        return 2
                 elif act in ("0", "q", "Q"):
                     output_fn("已退出 Pika Data Pipeline 工具。")
                     return 0
                 else:
-                    output_fn("无效选项，请输入 0-5。")
+                    output_fn("无效选项，请输入 0-6。")
         else:
             try:
                 v3_summary: LeRobotDatasetSummary = inspect_lerobot_v3_dataset(selected_path)
@@ -714,6 +747,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional initial input directory (still interactive; no hardcoded default path).",
     )
     parser.add_argument(
+        "--table-calibration", type=Path, help="当前批次的桌面标定 JSON。切换原始数据路径时清除。",
+    )
+    parser.add_argument(
+        "--pika-pivot-reports", nargs=2, type=Path, metavar=("LEFT_JSON", "RIGHT_JSON"),
+        help="左右手实测 Pivot 报告，须为 PASS 且与配置的指尖参考点一致。",
+    )
+    parser.add_argument(
         "--config-file",
         type=Path,
         default=None,
@@ -727,6 +767,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run_interactive_session(
             initial_input=args.input,
+            table_calibration=args.table_calibration,
+            pika_pivot_reports=tuple(args.pika_pivot_reports) if args.pika_pivot_reports else None,
             config_path=args.config_file,
         )
     except (KeyboardInterrupt, EOFError):

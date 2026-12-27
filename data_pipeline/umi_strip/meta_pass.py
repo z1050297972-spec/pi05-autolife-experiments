@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pyarrow as pa
 
+from data_pipeline.table_poses import TABLE_POSES, check_table_poses
 from data_pipeline.umi_strip.chunk_stats import (
     ALL_STAT_KEYS,
     STAT_VALUE_KEYS,
@@ -313,6 +314,8 @@ def write_export_report(
     """基于源 ``pi05_export_report.json``（若存在）更新生成纯 UMI 导出报告。"""
     src_report_path = source.meta_dir / "pi05_export_report.json"
     report = read_json(src_report_path) if src_report_path.is_file() else {"schema": "pika_pi05_canonical_e_star_20d_v1"}
+    if check_table_poses(source.meta_dir, report):
+        shutil.copy2(source.meta_dir / TABLE_POSES, dst_meta / TABLE_POSES)
     report["stripped_from"] = str(source.root)
     report["target_dir"] = str(dst)
     report["mode"] = "umi"

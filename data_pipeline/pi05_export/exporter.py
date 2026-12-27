@@ -28,6 +28,7 @@ from data_pipeline.raw_sync.double_click_trim import DEFAULT_DOUBLE_CLICK_TRIM_C
 from data_pipeline.raw_sync.episode_aligner import align_and_filter_episode
 from data_pipeline.raw_sync.models import FilterConfig
 from data_pipeline.raw_sync.timestamp_cadence import nearest_indices, parse_timestamp_ns
+from data_pipeline.table_poses import table_segment_summary, write_table_poses
 from data_pipeline.umi_strip.chunk_stats import compute_chunk_anchored_stats_from_episodes
 from data_pipeline.umi_strip.meta_pass import compute_calibration_fingerprint
 from data_pipeline.umi_strip.parquet_io import (
@@ -45,6 +46,7 @@ from embodiment_specs import (
     RIGHT_GRIPPER_CHANNEL,
     RIGHT_POSE_CHANNEL,
     RIGHT_RAW_CHANNEL,
+    VALID_ARM_SIDES,
     get_nominal_pika_canonical_transform,
     pika_pose_to_canonical,
 )
@@ -64,12 +66,16 @@ from policy_contract import (
     encode_pika_episode_init_anchored_states_20d,
     encode_pika_state_20d,
     encode_trajectory_step_actions_20d,
+    pack_state_20d_from_se3,
     resolve_effective_state_format,
     validate_state_mode,
 )
+from relative_pose import express_pose_in_reference
 from se3_math import as_strict_bool, pose9d_col_major_to_se3, se3_error, validate_se3
-from spatial_calibration import load_pose_json_se3
-from virtual_camera import load_ego_extrinsics_se3
+from spatial_calibration import load_calibrated_pivot_translation, load_pose_json_se3
+from virtual_camera import (
+    DEFAULT_VIRTUAL_CAMERA_CONFIG_PATH, VirtualCameraConfig, load_ego_extrinsics_se3, load_virtual_camera_config,
+)
 
 DEFAULT_PI05_CHUNK_SIZE: int = 50
 DEFAULT_VIRTUAL_CAMERA_MODE = "legacy_close_head_leveled"
@@ -145,10 +151,21 @@ def compute_pi05_segment_state_action(
     T_pika_r_from_E: np.ndarray | None = None,
     max_open_m: float = DEFAULT_PIKA_MAX_OPEN_M,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
+    canonical = _canonical_measurements(
+        T_W_pika_l, T_W_pika_r, grip_l_m, grip_r_m, T_pika_l_from_E, T_pika_r_from_E, max_open_m
+    )
+    return _encode_canonical(
+        *canonical, resolve_state_format(mode, state_format, legacy_default_c=True), T_W_head, T_head_from_C, max_open_m
+    )
+
+
+def _canonical_measurements(
+    T_W_pika_l: list[np.ndarray], T_W_pika_r: list[np.ndarray], grip_l_m: list[float], grip_r_m: list[float],
+    T_pika_l_from_E: np.ndarray | None, T_pika_r_from_E: np.ndarray | None, max_open_m: float,
+) -> tuple[list[np.ndarray], list[np.ndarray], list[float], list[float]]:
     L = len(T_W_pika_l)
     if L < 2 or not (len(T_W_pika_r) == len(grip_l_m) == len(grip_r_m) == L):
         raise ValueError(f"Mismatched or too-short segment arrays (L={L})")
-    resolved_sf = resolve_state_format(mode, state_format, legacy_default_c=True)
     T_pl_E = get_nominal_pika_canonical_transform("left") if T_pika_l_from_E is None else validate_se3(T_pika_l_from_E)
     T_pr_E = get_nominal_pika_canonical_transform("right") if T_pika_r_from_E is None else validate_se3(T_pika_r_from_E)
     T_W_El = [pika_pose_to_canonical(T_W_pika_l[t], "left", T_pika_E=T_pl_E) for t in range(L)]
@@ -156,6 +173,14 @@ def compute_pi05_segment_state_action(
     g_l = [clamp_gripper_m(d, max_open_m=max_open_m) for d in grip_l_m]
     g_r = [clamp_gripper_m(d, max_open_m=max_open_m) for d in grip_r_m]
 
+    return T_W_El, T_W_Er, g_l, g_r
+
+
+def _encode_canonical(
+    T_W_El: list[np.ndarray], T_W_Er: list[np.ndarray], g_l: list[float], g_r: list[float],
+    resolved_sf: str, T_W_head: list[np.ndarray] | None, T_head_from_C: np.ndarray | None, max_open_m: float,
+) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
+    L = len(T_W_El)
     if resolved_sf == CANONICAL_INIT_STATE_FORMAT:
         states_f64 = encode_pika_episode_init_anchored_states_20d(
             T_W_El, g_l, T_W_Er, g_r, max_open_m=max_open_m
@@ -247,52 +272,45 @@ def _encode_segment(
     ep_dir: Path,
     matched_files: dict[str, list[str]],
     *,
-    resolved_mode: str,
+    T_W_table: np.ndarray | None,
     resolved_state_format: str,
     T_pl_E: np.ndarray,
     T_pr_E: np.ndarray,
     T_head_from_C: np.ndarray | None,
     max_open_m: float,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
     T_W_pika_l, T_W_pika_r, g_l_m, g_r_m, T_W_head = load_segment_measurements(
         ep_dir, matched_files, include_head=resolved_state_format == CANONICAL_C_STATE_FORMAT
     )
-    states, actions, _ = compute_pi05_segment_state_action(
-        T_W_pika_l,
-        T_W_pika_r,
-        g_l_m,
-        g_r_m,
-        mode=resolved_mode,
-        state_format=resolved_state_format,
-        T_W_head=T_W_head,
-        T_head_from_C=T_head_from_C,
-        T_pika_l_from_E=T_pl_E,
-        T_pika_r_from_E=T_pr_E,
-        max_open_m=max_open_m,
-    )
-    return states, actions
+    canonical = _canonical_measurements(T_W_pika_l, T_W_pika_r, g_l_m, g_r_m, T_pl_E, T_pr_E, max_open_m)
+    states, actions, _ = _encode_canonical(*canonical, resolved_state_format, T_W_head, T_head_from_C, max_open_m)
+    table_poses = None
+    if T_W_table is not None:
+        table_poses = np.stack([
+            pack_state_20d_from_se3(
+                express_pose_in_reference(T_W_table, left), gl,
+                express_pose_in_reference(T_W_table, right), gr, max_open_m=max_open_m,
+            )
+            for left, right, gl, gr in zip(*canonical, strict=True)
+        ])
+    return states, actions, table_poses
 
 
 def _build_virtual_camera_tools(
     *,
     resolved_mode: str,
     virtual_camera_mode: str,
-    embodiment_config_path: Path | str | None,
+    emb_cfg: VirtualCameraConfig | None,
     pika_head_fx_star: float | None,
     image_width: int,
     image_height: int,
 ) -> tuple[Any, Any, dict[str, Any] | None]:
     if virtual_camera_mode == "none":
         return None, None, None
-    from virtual_camera import (
-        DEFAULT_VIRTUAL_CAMERA_CONFIG_PATH,
-        PikaGravityLeveledHeadRemapper,
-        build_virtual_camera_rig,
-        load_virtual_camera_config,
-    )
+    from virtual_camera import PikaGravityLeveledHeadRemapper, build_virtual_camera_rig
 
-    cfg_yaml = Path(embodiment_config_path or DEFAULT_VIRTUAL_CAMERA_CONFIG_PATH).expanduser().resolve()
-    emb_cfg = load_virtual_camera_config(cfg_yaml)
+    if emb_cfg is None:
+        raise ValueError("Missing virtual camera configuration")
     if (image_width, image_height) != (emb_cfg.virtual_camera_layer.width, emb_cfg.virtual_camera_layer.height):
         raise ValueError(
             f"Virtual camera resolution {(emb_cfg.virtual_camera_layer.width, emb_cfg.virtual_camera_layer.height)} "
@@ -438,6 +456,8 @@ def export_dataset_to_pi05_lerobot(
     virtual_camera_mode: str = DEFAULT_VIRTUAL_CAMERA_MODE,
     embodiment_config_path: Path | str | None = None,
     pika_head_fx_star: float | None = None,
+    table_calibration: Path | str | None = None,
+    pika_pivot_reports: tuple[Path | str, Path | str] | None = None,
     dry_run: bool = False,
     overwrite: bool = True,
 ) -> dict[str, Any]:
@@ -448,6 +468,21 @@ def export_dataset_to_pi05_lerobot(
     output = None if dry_run else staged_dataset(out_path, overwrite=overwrite)
     if virtual_camera_mode not in VALID_VIRTUAL_CAMERA_MODES:
         raise ValueError(f"Unsupported virtual_camera_mode={virtual_camera_mode!r}; expected {VALID_VIRTUAL_CAMERA_MODES}")
+
+    emb_cfg = None
+    if table_calibration is not None or pika_pivot_reports is not None or virtual_camera_mode != "none":
+        cfg_path = Path(embodiment_config_path or DEFAULT_VIRTUAL_CAMERA_CONFIG_PATH).expanduser().resolve()
+        check_non_overlapping_paths(cfg_path / "virtual_camera.yaml" if cfg_path.is_dir() else cfg_path, out_path)
+        emb_cfg = load_virtual_camera_config(cfg_path)
+    table = None
+    T_W_table = None
+    if table_calibration is not None:
+        from data_pipeline.table_calibration import load_table_calibration
+
+        table_path = Path(table_calibration).expanduser().resolve()
+        check_non_overlapping_paths(table_path, out_path)
+        table = load_table_calibration(table_path, config=emb_cfg)
+        T_W_table = np.asarray(table["T_world_from_table"], dtype=np.float64)
 
     episodes = discover_episode_dirs(raw_path, episode_name=episode_name)
     resolved_mode = validate_state_mode(infer_mode(mode, episodes[0]))
@@ -464,11 +499,25 @@ def export_dataset_to_pi05_lerobot(
     vc_rig, head_remapper, vc_summary = _build_virtual_camera_tools(
         resolved_mode=resolved_mode,
         virtual_camera_mode=virtual_camera_mode,
-        embodiment_config_path=embodiment_config_path,
+        emb_cfg=emb_cfg,
         pika_head_fx_star=pika_head_fx_star,
         image_width=image_width,
         image_height=image_height,
     )
+
+    if pika_pivot_reports is not None:
+        if any(v != 0 for v in (*pika_left_offset_m, *pika_right_offset_m)):
+            raise ValueError("Cannot combine explicit offsets with Pivot reports")
+        reference = emb_cfg.gripper_reference
+        offsets = []
+        for side, path in zip(VALID_ARM_SIDES, pika_pivot_reports, strict=True):
+            pivot_path = Path(path).expanduser().resolve()
+            check_non_overlapping_paths(pivot_path, out_path)
+            translation = load_calibrated_pivot_translation(
+                pivot_path, side, expected_reference=reference, require_measured=True,
+            )
+            offsets.append(tuple(translation.tolist()))
+        pika_left_offset_m, pika_right_offset_m = offsets
 
     T_pl_E = get_nominal_pika_canonical_transform("left", t_override_m=pika_left_offset_m)
     T_pr_E = get_nominal_pika_canonical_transform("right", t_override_m=pika_right_offset_m)
@@ -496,10 +545,10 @@ def export_dataset_to_pi05_lerobot(
         seg_summaries: list[dict[str, Any]] = []
 
         for seg_idx, (seg, matched_files) in enumerate(zip(plan.kept_segments, plan.segment_matched_files)):
-            states, actions = _encode_segment(
+            states, actions, table_poses = _encode_segment(
                 ep_dir,
                 matched_files,
-                resolved_mode=resolved_mode,
+                T_W_table=T_W_table,
                 resolved_state_format=resolved_state_format,
                 T_pl_E=T_pl_E,
                 T_pr_E=T_pr_E,
@@ -520,6 +569,8 @@ def export_dataset_to_pi05_lerobot(
                 "length": seg.length,
                 "task": ep_prompt,
             }
+            if table_poses is not None:
+                seg_entry.update(table_segment_summary(table_poses))
             if head_roll_stats is not None:
                 seg_entry["head_gravity_roll_leveled_deg"] = head_roll_stats
             seg_summaries.append(seg_entry)
@@ -528,6 +579,7 @@ def export_dataset_to_pi05_lerobot(
                     **seg_entry,
                     "episode_dir": ep_dir,
                     "matched_files": matched_files,
+                    "table_poses": table_poses,
                     "states": states,
                     "actions": actions,
                     "head_roll_poses": head_roll_poses,
@@ -565,6 +617,7 @@ def export_dataset_to_pi05_lerobot(
         handeye_yaml=resolved_handeye,
         pika_left_offset_m=pika_left_offset_m,
         pika_right_offset_m=pika_right_offset_m,
+        pika_offset_calibrated=True if pika_pivot_reports is not None else None,
         max_open_m=max_open_m,
         camera_feature_map=camera_feature_map,
         state_format=resolved_state_format,
@@ -619,6 +672,10 @@ def export_dataset_to_pi05_lerobot(
         "autolife_deploy_meta": deploy_meta,
         "episodes": episode_plans,
     }
+    if pika_pivot_reports is not None:
+        report["pika_pivot_reference"] = reference
+    if table is not None:
+        report["table_calibration"] = table
     if output is None:
         return report
 
@@ -682,6 +739,8 @@ def export_dataset_to_pi05_lerobot(
             "\n".join(f"{s['source_episode']}_seg{s['segment_index']} [{s['ref_start']}:{s['ref_end']})" for s in export_segments) + "\n",
             encoding="utf-8",
         )
+        if table is not None:
+            write_table_poses(meta_dir, export_segments, table)
         write_json(meta_dir / "pi05_export_report.json", report, indent=2, allow_nan=False)
         write_json(meta_dir / "pi05_chunk_anchored_stats.json", chunk_stats, indent=2, allow_nan=False)
         write_json(meta_dir / "autolife_deploy_meta.json", deploy_meta, indent=2, allow_nan=False)

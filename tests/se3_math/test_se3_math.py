@@ -609,3 +609,15 @@ def test_se3_math_zero_external_deps_zero_business_vocab_and_complete_exports() 
     assert set(sm.__all__) == submodule_exports
     for sym in sm.__all__:
         assert hasattr(sm, sym), f"Missing exported symbol {sym}"
+
+
+def test_mean_se3_projects_rotation_and_averages_translation() -> None:
+    poses = [
+        sm.delta_se3_from_axis_angle([0, 0, 1], 170, [1, 2, 3]),
+        sm.delta_se3_from_axis_angle([0, 0, 1], -170, [3, 0, 1]),
+    ]
+    expected = sm.delta_se3_from_axis_angle([0, 0, 1], 180, [2, 1, 2])
+    np.testing.assert_allclose(sm.mean_se3(poses), expected, atol=1e-12)
+    for invalid in ([], [np.zeros((4, 4))], [np.eye(4), expected]):
+        with pytest.raises(ValueError):
+            sm.mean_se3(invalid)

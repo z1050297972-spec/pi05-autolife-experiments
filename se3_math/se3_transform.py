@@ -10,7 +10,7 @@ import numpy as np
 from se3_math.axis_angle import axis_angle_to_rotmat
 from se3_math.quaternion import quat_xyzw_to_rotmat
 from se3_math.rot6d import rot6d_col_major_to_rotmat, rotmat_to_rot6d_col_major
-from se3_math.rotation_matrix import geodesic_angle_deg, validate_rotation_matrix
+from se3_math.rotation_matrix import geodesic_angle_deg, project_to_so3, validate_rotation_matrix
 from se3_math.validators import as_finite_float, as_finite_vec, as_float_array
 
 
@@ -44,6 +44,17 @@ def make_validated_se3(R: Any, t: Any) -> np.ndarray:
     T[:3, :3] = Rm
     T[:3, 3] = tv
     return T
+
+
+def mean_se3(poses: Any) -> np.ndarray:
+    """相邻刚体位姿等权平均，平移取算术均值，旋转使用弦距均值。"""
+    matrices = [validate_se3(t) for t in poses]
+    if not matrices:
+        raise ValueError("Expected at least one pose")
+    mean = np.mean(matrices, axis=0)
+    if np.linalg.det(mean[:3, :3]) <= 1e-12:
+        raise ValueError("Rotations are too dispersed for a local pose mean")
+    return make_validated_se3(project_to_so3(mean[:3, :3]), mean[:3, 3])
 
 
 def invert_se3(T: Any) -> np.ndarray:
@@ -134,6 +145,7 @@ __all__ = [
     "invert_validated_se3",
     "make_se3",
     "make_validated_se3",
+    "mean_se3",
     "pose9d_col_major_to_se3",
     "pose_to_se3",
     "pose_to_se3_strict",

@@ -201,10 +201,12 @@ def load_calibrated_pivot_translation(
     expected_setback_m: float | None = None,
     setback_tol_m: float = 1e-6,
     allow_warn: bool = False,
+    require_measured: bool = False,
 ) -> np.ndarray:
     """从单手或双臂汇总 Pivot 标定报告 JSON 读取平移向量，并按需校验 ``side`` / ``reference`` / ``setback_m``。"""
     valid_side = _validate_side_label(side, "side")
     as_strict_bool(allow_warn, "allow_warn")
+    as_strict_bool(require_measured, "require_measured")
     tol_m = as_finite_float(setback_tol_m, "setback_tol_m", min_val=0.0)
     exp_sb = None if expected_setback_m is None else as_finite_float(expected_setback_m, "expected_setback_m")
     if expected_reference is not None and (not isinstance(expected_reference, str) or not expected_reference.strip()):
@@ -231,6 +233,13 @@ def load_calibrated_pivot_translation(
         rec = payload
 
     rec_side = rec.get("side")
+    if require_measured:
+        if payload.get("status", "PASS") != "PASS":
+            raise ValueError(f"Pivot report {path} did not pass overall validation.")
+        if rec is payload and rec_side is None:
+            raise ValueError(f"Single pivot report {path} must identify its side.")
+        if any(k in doc for doc in (payload, rec) for k in ("true_residual_m", "estimation_error_mm")):
+            raise ValueError(f"Synthetic pivot benchmark cannot calibrate physical poses: {path}")
     if rec_side is not None:
         _validate_side_label(rec_side, f"{path}.side")
         if rec_side != valid_side:
@@ -252,7 +261,7 @@ def load_calibrated_pivot_translation(
             f"Pivot calibration JSON {path} has conflicting reference_name={raw_ref_name!r} and reference={raw_ref_alt!r}."
         )
     rec_ref = raw_ref_name if raw_ref_name is not None else raw_ref_alt
-    if rec_ref is None:
+    if rec_ref is None and not require_measured:
         rec_ref = rec.get("pivot_point_name")
     if rec_ref is not None and (not isinstance(rec_ref, str) or not rec_ref.strip()):
         raise ValueError(f"Pivot calibration JSON {path} has invalid reference label {rec_ref!r}.")

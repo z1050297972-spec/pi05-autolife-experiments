@@ -61,7 +61,7 @@
 | [`policy_contract/`](policy_contract/) [说明](docs/policy_contract.md) | **L2 策略契约**（整包同步） | 方案 A 20D 状态/动作 Schema 常量、相机特征映射与 Pika / AutoLife 双端轨迹↔20D 向量编解码（`schema_20d.py`, `codec_20d.py`） |
 | [`robot_safety/`](robot_safety/) [说明](docs/robot_safety.md) | **L2 机载安全**（核心 14 文件同步） | AutoLife 310 四重安全围栏、三道物理熔断、动作语义适配器、延迟加载 `rclpy` 的 `Ros2RobotBackend` / `SafeMotionExecutor` 与离线 `interactive_cli.py` |
 | [`robot_posture/`](robot_posture/) [说明](docs/robot_posture.md) | **L2 位姿准备**（机载 6 文件同步） | 固定双腕目标安全执行、AutoLife 快照离线核验、三路相机与夹爪探针、URDF 碰撞检查和 Rerun 预览 |
-| [`data_pipeline/`](data_pipeline/) [说明](docs/data_pipeline.md) | **L2 数据管线**（工作站离线） | `raw_sync/`（多传感器纳秒对齐与切段）、`pi05_export/`（LeRobot v3.0 导出）、`umi_strip/`（三路→纯 UMI 无损剥离与自包含契约验收）、`interactive_cli.py` |
+| [`data_pipeline/`](data_pipeline/) [说明](docs/data_pipeline.md) | **L2 数据管线**（工作站离线） | `raw_sync/`（多传感器纳秒对齐与切段）、[桌面标定与双手高度](docs/data_pipeline.md#桌面标定与逐帧离桌高度)、`pi05_export/`（LeRobot v3.0 导出）、`umi_strip/`（三路→纯 UMI 无损剥离与自包含契约验收）、`interactive_cli.py` |
 | [`train/`](train/) [说明](docs/train.md) | **L2 微调训练**（工作站离线） | 方案 A π0.5 微调包装（`scheme_a/` 实时 $SE(3)$ 块锚定连乘、分位数统计注入、零 GPU 预检）、跨本体域适应增广（`domain_adapt/`）与 `interactive_cli.py` |
 | [`inference/`](inference/) [说明](docs/inference.md) | **L2 双端推理**（`configs`+`shared`+`robot` 同步） | 工作站 GPU 服务端（`workstation/`）、AutoLife 310 机载客户端（`robot/`）、C2 二进制协议（`shared/`）、配置加载器（`configs/`）与离线 `interactive_cli.py` |
 | [`verification/`](verification/) [说明](docs/verification.md) | **L2 离线验收**（工作站离线） | 分阶段几何/状态/动作门禁审计（`stage_audits/`）、AutoLife 7-DOF URDF 端到端闭环仿真（`e2e_sim/`）与 `interactive_probe.py`（零反向被依赖） |

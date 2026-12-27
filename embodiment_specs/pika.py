@@ -38,6 +38,11 @@ RIGHT_POSE_CHANNEL: str = "localization/pose/pika_r"
 LEFT_GRIPPER_CHANNEL: str = "gripper/encoder/pika_l"
 RIGHT_GRIPPER_CHANNEL: str = "gripper/encoder/pika_r"
 
+PIKA_HEAD_COLOR_FRAME = "camera_h_color_optical_frame"
+PIKA_HEAD_COLOR_TOPIC = "/camera_h/color/image_raw"
+PIKA_HEAD_POSE_TOPIC = "/pika_pose_h"
+PIKA_WORLD_FRAME = "base_link"
+
 PIKA_LIVE_POSE_TOPICS: dict[ArmSide, str] = {
     "left": "/pika_pose_l",
     "right": "/pika_pose_r",
@@ -105,7 +110,11 @@ __all__ = [
     "LEFT_GRIPPER_CHANNEL",
     "LEFT_POSE_CHANNEL",
     "LEFT_RAW_CHANNEL",
+    "PIKA_HEAD_COLOR_FRAME",
+    "PIKA_HEAD_COLOR_TOPIC",
+    "PIKA_HEAD_POSE_TOPIC",
     "PIKA_LIVE_POSE_TOPICS",
+    "PIKA_WORLD_FRAME",
     "REFERENCE_SETBACK_M",
     "RIGHT_GRIPPER_CHANNEL",
     "RIGHT_POSE_CHANNEL",

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+import embodiment_specs
 from data_pipeline.umi_strip.parquet_io import (
     check_non_overlapping_paths, resolve_dataset_destination, staged_dataset, write_json,
 )
@@ -20,6 +21,7 @@ from se3_math import as_positive_int
 from verification.mesh_audit.dataset import read_dataset
 from verification.mesh_audit.replay import FixedStartReplay
 from verification.mesh_audit.scene import CollisionScene
+from verification.paths import EXP_ROOT
 
 
 def _model_info(replay: FixedStartReplay, init_path: Path) -> dict:
@@ -27,9 +29,12 @@ def _model_info(replay: FixedStartReplay, init_path: Path) -> dict:
     cfg = scene.cfg
     paths = [cfg.source_path, cfg.gripper_source_path, cfg.virtual_camera_source_path,
              cfg.autolife_kinematics.model_urdf_path, init_path]
+    controller = getattr(embodiment_specs, "AUTOLIFE_CONTROLLER_REL_PATH", None)
+    if controller is not None:
+        paths.append(EXP_ROOT / controller)
     bounds = getattr(scene.mapper, "command_bounds_01", (0., 1.))
     return dict(
-        input_sha256={str(p): sha256(p.read_bytes()).hexdigest() for p in paths},
+        input_sha256={p.name: sha256(p.read_bytes()).hexdigest() for p in paths},
         meshes=scene.assets, excluded_pairs=sorted(sorted(p) for p in scene.adjacent if p <= scene.assets.keys()),
         reference=cfg.gripper_reference,
         table_size_m=scene.table_size, table_origin_in_base_m=scene.table_origin,

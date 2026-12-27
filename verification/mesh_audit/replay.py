@@ -107,7 +107,7 @@ class FixedStartReplay:
         )
         adapter = CanonicalEStar20DAdapter(
             T_left_robot_from_e_star=self.tools["left"], T_right_robot_from_e_star=self.tools["right"],
-            couple_step_limits=True,
+            couple_step_limits=True, gripper_mapper=self.scene.mapper,
         )
         clamped = 0
         stop = None

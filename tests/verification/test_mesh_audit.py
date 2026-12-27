@@ -76,3 +76,23 @@ def test_infeasible_ik_cannot_count_as_a_faithful_replay(scene):
     trace = replay.run(actions)
     assert not trace.faithful
     assert trace.max_ik_rot_deg > .1 or not trace.complete or trace.clamped_steps
+
+
+def test_replay_uses_configured_opening_curve_for_adapter_and_backend():
+    from dataclasses import replace
+    from gripper_mapping import AutolifeGripperRangeMapper
+    from policy_contract import pack_bimanual_action_20d
+    from verification.e2e_sim import make_autolife_gripper_kinematics
+    from verification.mesh_audit.replay import FixedStartReplay
+
+    custom = CollisionScene()
+    spec = custom.cfg.autolife_gripper
+    first, *rest = spec.calibration_knots_deg_m
+    knots = ((first[0], first[1] - .001), *rest)
+    custom.mapper = AutolifeGripperRangeMapper(replace(spec, calibration_knots_deg_m=knots))
+    custom.gripper = make_autolife_gripper_kinematics(motor_to_gap_curve=custom.mapper.curve)
+    hold = pack_bimanual_action_20d(np.eye(4), .085, np.eye(4), .060)
+    trace = FixedStartReplay(custom).run(np.stack([hold, hold]))
+    assert trace.frames[-1]["left"]["gap_cm"] == pytest.approx(8.5)
+    assert trace.frames[-1]["right"]["gap_cm"] == pytest.approx(6.)
+    assert trace.faithful

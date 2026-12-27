@@ -83,6 +83,19 @@ class MeshBVH:
         self.bounds_m = np.stack([faces.min(axis=(0, 1)), faces.max(axis=(0, 1))])
         self.bounds_m.setflags(write=False)
 
+    def world_bounds(self, T_world: Any) -> np.ndarray:
+        """保守世界系 AABB，单帧 (2,3) 或逐帧 (F,2,3)，倒数第二轴为下界、上界。"""
+        poses = _poses(T_world, "T_world")
+        R, t = poses[:, :3, :3], poses[:, :3, 3]
+        low, high = self.bounds_m
+        center = R @ ((low + high) / 2) + t
+        abs_R = np.abs(R)
+        radius = abs_R @ ((high - low) / 2)
+        # 抵消旋转和平移舍入，避免预筛把相切面误判为分离。
+        radius += 8 * np.finfo(float).eps * (abs_R @ np.maximum(abs(low), abs(high)) + np.abs(t))
+        bounds = np.stack([center - radius, center + radius], axis=1)
+        return bounds[0] if np.ndim(T_world) == 2 else bounds
+
 
 def _poses(value: Any, name: str) -> np.ndarray:
     poses = as_real_numeric_array(value, name)

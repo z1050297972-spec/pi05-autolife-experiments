@@ -152,3 +152,18 @@ def test_tolerance_does_not_extend_an_acute_tip_along_its_supporting_lines():
     needle = MeshBVH([[[0, 0, 0], [2, 0, 0], [2, 0.0001, 0]]])
     away = MeshBVH([[[-1, 0, 0], [-1, -1, 0], [1, -1, 0]]])
     assert mesh_collision(needle, I, away, I, tolerance_m=1e-4) is None
+
+
+def test_world_bounds_return_conservative_min_max_for_single_or_batched_poses():
+    mesh = MeshBVH(FLAT)
+    poses = np.stack([shift(3, 4, 5), delta_se3_from_axis_angle([0, 0, 1], 90, [3, 4, 5])])
+    expected = np.array([[[3, 4, 5], [5, 6, 5]], [[1, 4, 5], [3, 6, 5]]])
+    np.testing.assert_allclose(mesh.world_bounds(poses), expected)
+    np.testing.assert_allclose(mesh.world_bounds(poses[1]), expected[1])
+    assert mesh.world_bounds(poses[:0]).shape == (0, 2, 3)
+    with pytest.raises(ValueError):
+        mesh.world_bounds(np.zeros((3, 4, 4)))
+    tilted = delta_se3_from_axis_angle([3, 4, 5], 73, [-1.5, 2.12, -0.2])
+    vertices = FLAT[0] @ tilted[:3, :3].T + tilted[:3, 3]
+    lower, upper = mesh.world_bounds(tilted)
+    assert np.all(vertices >= lower) and np.all(vertices <= upper)

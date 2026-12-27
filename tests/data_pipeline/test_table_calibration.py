@@ -389,3 +389,45 @@ def test_cli_station_selection_and_preferences_stay_separate(tmp_path: Path):
                                        input_fn=lambda _: next(answers), output_fn=lines.append)
         assert source.read_bytes() == before
         assert code != 0
+
+
+def test_joint_translation_minimizes_pixel_loss_without_holdout(session: Path):
+    from data_pipeline.table_calibration import calibrate_table
+    from se3_math import pose_to_se3_strict
+
+    data = json.loads(session.read_text())
+    data["samples"][0]["d405_tracker_pose_interp"]["position_m"][2] += 0.006
+    session.write_text(json.dumps(data))
+    result = calibrate_table(session, **LAYOUT)
+    world_table = np.array(result["T_world_from_table"])
+    cfg = load_virtual_camera_config()
+    cam = cfg.pika_cameras["head"]
+    board = cv2.aruco.CharucoBoard(
+        (7, 5), 0.03298, 0.02425, cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_5X5_100)
+    )
+    detector = cv2.aruco.CharucoDetector(board)
+    views = []
+    for sample in data["samples"][:3]:
+        pose = sample["d405_tracker_pose_interp"]
+        world_head = pose_to_se3_strict(pose["position_m"], pose["quaternion_xyzw"])
+        wc = world_head @ cfg.active_pika_extrinsics["head"].T_parent_from_optical
+        pixels, ids, _, _ = detector.detectBoard(cv2.imread(str(session.parent / sample["d405_image"]), 0))
+        xy = board.getChessboardCorners()[ids.ravel()].astype(float)
+        points = np.column_stack([0.19540 - xy[:, 1], 0.14043 - xy[:, 0], np.full(len(xy), 0.002)])
+        views.append((invert_validated_se3(wc), points, pixels))
+
+    def loss(shift):
+        t = world_table.copy()
+        t[:3, 3] += shift
+        total = 0
+        for cw, points, pixels in views:
+            ct = cw @ t
+            pred = cv2.projectPoints(points, ct[:3, :3], ct[:3, 3], cam.K, cam.D)[0]
+            total += np.mean((pred - pixels) ** 2)
+        return total
+
+    assert all(loss(0) < loss(step) for step in np.vstack([np.eye(3), -np.eye(3)]) * 0.0001)
+    data["samples"][-1]["d405_tracker_pose_interp"]["position_m"][0] += 0.001
+    session.write_text(json.dumps(data))
+    other = calibrate_table(session, **LAYOUT)
+    np.testing.assert_array_equal(world_table, other["T_world_from_table"])

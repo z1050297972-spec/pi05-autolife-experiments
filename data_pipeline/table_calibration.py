@@ -146,6 +146,33 @@ def _view_groups(centers: list[np.ndarray]) -> list[list[int]]:
     return sorted(groups)
 
 
+def _fit_world_board(samples: list[_Observation], groups: list[list[int]], cam) -> np.ndarray:
+    """各视角等权平均旋转，固定该旋转后用所有拟合角点联合求平移。"""
+    import cv2
+
+    pose = mean_se3([mean_se3([samples[i].world_board for i in group]) for group in groups])
+    terms = [
+        (samples[i], invert_validated_se3(samples[i].world_camera),
+         1 / np.sqrt(len(group) * len(samples[i].points)))
+        for group in groups for i in group
+    ]
+    for _ in range(10):
+        residuals, jacobians = [], []
+        for view, cw, weight in terms:
+            cb = cw @ pose
+            projected, jac = cv2.projectPoints(view.points, cb[:3, :3], cb[:3, 3], cam.K, cam.D)
+            residuals.append(weight * (view.pixels - projected).ravel())
+            # OpenCV 的平移导数位于相机系，未知量在世界系。
+            jacobians.append(weight * jac[:, 3:6] @ cw[:3, :3])
+        step, _, rank, _ = np.linalg.lstsq(np.vstack(jacobians), np.concatenate(residuals), rcond=None)
+        if rank != 3:
+            raise ValueError("Insufficient geometry to locate the board")
+        pose[:3, 3] += step
+        if np.linalg.norm(step) < 1e-9:
+            return validate_se3(pose)
+    raise ValueError("Table translation did not converge")
+
+
 def calibrate_table(
     samples_json: Path | str, *, front_gap_mm: float, center_left_mm: float, board_width_mm: float,
     surface_mm: float = 0.0, origin_from_left_mm: float | None = None, config_path: Path | str | None = None,
@@ -201,7 +228,7 @@ def calibrate_table(
     centers = [sample.world_camera[:3, 3] for sample in samples]
     views = _view_groups(centers)
     # 近邻连拍只占一个视角的权重，最后一个独立视角全部留作验收。
-    world_board = mean_se3([mean_se3([samples[i].world_board for i in group]) for group in views[:-1]])
+    world_board = _fit_world_board(samples, views[:-1], cam)
     world_table = world_board @ board_table
     checks = []
     for view, group in enumerate(views):
@@ -218,6 +245,7 @@ def calibrate_table(
         "schema": _SCHEMA, "status": "PASS", "world_frame": PIKA_WORLD_FRAME, "axes": _AXES,
         "T_world_from_table": world_table.tolist(), "translation_unit": "m",
         **layout,
+        "fit_method": "mean_rotation_pixel_translation_v1",
         "session": path.parent.name, "last_stamp_s": stamp, "camera_fingerprint": camera_id,
         "quality": {"views": len(views), "holdout_ids": [samples[i].sid for i in views[-1]], "samples": checks},
     }

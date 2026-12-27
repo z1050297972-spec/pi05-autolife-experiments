@@ -6,6 +6,7 @@ import numpy as np
 
 from data_pipeline.raw_sync.models import SegmentSlice
 from data_pipeline.raw_sync.timestamp_cadence import NS_PER_SEC
+from se3_math import as_finite_float, as_finite_int, as_float_array
 
 
 def build_continuous_segments(
@@ -60,24 +61,18 @@ def trim_static_tail(
     min_segment_frames: int = 2,
     keep_tail_frames: int = 0,
 ) -> SegmentSlice | None:
-    """裁去片段尾部低于 ``min_motion_threshold`` 的连续静态帧；若裁剪后不足最短长度则返回 ``None``。
-
-    ``step_motion`` 为长度为 ``segment.length - 1`` 的逐步运动幅值数组（对应 ``segment.start`` 起相邻步）。
-    """
-    motion = np.asarray(step_motion, dtype=np.float64)
+    """裁去片段尾部低于 ``min_motion_threshold`` 的连续静态帧；若裁剪后不足最短长度则返回 ``None``。"""
     expected_steps = segment.length - 1
-    if motion.ndim != 1 or len(motion) != expected_steps:
-        raise ValueError(
-            f"step_motion must be 1D with length {expected_steps}, got shape {motion.shape}"
-        )
-    if min_motion_threshold < 0.0 or keep_tail_frames < 0:
-        raise ValueError("min_motion_threshold and keep_tail_frames must be >= 0")
+    motion = as_float_array(step_motion, (expected_steps,), "step_motion")
+    thresh = as_finite_float(min_motion_threshold, "min_motion_threshold", min_val=0.0)
+    min_frames = as_finite_int(min_segment_frames, "min_segment_frames", min_val=1)
+    tail_buf = as_finite_int(keep_tail_frames, "keep_tail_frames", min_val=0)
 
-    active_steps = np.flatnonzero(motion > min_motion_threshold)
+    active_steps = np.flatnonzero(motion > thresh)
     if len(active_steps) == 0:
         return None
-    new_len = min(segment.length, int(active_steps[-1]) + 2 + keep_tail_frames)
-    if new_len < min_segment_frames:
+    new_len = min(segment.length, int(active_steps[-1]) + 2 + tail_buf)
+    if new_len < min_frames:
         return None
 
     new_end = segment.start + new_len

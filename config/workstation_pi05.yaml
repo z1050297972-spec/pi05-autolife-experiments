@@ -1,0 +1,40 @@
+# =============================================================================
+# 本地工作站 RTX 3090 π0.5 推理服务端超参数配置
+# 运行位置：仅本地工作站（依赖 torch / lerobot / aiohttp，不要同步到 AutoLife 310）
+# 启动示例：
+#   HF_HUB_OFFLINE=1 /home/shawn/miniconda3/envs/lerobot/bin/python \
+#     inference/workstation/server.py \
+#     --config config/workstation_pi05.yaml \
+#     --checkpoint /path/to/finetuned_pi05/pretrained_model
+# （任意命令行参数均会覆盖本文件中的同名配置项）
+# =============================================================================
+
+server:
+  # 仅绑定 127.0.0.1 配合 ssh -R 反向隧道最稳妥；同 Wi-Fi 直连可改为 "0.0.0.0"
+  host: "127.0.0.1"
+  port: 8080
+  # GPU 正在推理时的最大等待毫秒数；0 = 立即返回 429 防队头积压
+  max_wait_ms: 0.0
+  log_level: "INFO"
+
+model:
+  # 本地离线模型目录：微调完成后替换为 <output_dir>/checkpoints/<step>/pretrained_model
+  checkpoint: "/home/shawn/.cache/huggingface/hub/models--lerobot--pi05_base/snapshots/22c30e5b34f9e7ab738b1b34fc2fc5ecfe2d28f0"
+  # 可选：自定义日志/健康接口上报的模型名称（null 则自动从路径推导）
+  model_id: null
+  # 指定 GPU（双卡 A/B 对比时可改为 "cuda:1" 并改 port: 8081）
+  device: "cuda:0"
+  # 模型推理精度：RTX 3090 必须用 bfloat16（反归一化前代码会强制转 float32 保精度）
+  dtype: "bfloat16"
+  # [核心推理超参] Flow Matching 去噪步数（允许 1..100）：
+  #   - 10：π0.5 官方精度-延迟甜点（3090 约 100~150 ms）
+  #   - 6~8：更低延迟，适合追求高响应频率
+  #   - 12~15：动作更平滑精细，耗时略增
+  num_inference_steps: 10
+  # 动作语义：null = 自动按 checkpoint 与 autolife_deploy_meta.json 识别
+  # （微调方案 A 权重自动识别为 canonical_e_star_20d；未微调基座为 base_uncalibrated_test）
+  action_semantics: null
+  # 可选：显式相机键名映射（null = 自动匹配，且纯 UMI 会自动跳过 empty_camera_*）
+  camera_key_map: null
+  # 生产/真机严禁开启；仅离线调试缺失 deploy_meta 的临时权重时设为 true
+  allow_unverified_canonical: false

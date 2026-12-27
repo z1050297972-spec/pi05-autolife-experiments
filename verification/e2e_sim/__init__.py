@@ -2,24 +2,31 @@
 
 from __future__ import annotations
 
-from rigid_body.arm_ik_7dof import Autolife7DofArmIK
-from rigid_body.autolife_extrinsics import AUTOLIFE_LEG_WAIST_JOINTS
-from rigid_body.gripper_four_bar import AutolifeGripperKinematics
-from rigid_body.rollout_init_pose import load_rollout_init_pose_json
+from embodiment_specs import AUTOLIFE_LEG_WAIST_JOINTS
+from robot_kinematics import Bimanual7DofArmIK, ParallelFourBarGripperKinematics
+from robot_posture.rollout_init_pose import load_rollout_init_pose_json
 from verification.e2e_sim.pipeline import run_stage_1_to_5_e2e
 from verification.e2e_sim.rerun_viz import generate_stage_1_to_5_rerun
 from verification.e2e_sim.sim_clock import VirtualClock
 from verification.e2e_sim.svg_report import generate_stage_1_to_5_svg
-from verification.e2e_sim.urdf_sim_backend import AutolifeUrdfSimBackend
+from verification.e2e_sim.urdf_sim_backend import (
+    AutolifeUrdfSimBackend,
+    make_autolife_arm_ik,
+    make_autolife_gripper_kinematics,
+    make_autolife_gripper_spec,
+)
 
 __all__ = [
     "AUTOLIFE_LEG_WAIST_JOINTS",
-    "Autolife7DofArmIK",
-    "AutolifeGripperKinematics",
     "AutolifeUrdfSimBackend",
+    "Bimanual7DofArmIK",
+    "ParallelFourBarGripperKinematics",
     "VirtualClock",
     "generate_stage_1_to_5_rerun",
     "generate_stage_1_to_5_svg",
     "load_rollout_init_pose_json",
+    "make_autolife_arm_ik",
+    "make_autolife_gripper_kinematics",
+    "make_autolife_gripper_spec",
     "run_stage_1_to_5_e2e",
 ]

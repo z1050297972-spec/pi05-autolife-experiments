@@ -1,0 +1,177 @@
+# ==============================================================================
+# Pika ↔ AutoLife 310 三路纯 RGB 相机内外参与统一虚拟相机层参数配置
+#
+# 说明：
+# - 归属模块：virtual_camera/（同时作为 robot_posture/ 相机内外参唯一数据源，防双写漂移）
+# - 真机 (autolife_real) 使用 live_ba 实机标定外参；URDF 模型 (autolife_model) 使用 urdf_cad 外参。
+# ==============================================================================
+
+active_presets:
+  pika_extrinsic_preset: "checkerboard_handeye"     # checkerboard_handeye | stage21_axxb
+  autolife_real_extrinsic_preset: "live_ba"         # 真机专用：实机标定板 BA 外参
+  autolife_model_extrinsic_preset: "urdf_cad"       # 模型专用：robot_v2_2.urdf CAD 外参
+  gripper_reference: "pad_bbox_center"              # pad_bbox_center | pad_area_centroid | distal_tip
+
+pika:
+  cameras:
+    head:
+      width: 640
+      height: 480
+      fx: 393.4716
+      fy: 392.4975
+      cx: 317.3894
+      cy: 239.7104
+      distortion_model: "plumb_bob"
+      D: [-0.050180, 0.052215, -0.000931, 0.000676, -0.017144]
+      apply_undistort: true
+    left_wrist:
+      width: 640
+      height: 480
+      fx: 393.5957
+      fy: 392.7715
+      cx: 312.5560
+      cy: 236.3089
+      distortion_model: "plumb_bob"
+      D: [-0.051365, 0.051798, 0.000427, -0.000031, -0.016809]
+      apply_undistort: true
+    right_wrist:
+      width: 640
+      height: 480
+      fx: 392.8165
+      fy: 391.6823
+      cx: 326.2065
+      cy: 242.4564
+      distortion_model: "plumb_bob"
+      D: [-0.052219, 0.053882, 0.000448, 0.000021, -0.017791]
+      apply_undistort: true
+
+  # T_{parent <- cam_optical}，OpenCV 光学系 (+X 右, +Y 下, +Z 前)，四元数顺序 [qx, qy, qz, qw]
+  extrinsics_presets:
+    checkerboard_handeye:
+      head:
+        parent_frame: "pika_h"
+        child_frame: "cam_h_optical"
+        t_m: [-0.101544, -0.016014, 0.017578]
+        quat_xyzw: [-0.697600, -0.700395, 0.128441, 0.079402]
+      left_wrist:
+        parent_frame: "pika_l_e_star"
+        child_frame: "cam_l_optical"
+        t_m: [-0.122212, -0.001512, 0.014663]
+        quat_xyzw: [-0.505473, 0.491307, -0.507558, 0.495478]
+      right_wrist:
+        parent_frame: "pika_r_e_star"
+        child_frame: "cam_r_optical"
+        t_m: [-0.125725, -0.008218, 0.032134]
+        quat_xyzw: [-0.504942, 0.484477, -0.513210, 0.496922]
+
+    stage21_axxb:
+      head:
+        parent_frame: "pika_h"
+        child_frame: "cam_h_optical"
+        t_m: [-0.101544, -0.016014, 0.017578]
+        quat_xyzw: [-0.697600, -0.700395, 0.128441, 0.079402]
+      left_wrist:
+        parent_frame: "pika_l_e_star"
+        child_frame: "cam_l_optical"
+        t_m: [-0.117700, -0.005800, 0.026500]
+        quat_xyzw: [-0.48826331, 0.49920774, -0.50611320, 0.50620154]
+      right_wrist:
+        parent_frame: "pika_r_e_star"
+        child_frame: "cam_r_optical"
+        t_m: [-0.123300, -0.005800, 0.046100]
+        quat_xyzw: [0.48453570, -0.50429923, 0.54437118, -0.46321428]
+
+autolife:
+  cameras:
+    head:
+      width: 640
+      height: 480
+      fx: 605.1571044921875
+      fy: 604.9806518554688
+      cx: 326.28875732421875
+      cy: 261.9336853027344
+      distortion_model: "inverse_brown_conrady"
+      D: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      apply_undistort: true
+      focus_absolute: null
+    left_wrist:
+      width: 640
+      height: 480
+      fx: 683.29
+      fy: 681.90
+      cx: 315.27
+      cy: 200.03
+      distortion_model: "plumb_bob"
+      D: [0.15476, -0.08926, 0.00050, 0.00037, -0.51792]
+      apply_undistort: true
+      focus_absolute: 250
+    right_wrist:
+      width: 640
+      height: 480
+      fx: 662.48
+      fy: 665.03
+      cx: 325.71
+      cy: 214.50
+      distortion_model: "plumb_bob"
+      D: [0.12211, -0.07108, 0.00064, 0.00015, -0.35282]
+      apply_undistort: true
+      focus_absolute: 625
+
+  # T_{parent_link <- cam_optical}，四元数顺序 [qx, qy, qz, qw]
+  extrinsics_presets:
+    live_ba:
+      head:
+        parent_frame: "Link_Neck_Yaw_to_Head"
+        child_frame: "autolife_head_optical"
+        t_m: [0.081811, -0.046697, -0.110950]
+        quat_xyzw: [0.390907, 0.389627, 0.594267, 0.585005]
+      left_wrist:
+        parent_frame: "Link_Left_Wrist_Lower_to_Gripper"
+        child_frame: "autolife_left_wrist_optical"
+        t_m: [0.124120, -0.012337, -0.037551]
+        quat_xyzw: [-0.015260, 0.686694, 0.027061, 0.726282]
+      right_wrist:
+        parent_frame: "Link_Right_Wrist_Lower_to_Gripper"
+        child_frame: "autolife_right_wrist_optical"
+        t_m: [0.136870, -0.007561, -0.046535]
+        quat_xyzw: [-0.043671, 0.684864, 0.037355, 0.726401]
+
+    urdf_cad:
+      head:
+        parent_frame: "Link_Neck_Yaw_to_Head"
+        child_frame: "Link_Camera_Head_Forehead_optical"
+        t_m: [0.0830747060494238, 0.00195680933216019, -0.105643949161787]
+        quat_xyzw: [0.39539290, 0.39542529, 0.58624210, 0.58619408]
+      left_wrist:
+        parent_frame: "Link_Left_Wrist_Lower_to_Gripper"
+        child_frame: "Link_Camera_Gripper_Left_optical"
+        t_m: [0.15432, -0.0001122, -0.030998]
+        quat_xyzw: [0.00028154, 0.70710802, -0.00028154, 0.70710543]
+      right_wrist:
+        parent_frame: "Link_Right_Wrist_Lower_to_Gripper"
+        child_frame: "Link_Camera_Gripper_Right_optical"
+        t_m: [0.15432, 0.0, -0.031000]
+        quat_xyzw: [-0.00000130, 0.70710548, 0.00000130, 0.70710808]
+
+virtual_camera_layer:
+  width: 640
+  height: 480
+  head:
+    focal_policy: "match_autolife"   # match_autolife | explicit
+    explicit_fx: 605.0
+    explicit_fy: 605.0
+    explicit_cx: 320.0
+    explicit_cy: 240.0
+    rectify_mode: "shell_aligned"    # shell_aligned | intrinsics_only
+    nominal_head_elevation_in_shell_deg: -22.0
+    pika_legacy_close_capture_fx: 410.0
+    pika_gravity_roll_bin_deg: 0.05
+  wrist:
+    focal_policy: "match_autolife"   # match_autolife | explicit
+    explicit_fx: 673.0
+    explicit_fy: 673.0
+    explicit_cx: 320.0
+    explicit_cy: 240.0
+    canonical_palm_camera_in_e_star_m: [-0.07475, 0.0, 0.0]
+    working_depth_m: 0.16
+    plane_normal_in_c_star: [0.0, 0.0, 1.0]

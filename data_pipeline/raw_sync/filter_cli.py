@@ -4,30 +4,19 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import sys
 
-if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from data_pipeline.raw_sync.channel_loader import discover_episode_dirs
 from data_pipeline.raw_sync.episode_aligner import align_and_filter_episode
 from data_pipeline.raw_sync.models import EpisodeFilterPlan, FilterConfig
-
-
-def discover_episode_dirs(input_path: Path) -> list[Path]:
-    """接受单条 episode 目录或包含 ``episode*`` 子目录的数据集根目录。"""
-    if (input_path / "camera").is_dir():
-        return [input_path]
-    episodes = sorted(
-        p
-        for p in input_path.iterdir()
-        if p.is_dir() and p.name.startswith("episode") and (p / "camera").is_dir()
-    )
-    if not episodes:
-        raise FileNotFoundError(f"No Pika episode* directory found under {input_path}")
-    return episodes
+from embodiment_specs import HEAD_POSE_CHANNEL, LEFT_RAW_CHANNEL
 
 
 def _fmt_opt(val: float | None, fmt: str, suffix: str = "") -> str:
@@ -98,7 +87,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "input_path", type=Path, help="Single episode directory or parent directory of episode* dirs"
     )
     parser.add_argument("--mode", choices=("umi_ego", "umi"), default="umi_ego")
-    parser.add_argument("--reference-channel", default="camera/color/pikaDepthCamera_l")
+    parser.add_argument(
+        "--no-head-pose",
+        action="store_true",
+        help=f"Keep all 3 RGB cameras in umi_ego mode while skipping {HEAD_POSE_CHANNEL}.",
+    )
+    parser.add_argument("--reference-channel", default=LEFT_RAW_CHANNEL)
     parser.add_argument("--target-fps", type=float, default=30.0)
     parser.add_argument("--max-interval-error-ratio", type=float, default=0.20)
     parser.add_argument("--max-camera-sync-delta-ms", type=float, default=20.0)
@@ -116,10 +110,62 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+@dataclass
+class FilterBatch:
+    config: FilterConfig
+    plans: list[EpisodeFilterPlan]
+    errors: list[dict[str, str]]
+
+    @property
+    def summary(self) -> dict[str, int]:
+        return {
+            "total_discovered": len(self.plans) + len(self.errors),
+            "processed": len(self.plans),
+            "errors": len(self.errors),
+            **{v.lower(): sum(p.verdict == v for p in self.plans) for v in ("PASS", "WARN", "REJECT")},
+        }
+
+    def save(self, path: Path) -> None:
+        payload = {
+            "config": asdict(self.config),
+            "summary": self.summary,
+            "episodes": [p.to_dict() for p in self.plans],
+            "errors": self.errors,
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def filter_episodes(
+    episodes: Sequence[Path], cfg: FilterConfig, *, output_fn: Callable[[str], None] = print, compact: bool = False
+) -> FilterBatch:
+    batch = FilterBatch(cfg, [], [])
+    for ep in episodes:
+        try:
+            plan = align_and_filter_episode(ep, cfg)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            batch.errors.append({"episode_dir": str(ep), "error_type": type(exc).__name__, "error": str(exc)})
+            header = f"  - {ep.name:12s} | ERROR  | " if compact else f"=== Raw Sync Data Filter ERROR: {ep.name} ===\n  "
+            output_fn(f"{header}{type(exc).__name__}: {exc}")
+            continue
+        batch.plans.append(plan)
+        if compact:
+            output_fn(
+                f"  - {ep.name:12s} | verdict={plan.verdict:6s} | "
+                f"kept={plan.kept_frames:4d}/{plan.total_ref_frames:<4d} ({plan.kept_ratio*100:5.1f}%) | "
+                f"segs={len(plan.kept_segments)} | sync_bad={len(plan.sync_bad_frames)} | "
+                f"dup={len(plan.duplicate_camera_frames)} | pose_breaks={len(plan.pose_jump_breaks)}"
+            )
+        else:
+            output_fn(format_plan_summary(plan) + "\n")
+    return batch
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
     cfg = FilterConfig(
         mode=args.mode,
+        require_head_pose=False if args.no_head_pose else None,
         target_fps=args.target_fps,
         reference_channel=args.reference_channel,
         max_interval_error_ratio=args.max_interval_error_ratio,
@@ -134,45 +180,17 @@ def main(argv: list[str] | None = None) -> int:
         num_groups=args.num_groups,
     )
     episodes = discover_episode_dirs(args.input_path)
-    plans: list[EpisodeFilterPlan] = []
-    errors: list[dict[str, str]] = []
-
-    for ep in episodes:
-        try:
-            plan = align_and_filter_episode(ep, cfg)
-            plans.append(plan)
-            print(format_plan_summary(plan))
-            print()
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            errors.append({"episode_dir": str(ep), "error_type": type(exc).__name__, "error": str(exc)})
-            print(f"=== Raw Sync Data Filter ERROR: {ep.name} ===\n  {type(exc).__name__}: {exc}\n")
-
+    batch = filter_episodes(episodes, cfg)
     if args.output_plan is not None:
-        payload = {
-            "config": asdict(cfg),
-            "summary": {
-                "total_discovered": len(episodes),
-                "processed": len(plans),
-                "errors": len(errors),
-                "pass": sum(1 for p in plans if p.verdict == "PASS"),
-                "warn": sum(1 for p in plans if p.verdict == "WARN"),
-                "reject": sum(1 for p in plans if p.verdict == "REJECT"),
-            },
-            "episodes": [p.to_dict() for p in plans],
-            "errors": errors,
-        }
-        args.output_plan.parent.mkdir(parents=True, exist_ok=True)
-        args.output_plan.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
-            encoding="utf-8",
-        )
+        batch.save(args.output_plan)
         print(f"Saved filter plan JSON to: {args.output_plan}")
-
-    return 0 if not errors and all(p.verdict != "REJECT" for p in plans) else 1
+    return int(bool(batch.errors or batch.summary["reject"]))
 
 
 __all__ = [
+    "FilterBatch",
     "build_arg_parser",
+    "filter_episodes",
     "discover_episode_dirs",
     "format_plan_summary",
     "main",

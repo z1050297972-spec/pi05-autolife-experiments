@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import tempfile
 from typing import Any, Literal
 
@@ -14,7 +18,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from relative_pose.contract_20d import (
+from se3_math import as_strict_bool
+from policy_contract import (
     HEAD_CAM_KEY,
     LEFT_WRIST_CAM_KEY,
     RIGHT_WRIST_CAM_KEY,
@@ -38,14 +43,76 @@ def sorted_chunk_parquets(base_dir: Path) -> list[Path]:
     return sorted(files, key=_sort_key)
 
 
+def resolve_dataset_destination(dst: Path | str) -> Path:
+    """固定父目录的真实位置，但禁止跟随将被整体替换的末级软链接。"""
+    path = Path(dst).expanduser().absolute()
+    if ".." in path.parts:
+        for parent in (path, *path.parents):
+            if parent.name == ".." and not parent.is_dir():
+                raise NotADirectoryError(f"Invalid destination directory: {path}")
+    resolved = path.resolve() if path.name == ".." else path.parent.resolve() / path.name
+    if resolved.is_symlink():
+        raise NotADirectoryError(f"Refusing symlink dataset destination: {resolved}")
+    return resolved
+
+
 def check_non_overlapping_paths(src: Path, dst: Path) -> None:
-    """源与目标目录必须互不相同且互不嵌套。"""
+    """已解析的源与目标目录必须互不相同且互不嵌套。"""
     if src == dst:
         raise ValueError(f"Destination must differ from source: {dst}")
     if dst.is_relative_to(src):
         raise ValueError(f"Destination {dst} must not be inside source {src}")
     if src.is_relative_to(dst):
         raise ValueError(f"Source {src} must not be inside destination {dst}")
+
+
+def staged_dataset(dst: Path, *, overwrite: bool) -> AbstractContextManager[Path]:
+    """在耗时的对齐和转码开始前记录允许替换的目录。"""
+    as_strict_bool(overwrite, "overwrite")
+    dst = resolve_dataset_destination(dst)
+    try:
+        original = dst.lstat()
+    except FileNotFoundError:
+        original = None
+    if original is not None:
+        if not stat.S_ISDIR(original.st_mode):
+            raise NotADirectoryError(f"Expected dataset directory at {dst}")
+        if not overwrite:
+            raise FileExistsError(f"Destination directory already exists (pass --overwrite to replace): {dst}")
+    return _stage_and_install(dst, original)
+
+
+@contextmanager
+def _stage_and_install(dst: Path, original: os.stat_result | None) -> Iterator[Path]:
+    if dst.parent.resolve() != dst.parent:
+        raise FileExistsError(f"Destination parent changed during conversion: {dst.parent}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{dst.name}.staging_", dir=dst.parent) as work:
+        root = Path(work) / "dataset"  # LeRobot 要求创建时该路径不存在。
+        yield root
+        if original is None:
+            if os.path.lexists(dst):
+                raise FileExistsError(f"Destination directory appeared concurrently: {dst}")
+            root.rename(dst)
+            return
+        current = dst.lstat()
+        if not os.path.samestat(original, current) or original.st_ctime_ns != current.st_ctime_ns:
+            raise FileExistsError(f"Destination directory changed during conversion: {dst}")
+        backup = Path(tempfile.mkdtemp(prefix=f".{dst.name}.old_", dir=dst.parent))
+        backup.rmdir()
+        dst.rename(backup)
+        try:
+            if not os.path.samestat(original, backup.lstat()):
+                raise FileExistsError(f"Destination directory changed during installation: {dst}")
+            root.rename(dst)
+        except BaseException:
+            if not os.path.lexists(dst):
+                backup.rename(dst)
+            raise
+        try:
+            shutil.rmtree(backup)
+        except OSError as exc:
+            logging.getLogger(__name__).warning("Installed %s but could not remove backup %s: %s", dst, backup, exc)
 
 
 def copy_or_link_file(src_file: Path, dst_file: Path, video_mode: VideoMode) -> None:
@@ -185,8 +252,10 @@ __all__ = [
     "read_parquet_schema",
     "read_parquet_table",
     "read_vector_column",
+    "resolve_dataset_destination",
     "sanitize_schema_metadata_drop_columns",
     "sorted_chunk_parquets",
+    "staged_dataset",
     "write_json",
     "write_parquet_atomic",
 ]

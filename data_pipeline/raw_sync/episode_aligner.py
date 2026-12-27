@@ -8,18 +8,45 @@ from typing import Any
 
 import numpy as np
 
-from data_pipeline.raw_sync.channel_loader import load_episode_streams
+from data_pipeline.raw_sync.channel_loader import (
+    load_episode_streams,
+    load_gripper_json_distance_m,
+)
+from data_pipeline.raw_sync.double_click_trim import (
+    DEFAULT_DOUBLE_CLICK_TRIM_CONFIG,
+    DoubleClickTrimConfig,
+    detect_bimanual_double_click_cutoff_ns,
+)
 from data_pipeline.raw_sync.duplicate_frame_dp import resolve_duplicate_camera_matches
 from data_pipeline.raw_sync.models import (
-    EpisodeFilterPlan, FilterConfig, HEAD_POSE_CHANNEL, PoseChannelReport, SegmentSlice,
+    EpisodeFilterPlan,
+    FilterConfig,
+    PoseChannelReport,
+    SegmentSlice,
 )
 from data_pipeline.raw_sync.pose_jump_detector import (
-    POSE_BOUNDARY_EPS, detect_raw_pose_jumps, map_pose_jumps_to_aligned_frames, position_jump_coherence,
+    POSE_BOUNDARY_EPS,
+    detect_raw_pose_jumps,
+    map_pose_jumps_to_aligned_frames,
+    position_jump_coherence,
 )
 from data_pipeline.raw_sync.segment_slicer import build_continuous_segments
-from data_pipeline.raw_sync.sync_stats import compute_channel_group_stats, compute_peer_delta_group_stats
+from data_pipeline.raw_sync.sync_stats import (
+    compute_channel_group_stats,
+    compute_peer_delta_group_stats,
+)
 from data_pipeline.raw_sync.timestamp_cadence import (
-    NS_PER_MS, NS_PER_SEC, detect_cadence_breaks, nearest_indices,
+    NS_PER_MS,
+    NS_PER_SEC,
+    build_causal_zoh_grid,
+    detect_cadence_breaks,
+    match_camera_causal_zoh,
+    nearest_indices,
+)
+from embodiment_specs import (
+    HEAD_POSE_CHANNEL,
+    LEFT_GRIPPER_CHANNEL,
+    RIGHT_GRIPPER_CHANNEL,
 )
 
 
@@ -67,7 +94,7 @@ def _evaluate_episode_verdict(
             f"手部定位器在对齐区间内检出 {len(mapped_hand_breaks)} 处高频位姿突变（{action_txt}）"
         )
 
-    if cfg.mode == "umi_ego" and mapped_head_breaks:
+    if cfg.effective_require_head_pose and mapped_head_breaks:
         has_warn = True
         head_rep = next(r for r in pose_reports if r.channel == HEAD_POSE_CHANNEL)
         mapped_head_raw_ids = {j for b in mapped_head_breaks for j in b["raw_jump_indices"]}
@@ -111,69 +138,136 @@ def _evaluate_episode_verdict(
 def align_and_filter_episode(
     episode_dir: Path,
     config: FilterConfig | None = None,
+    *,
+    trim_cfg: DoubleClickTrimConfig = DEFAULT_DOUBLE_CLICK_TRIM_CONFIG,
 ) -> EpisodeFilterPlan:
     """执行单条 episode 的全量同步测量、参考锚定对齐、高频位姿跳变筛查与连续切段规划。"""
     cfg = config or FilterConfig()
     episode_dir = Path(episode_dir)
 
     streams, optional_warnings = load_episode_streams(episode_dir, cfg.core_channels)
+    if cfg.require_head_pose is False:
+        streams.pop(HEAD_POSE_CHANNEL, None)
 
-    # 核心通道公共重叠窗口（用于口径一致的分组频率与同步差描述统计）
     t_start_ns = max(int(streams[ch].timestamps_ns[0]) for ch in cfg.core_channels)
     t_end_ns = min(int(streams[ch].timestamps_ns[-1]) for ch in cfg.core_channels)
     if t_end_ns <= t_start_ns:
         raise ValueError(f"Core channels have no overlapping time range in {episode_dir}")
 
-    # 以参考相机完整时间轴为锚点（窗口外边缘帧由同步门限自然剔除）
     ref_stream = streams[cfg.reference_channel]
-    ref_indices = np.arange(len(ref_stream.timestamps_ns), dtype=np.int64)
-    ref_ns = ref_stream.timestamps_ns
-    n_ref = len(ref_ns)
-    in_overlap_ref = (ref_ns >= t_start_ns) & (ref_ns <= t_end_ns)
+    raw_ref_ns = ref_stream.timestamps_ns
+    n_raw_ref = len(raw_ref_ns)
 
-    # 1. N 组原始频率统计
     channel_group_stats = compute_channel_group_stats(streams, t_start_ns, t_end_ns, cfg.num_groups)
 
-    # 2. 参考通道有理数步长断点检查
-    interval_break_indices, interval_breaks = detect_cadence_breaks(
-        ref_ns, cfg.target_fps, cfg.max_interval_error_ratio
-    )
+    gl_dist_m: np.ndarray | None = None
+    gr_dist_m: np.ndarray | None = None
+    trim_dict: dict[str, Any] | None = None
+    trim_cutoff_ns: int | None = None
+    if cfg.trim_double_click or cfg.drop_idle_tail_fragments:
+        gl_s = streams[LEFT_GRIPPER_CHANNEL]
+        gr_s = streams[RIGHT_GRIPPER_CHANNEL]
+        gl_dist_m = np.fromiter(
+            (load_gripper_json_distance_m(episode_dir / gl_s.channel / fn) for fn in gl_s.filenames),
+            dtype=np.float64,
+            count=len(gl_s.filenames),
+        )
+        gr_dist_m = np.fromiter(
+            (load_gripper_json_distance_m(episode_dir / gr_s.channel / fn) for fn in gr_s.filenames),
+            dtype=np.float64,
+            count=len(gr_s.filenames),
+        )
+        if cfg.trim_double_click:
+            trim_res = detect_bimanual_double_click_cutoff_ns(
+                gl_s.timestamps_ns, gl_dist_m, gr_s.timestamps_ns, gr_dist_m, cfg=trim_cfg
+            )
+            trim_dict = asdict(trim_res)
+            if trim_res.detected:
+                trim_cutoff_ns = trim_res.cutoff_ts_ns
 
-    # 3. 跨通道最近邻匹配与精确整数纳秒同步门限判定
-    matched_map: dict[str, np.ndarray] = {cfg.reference_channel: ref_indices}
-    sync_bad = np.zeros(n_ref, dtype=bool)
     peer_channels = [ch for ch in cfg.core_channels if ch != cfg.reference_channel]
     raw_peer_matches: dict[str, tuple[np.ndarray, np.ndarray, int, float, bool]] = {}
+    cam_held_masks: dict[str, np.ndarray] = {}
 
-    for ch in peer_channels:
-        is_cam = ch in cfg.camera_channels
-        tol_ms = cfg.max_camera_sync_delta_ms if is_cam else cfg.max_highrate_sync_delta_ms
-        tol_ns = round(tol_ms * NS_PER_MS)
-        m_idx = nearest_indices(ref_ns, streams[ch].timestamps_ns)
-        abs_dt_ns = np.abs(streams[ch].timestamps_ns[m_idx] - ref_ns)
-        matched_map[ch] = m_idx
-        raw_peer_matches[ch] = (m_idx, abs_dt_ns, tol_ns, tol_ms, is_cam)
-        sync_bad |= abs_dt_ns > tol_ns
-
-    peer_cam_channels = [ch for ch in peer_channels if ch in cfg.camera_channels]
-    total_cam_delta_ns = np.sum([raw_peer_matches[ch][1] for ch in peer_cam_channels], axis=0)
-    if cfg.reject_duplicate_camera_match:
-        dup_cam_bad, dup_counts_by_ch = resolve_duplicate_camera_matches(
-            {ch: raw_peer_matches[ch][0] for ch in peer_cam_channels},
-            total_cam_delta_ns,
-            sync_bad,
+    if cfg.bridge_single_frame_drops:
+        ref_ns, cadence_break_set, interval_breaks = build_causal_zoh_grid(
+            raw_ref_ns, cfg.target_fps, cfg.max_interval_error_ratio
         )
+        n_grid = len(ref_ns)
+        in_overlap_ref = (ref_ns >= t_start_ns) & (ref_ns <= t_end_ns)
+        matched_map: dict[str, np.ndarray] = {}
+        sync_bad = np.zeros(n_grid, dtype=bool)
+        dup_cam_bad = np.zeros(n_grid, dtype=bool)
+        dup_counts_by_ch = {ch: 0 for ch in peer_channels if ch in cfg.camera_channels}
+
+        max_cam_age_ns = round((NS_PER_SEC / cfg.target_fps) * cfg.max_bridged_camera_age_periods)
+        for ch in cfg.camera_channels:
+            m_idx, ch_bad, held_mask, age_ns = match_camera_causal_zoh(
+                ref_ns, streams[ch].timestamps_ns, max_cam_age_ns
+            )
+            matched_map[ch] = m_idx
+            cam_held_masks[ch] = held_mask
+            sync_bad |= ch_bad
+            if ch != cfg.reference_channel:
+                raw_peer_matches[ch] = (m_idx, age_ns, max_cam_age_ns, max_cam_age_ns / NS_PER_MS, True)
+
+        hr_tol_ns = round(cfg.max_highrate_sync_delta_ms * NS_PER_MS)
+        for ch in cfg.highrate_channels:
+            m_idx = nearest_indices(ref_ns, streams[ch].timestamps_ns)
+            abs_dt_ns = np.abs(streams[ch].timestamps_ns[m_idx] - ref_ns)
+            matched_map[ch] = m_idx
+            raw_peer_matches[ch] = (m_idx, abs_dt_ns, hr_tol_ns, cfg.max_highrate_sync_delta_ms, False)
+            sync_bad |= abs_dt_ns > hr_tol_ns
     else:
-        dup_cam_bad = np.zeros(n_ref, dtype=bool)
-        dup_counts_by_ch = {ch: 0 for ch in peer_cam_channels}
+        ref_ns = raw_ref_ns
+        n_grid = n_raw_ref
+        in_overlap_ref = (ref_ns >= t_start_ns) & (ref_ns <= t_end_ns)
+        interval_break_indices, interval_breaks = detect_cadence_breaks(
+            ref_ns, cfg.target_fps, cfg.max_interval_error_ratio
+        )
+        cadence_break_set = {int(i) for i in interval_break_indices}
+        matched_map = {cfg.reference_channel: np.arange(n_grid, dtype=np.int64)}
+        sync_bad = np.zeros(n_grid, dtype=bool)
+        for ch in peer_channels:
+            is_cam = ch in cfg.camera_channels
+            tol_ms = cfg.max_camera_sync_delta_ms if is_cam else cfg.max_highrate_sync_delta_ms
+            tol_ns = round(tol_ms * NS_PER_MS)
+            m_idx = nearest_indices(ref_ns, streams[ch].timestamps_ns)
+            abs_dt_ns = np.abs(streams[ch].timestamps_ns[m_idx] - ref_ns)
+            matched_map[ch] = m_idx
+            raw_peer_matches[ch] = (m_idx, abs_dt_ns, tol_ns, tol_ms, is_cam)
+            sync_bad |= abs_dt_ns > tol_ns
+
+        peer_cam_channels = [ch for ch in peer_channels if ch in cfg.camera_channels]
+        total_cam_delta_ns = np.sum([raw_peer_matches[ch][1] for ch in peer_cam_channels], axis=0)
+        if cfg.reject_duplicate_camera_match:
+            dup_cam_bad, dup_counts_by_ch = resolve_duplicate_camera_matches(
+                {ch: raw_peer_matches[ch][0] for ch in peer_cam_channels},
+                total_cam_delta_ns,
+                sync_bad,
+            )
+        else:
+            dup_cam_bad = np.zeros(n_grid, dtype=bool)
+            dup_counts_by_ch = {ch: 0 for ch in peer_cam_channels}
 
     peer_delta_stats = compute_peer_delta_group_stats(
-        ref_ns, in_overlap_ref, peer_channels, raw_peer_matches,
-        dup_counts_by_ch, t_start_ns, t_end_ns, cfg.num_groups,
+        ref_ns,
+        in_overlap_ref,
+        peer_channels,
+        raw_peer_matches,
+        dup_counts_by_ch,
+        t_start_ns,
+        t_end_ns,
+        cfg.num_groups,
     )
 
-    # 4. 原始高频位姿跳变筛查与对齐帧映射
-    bad_frames = sync_bad | dup_cam_bad
+    trim_bad = np.zeros(n_grid, dtype=bool)
+    trimmed_ref_frames = 0
+    if trim_cutoff_ns is not None:
+        trim_bad = ref_ns >= trim_cutoff_ns
+        trimmed_ref_frames = int(np.sum(raw_ref_ns >= trim_cutoff_ns))
+
+    bad_frames = sync_bad | dup_cam_bad | trim_bad
     pose_reports = [
         detect_raw_pose_jumps(episode_dir, streams[ch], cfg.raw_pose_jump_mm, cfg.raw_pose_jump_deg)
         for ch in cfg.pose_channels
@@ -185,25 +279,54 @@ def align_and_filter_episode(
         split_on_hand_pose_jump=cfg.split_on_hand_pose_jump,
         split_on_head_pose_jump=cfg.split_on_head_pose_jump,
     )
-    break_after: set[int] = {int(i) for i in interval_break_indices} | pose_break_after
+    break_after: set[int] = cadence_break_set | pose_break_after
 
-    # 5. 连续片段切分与匹配文件清单汇总
     kept_segments, short_segments = build_continuous_segments(
         ref_ns, bad_frames, break_after, cfg.min_segment_frames
     )
-    kept_frames = sum(seg.length for seg in kept_segments)
-    kept_ratio = kept_frames / n_ref
+    dropped_idle_tail: list[tuple[int, int, int]] = []
+    if cfg.drop_idle_tail_fragments and gl_dist_m is not None and gr_dist_m is not None:
+        while len(kept_segments) > 1:
+            tail = kept_segments[-1]
+            if tail.length > cfg.idle_tail_max_frames:
+                break
+            sl = slice(tail.start, tail.end)
+            t_gl = gl_dist_m[matched_map[LEFT_GRIPPER_CHANNEL][sl]]
+            t_gr = gr_dist_m[matched_map[RIGHT_GRIPPER_CHANNEL][sl]]
+            gl_idle = (
+                float(np.min(t_gl)) >= cfg.idle_tail_open_floor_m
+                and float(np.max(t_gl) - np.min(t_gl)) <= cfg.idle_tail_max_stroke_m
+            )
+            gr_idle = (
+                float(np.min(t_gr)) >= cfg.idle_tail_open_floor_m
+                and float(np.max(t_gr) - np.min(t_gr)) <= cfg.idle_tail_max_stroke_m
+            )
+            if not (gl_idle and gr_idle):
+                break
+            kept_segments.pop()
+            dropped_idle_tail.append((tail.start, tail.end, tail.length))
+        dropped_idle_tail.reverse()
 
+    kept_frames = sum(seg.length for seg in kept_segments)
+    kept_ratio = kept_frames / max(1, n_grid - trimmed_ref_frames) if cfg.trim_double_click else (kept_frames / n_raw_ref)
+
+    kept_mask = np.zeros(n_grid, dtype=bool)
     segment_matched_files: list[dict[str, list[str]]] = []
     segment_ref_timestamps: list[list[float]] = []
     for seg in kept_segments:
         sl = slice(seg.start, seg.end)
+        kept_mask[sl] = True
         segment_ref_timestamps.append([int(t) / NS_PER_SEC for t in ref_ns[sl]])
         segment_matched_files.append(
             {ch: [streams[ch].filenames[int(idx)] for idx in matched_map[ch][sl]] for ch in cfg.core_channels}
         )
 
-    # 6. 体检判定
+    bridged_by_ch = (
+        {ch: int(np.sum(cam_held_masks[ch] & kept_mask)) for ch in cfg.camera_channels}
+        if cfg.bridge_single_frame_drops
+        else None
+    )
+
     verdict, verdict_reasons = _evaluate_episode_verdict(
         cfg=cfg,
         kept_segments=kept_segments,
@@ -223,9 +346,9 @@ def align_and_filter_episode(
         overlap_start_sec=t_start_ns / NS_PER_SEC,
         overlap_end_sec=t_end_ns / NS_PER_SEC,
         overlap_duration_s=(t_end_ns - t_start_ns) / NS_PER_SEC,
-        total_ref_frames=n_ref,
+        total_ref_frames=n_raw_ref,
         interval_breaks=interval_breaks,
-        sync_bad_frames=[int(i) for i in np.where(sync_bad)[0]],
+        sync_bad_frames=[int(i) for i in np.where(sync_bad & ~trim_bad)[0]],
         duplicate_camera_frames=[int(i) for i in np.where(dup_cam_bad)[0]],
         pose_jump_breaks=pose_jump_breaks,
         optional_channel_warnings=optional_warnings,
@@ -240,6 +363,12 @@ def align_and_filter_episode(
         verdict_reasons=verdict_reasons,
         segment_matched_files=segment_matched_files,
         segment_ref_timestamps=segment_ref_timestamps,
+        total_grid_frames=n_grid,
+        trimmed_ref_frames=trimmed_ref_frames,
+        trimmed_double_click=trim_dict,
+        bridged_camera_frames_by_channel=bridged_by_ch,
+        total_bridged_camera_frames=sum(bridged_by_ch.values()) if bridged_by_ch else 0,
+        dropped_idle_tail_segments=dropped_idle_tail or None,
     )
 
 

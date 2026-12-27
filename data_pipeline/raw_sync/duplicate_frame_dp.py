@@ -26,7 +26,7 @@ def resolve_duplicate_camera_matches(
     cam_names = list(cam_matched_indices.keys())
     run_start = {ch: 0 for ch in cam_names}
     prev_ok: list[int] = []
-    dp: list[tuple[int, int]] = []  # (保留帧数, -累计相机时间差 ns)
+    dp: list[tuple[int, int]] = []
     take_choice: list[bool] = []
 
     for k, frame_idx in enumerate(valid_frames):
@@ -43,7 +43,7 @@ def resolve_duplicate_camera_matches(
         cand_take = (base_cnt + 1, base_neg_cost - cost)
         cand_skip = dp[k - 1] if k > 0 else (0, 0)
 
-        # 严格 '>' 保证 (count, -cost) 完全相等时保留更早帧
+        # 严格 '>' 保证 (count, -cost) 完全相等时优先保留更早帧
         if cand_take > cand_skip:
             dp.append(cand_take)
             take_choice.append(True)
@@ -64,7 +64,6 @@ def resolve_duplicate_camera_matches(
         if not is_kept:
             dup_bad[valid_frames[k]] = True
 
-    # 将每个被剔除的重复帧归因到其原始图像已被保留帧占用的相机
     dup_counts_by_ch: dict[str, int] = {}
     for ch, m_arr in cam_matched_indices.items():
         kept_raw_ids = {int(m_arr[valid_frames[k]]) for k, is_kept in enumerate(kept_k) if is_kept}

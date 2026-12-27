@@ -71,10 +71,6 @@ def load_policy_staggered(load_fn: Any) -> Any:
     return policy
 
 
-_check_local_pretrained_weights_exist = check_local_pretrained_weights_exist
-_verify_loaded_pretrained_weights = verify_loaded_pretrained_weights
-_load_policy_staggered = load_policy_staggered
-
 __all__ = [
     "check_local_pretrained_weights_exist",
     "load_policy_staggered",

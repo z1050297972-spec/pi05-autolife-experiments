@@ -1,21 +1,18 @@
-"""方案 A ``lerobot_train`` 配置契约校验与作用域钩子上下文管理器。
-
-组合单功能子模块：
-- ``feature_reset``：32D 预训练特征重置为 20D 双臂特征
-- ``pretrained_loader``：预训练权重防静默失败校验与 DDP 多卡错峰加载
-- ``checkpoint_meta``：checkpoint 与 ``pretrained_model_ema`` 双目录元数据落盘
-"""
+"""方案 A ``lerobot_train`` 配置契约校验与作用域钩子上下文管理器。"""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 import logging
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
+from se3_math import as_finite_int
 from train.domain_adapt import AutolifeDomainAdaptConfig
-from train.scheme_a.checkpoint_meta import save_scheme_a_checkpoint_metadata
+from train.scheme_a.checkpoint_meta import CHECKPOINT_MODEL_SUBDIRS, save_scheme_a_checkpoint_metadata
 from train.scheme_a.dataset import SchemeAChunkAnchoredDataset
+from train.scheme_a.expert_fast_forward import install_expert_only_fast_forward
 from train.scheme_a.feature_reset import reset_stale_pretrained_input_features_if_needed
 from train.scheme_a.metadata import (
     SchemeAMetadataBundle,
@@ -40,17 +37,19 @@ def validate_train_pipeline_config(cfg: Any, bundle: SchemeAMetadataBundle) -> N
             f"Scheme A training wrapper targets policy.type='pi05', got {getattr(policy_cfg, 'type', None)!r}."
         )
     if bool(getattr(policy_cfg, "use_relative_actions", False)):
+        # 方案 A 动作已是规范指尖系 E* 下的局部 SE(3) 增量，二次相对化会破坏目标
         raise ValueError(
             "policy.use_relative_actions MUST be False for Scheme A! "
             "Scheme A actions are already local SE(3) deltas in canonical fingertip frame E*; "
             "enabling LeRobot's additive RelativeActionsProcessorStep would corrupt SE(3) targets."
         )
-    if int(getattr(policy_cfg, "chunk_size", -1)) != bundle.chunk_size:
+    cfg_chunk_size = as_finite_int(getattr(policy_cfg, "chunk_size", -1), "policy.chunk_size")
+    if cfg_chunk_size != bundle.chunk_size:
         raise ValueError(
-            f"policy.chunk_size={getattr(policy_cfg, 'chunk_size', None)} != "
+            f"policy.chunk_size={cfg_chunk_size} != "
             f"dataset chunk_size={bundle.chunk_size} (pi05_chunk_anchored_stats.json)."
         )
-    empty_cams = int(getattr(policy_cfg, "empty_cameras", 0))
+    empty_cams = as_finite_int(getattr(policy_cfg, "empty_cameras", 0), "policy.empty_cameras")
     if empty_cams != bundle.expected_empty_cameras:
         raise ValueError(
             f"policy.empty_cameras={empty_cams} mismatches dataset mode={bundle.mode!r} "
@@ -71,12 +70,13 @@ def patch_lerobot_train_for_scheme_a(
     da_seed: int = 2026,
 ) -> Iterator[None]:
     """在不改动上游 ``lerobot`` 源码的情况下，以作用域上下文为 ``lerobot_train`` 注入方案 A 钩子。"""
+    seed = as_finite_int(da_seed, "da_seed")
     from lerobot.scripts import lerobot_train
 
     orig_make_datasets = lerobot_train.make_train_eval_datasets
     orig_make_policy = lerobot_train.make_policy
     orig_save_checkpoint = lerobot_train.save_checkpoint
-    orig_update_last_checkpoint = getattr(lerobot_train, "update_last_checkpoint", None)
+    orig_update_last_checkpoint = lerobot_train.update_last_checkpoint
 
     def _wrapped_make_train_eval_datasets(cfg: Any):
         if cfg.dataset.root is None:
@@ -85,7 +85,7 @@ def patch_lerobot_train_for_scheme_a(
             )
         bundle = load_and_validate_scheme_a_metadata(
             cfg.dataset.root,
-            expected_chunk_size=int(cfg.policy.chunk_size),
+            expected_chunk_size=as_finite_int(cfg.policy.chunk_size, "policy.chunk_size"),
             domain_adapt_cfg=domain_adapt_cfg,
         )
         validate_train_pipeline_config(cfg, bundle)
@@ -98,7 +98,7 @@ def patch_lerobot_train_for_scheme_a(
             bundle,
             domain_adapt_cfg=domain_adapt_cfg,
             deterministic_eval=False,
-            da_seed=da_seed,
+            da_seed=seed,
         )
         wrapped_eval = (
             SchemeAChunkAnchoredDataset(
@@ -106,7 +106,7 @@ def patch_lerobot_train_for_scheme_a(
                 bundle,
                 domain_adapt_cfg=domain_adapt_cfg,
                 deterministic_eval=True,
-                da_seed=da_seed,
+                da_seed=seed,
             )
             if eval_ds is not None
             else None
@@ -136,48 +136,42 @@ def patch_lerobot_train_for_scheme_a(
             pol = orig_make_policy(cfg=cfg, ds_meta=ds_meta, **kwargs)
             if pre_path is not None and not is_resume:
                 verify_loaded_pretrained_weights(pol, pre_path)
+            install_expert_only_fast_forward(pol)
             return pol
 
         return load_policy_staggered(_load_and_verify)
 
+    def _write_metadata(checkpoint_dir: Path, *, ema_only: bool = False) -> None:
+        bundle = bundle_holder.get("bundle")
+        if bundle is not None and lerobot_train.is_main_process():
+            save_scheme_a_checkpoint_metadata(
+                checkpoint_dir, bundle, step=bundle_holder.get("last_step"),
+                domain_adapt_cfg=domain_adapt_cfg, ema_only=ema_only,
+            )
+
     def _wrapped_save_checkpoint(checkpoint_dir: Path, step: int, *args: Any, **kwargs: Any):
         res = orig_save_checkpoint(checkpoint_dir, step, *args, **kwargs)
         bundle_holder["last_step"] = step
-        bundle = bundle_holder.get("bundle")
-        if bundle is not None and lerobot_train.is_main_process():
-            save_scheme_a_checkpoint_metadata(
-                Path(checkpoint_dir),
-                bundle,
-                step=step,
-                domain_adapt_cfg=domain_adapt_cfg,
-            )
+        _write_metadata(Path(checkpoint_dir))
         return res
 
     def _wrapped_update_last_checkpoint(checkpoint_dir: Path, *args: Any, **kwargs: Any):
-        bundle = bundle_holder.get("bundle")
-        if bundle is not None and lerobot_train.is_main_process():
-            save_scheme_a_checkpoint_metadata(
-                Path(checkpoint_dir),
-                bundle,
-                step=bundle_holder.get("last_step"),
-                domain_adapt_cfg=domain_adapt_cfg,
-            )
-        assert orig_update_last_checkpoint is not None
+        # LeRobot 在 save_checkpoint 返回后才写 EMA 副本。
+        if (Path(checkpoint_dir) / CHECKPOINT_MODEL_SUBDIRS[1]).is_dir():
+            _write_metadata(Path(checkpoint_dir), ema_only=True)
         return orig_update_last_checkpoint(checkpoint_dir, *args, **kwargs)
 
     lerobot_train.make_train_eval_datasets = _wrapped_make_train_eval_datasets
     lerobot_train.make_policy = _wrapped_make_policy
     lerobot_train.save_checkpoint = _wrapped_save_checkpoint
-    if orig_update_last_checkpoint is not None:
-        lerobot_train.update_last_checkpoint = _wrapped_update_last_checkpoint
+    lerobot_train.update_last_checkpoint = _wrapped_update_last_checkpoint
     try:
         yield
     finally:
         lerobot_train.make_train_eval_datasets = orig_make_datasets
         lerobot_train.make_policy = orig_make_policy
         lerobot_train.save_checkpoint = orig_save_checkpoint
-        if orig_update_last_checkpoint is not None:
-            lerobot_train.update_last_checkpoint = orig_update_last_checkpoint
+        lerobot_train.update_last_checkpoint = orig_update_last_checkpoint
 
 
 __all__ = [

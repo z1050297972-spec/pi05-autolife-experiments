@@ -8,10 +8,11 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from se3_math import as_strict_bool
 from train.domain_adapt.config import AutolifeDomainAdaptConfig
 
 
-def _affine_crop_rotate_chw(
+def affine_crop_rotate_chw(
     img: torch.Tensor,
     *,
     scale: float,
@@ -31,6 +32,7 @@ def _affine_crop_rotate_chw(
     rad = math.radians(angle_deg)
     c, s = math.cos(rad), math.sin(rad)
 
+    # 归一化坐标非正方形时需以 aspect 校正旋转项，保证像素空间等距旋转无剪切畸变
     theta = torch.tensor(
         [
             [scale * c, -scale * s / aspect, tx],
@@ -53,9 +55,6 @@ def _affine_crop_rotate_chw(
     return warped
 
 
-affine_crop_rotate_chw = _affine_crop_rotate_chw
-
-
 def warp_head_camera_chw(
     img: torch.Tensor,
     cfg: AutolifeDomainAdaptConfig,
@@ -63,15 +62,19 @@ def warp_head_camera_chw(
     *,
     deterministic_eval: bool = False,
 ) -> torch.Tensor:
-    """对头部相机图像执行 65% 等效 FOV 对齐与小幅平移/滚转扰动。"""
+    """对头部相机图像执行等效 FOV 对齐与小幅平移/滚转扰动。"""
+    as_strict_bool(deterministic_eval, "deterministic_eval")
     if deterministic_eval:
-        scale, angle, tx, ty = 0.65, 0.0, 0.0, 0.0
+        # 旧宽视场预设使用 0.65 视场缩放；已过虚拟相机对齐的近 1.0 预设取区间中点
+        mid_scale = 0.5 * (cfg.head_scale_range[0] + cfg.head_scale_range[1])
+        scale = mid_scale if mid_scale >= 0.85 else 0.65
+        angle, tx, ty = 0.0, 0.0, 0.0
     else:
         scale = float(rng.uniform(*cfg.head_scale_range))
         angle = float(rng.uniform(-cfg.head_rot_deg, cfg.head_rot_deg))
         tx = float(rng.uniform(-cfg.head_shift_xy[0], cfg.head_shift_xy[0]))
         ty = float(rng.uniform(-cfg.head_shift_xy[1], cfg.head_shift_xy[1]))
-    return _affine_crop_rotate_chw(img, scale=scale, angle_deg=angle, tx=tx, ty=ty)
+    return affine_crop_rotate_chw(img, scale=scale, angle_deg=angle, tx=tx, ty=ty)
 
 
 def warp_wrist_camera_chw(
@@ -82,20 +85,27 @@ def warp_wrist_camera_chw(
     deterministic_eval: bool = False,
 ) -> torch.Tensor:
     """对腕部相机图像执行等效 FOV 放大、垂直平移与地平线滚转仿射变换。"""
+    as_strict_bool(deterministic_eval, "deterministic_eval")
     if deterministic_eval:
+        # 旧预设施加 0.06 垂直偏置；虚拟相机预设已对齐 z=0 故置 0.0
         scale = 0.5 * (cfg.wrist_scale_range[0] + cfg.wrist_scale_range[1])
-        angle, tx, ty = 0.0, 0.0, 0.06
+        angle, tx, ty = 0.0, 0.0, (0.0 if scale >= 0.85 else 0.06)
     else:
         scale = float(rng.uniform(*cfg.wrist_scale_range))
         angle = float(rng.uniform(-cfg.wrist_rot_deg, cfg.wrist_rot_deg))
-        max_shift = max(0.0, 1.0 - scale - 0.02)
-        tx = float(np.clip(rng.uniform(-cfg.wrist_shift_x, cfg.wrist_shift_x), -max_shift, max_shift))
-        ty = float(np.clip(rng.uniform(*cfg.wrist_shift_y_range), -max_shift, max_shift))
-    return _affine_crop_rotate_chw(img, scale=scale, angle_deg=angle, tx=tx, ty=ty)
+        raw_tx = float(rng.uniform(-cfg.wrist_shift_x, cfg.wrist_shift_x))
+        raw_ty = float(rng.uniform(*cfg.wrist_shift_y_range))
+        if 0.5 * (cfg.wrist_scale_range[0] + cfg.wrist_scale_range[1]) < 0.85:
+            # 旧宽视场裁剪预设预留 0.02 归一化余量，防止裁剪框越出原图边界
+            max_shift = max(0.0, 1.0 - scale - 0.02)
+            tx = float(np.clip(raw_tx, -max_shift, max_shift))
+            ty = float(np.clip(raw_ty, -max_shift, max_shift))
+        else:
+            tx, ty = raw_tx, raw_ty
+    return affine_crop_rotate_chw(img, scale=scale, angle_deg=angle, tx=tx, ty=ty)
 
 
 __all__ = [
-    "_affine_crop_rotate_chw",
     "affine_crop_rotate_chw",
     "warp_head_camera_chw",
     "warp_wrist_camera_chw",

@@ -1,6 +1,6 @@
-"""三道实测物理运动熔断判定器（契约 C1）：
+"""三道实测物理运动熔断判定器：
 
-1. 末端实测线速度 / 角速度超速及姿态跳变 / 冻结时间戳位移突变熔断；
+1. 末端实测线速度 / 角速度超速、姿态测地跳变与冻结时间戳位移突变熔断；
 2. 活动臂 7 轴关节零空间甩肘熔断（度制单拍跳变与角速度）；
 3. 闭环连续追踪误差 / 顶撞堵转熔断。
 """
@@ -12,9 +12,10 @@ from typing import Mapping
 
 import numpy as np
 
+from embodiment_specs import ArmSide, VALID_ARM_SIDES
 from se3_math.quaternion import quat_geodesic_angle_deg
 
-from robot_safety.safety_types import ArmSide, RobotObservation, SafetyConfig, VALID_ARM_SIDES
+from robot_safety.safety_types import RobotObservation, SafetyConfig
 
 
 class KinematicFuseMonitor:
@@ -55,7 +56,6 @@ class KinematicFuseMonitor:
         last_step_r: Mapping[ArmSide, float],
         check_tracking_stall: bool = False,
     ) -> str | None:
-        """执行三道实测物理熔断检查；触发则返回熔断原因文本，安全返回 ``None``。"""
         t_s = (
             float(obs.source_eef_ts_s)
             if obs.source_eef_ts_s is not None
@@ -136,6 +136,10 @@ class KinematicFuseMonitor:
         last_step_p: Mapping[ArmSide, float],
         last_step_r: Mapping[ArmSide, float],
     ) -> str | None:
+        assert cfg.tracking_stall_pos_err_m is not None
+        assert cfg.tracking_stall_rot_err_deg is not None
+        assert cfg.tracking_stall_min_progress_m is not None
+        assert cfg.tracking_stall_min_progress_deg is not None
         csp, csr = float(cfg.tracking_stall_pos_err_m), float(cfg.tracking_stall_rot_err_deg)
         mp, mr = float(cfg.tracking_stall_min_progress_m), float(cfg.tracking_stall_min_progress_deg)
         for side in cfg.active_arms:
@@ -144,14 +148,16 @@ class KinematicFuseMonitor:
             cp, cq = obs.get_arm_pose(side)
             ep = float(np.linalg.norm(last_pos[side] - cp))
             er = quat_geodesic_angle_deg(last_quat[side], cq)
-            cdp, cdr = last_step_p.get(side, cfg.max_step_m), last_step_r.get(side, cfg.max_rot_deg)
+            cdp = last_step_p.get(side, cfg.max_step_m)
+            cdr = last_step_r.get(side, cfg.max_rot_deg)
             plim = min(csp, 0.8 * cdp) if (cdp >= 0.009 and csp <= 0.015) else csp
             rlim = min(csr, 0.8 * cdr) if (cdr >= 3.0 and csr <= 5.0) else csr
             if ep > plim or er > rlim:
                 sp_prog, sr_prog = cdp - ep, cdr - er
                 op, oq = self._stall_orig_p[side], self._stall_orig_q[side]
                 if op is None or oq is None:
-                    ok_p, ok_r = (ep <= plim or sp_prog >= mp), (er <= rlim or sr_prog >= mr)
+                    ok_p = ep <= plim or sp_prog >= mp
+                    ok_r = er <= rlim or sr_prog >= mr
                 else:
                     np_prog = float(np.linalg.norm(last_pos[side] - op)) - ep
                     nr_prog = quat_geodesic_angle_deg(last_quat[side], oq) - er

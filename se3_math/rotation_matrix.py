@@ -1,4 +1,4 @@
-"""SO(3) 旋转矩阵校验、正交度诊断与测地夹角原语（纯 NumPy）。"""
+"""SO(3) 旋转矩阵校验、SVD 最近正交投影、正交度诊断、测地夹角与测地插值原语（纯 NumPy）。"""
 
 from __future__ import annotations
 
@@ -7,18 +7,13 @@ from typing import Any
 
 import numpy as np
 
-from se3_math.validators import as_finite_float, as_float_array, reject_booleans
+from se3_math.axis_angle import axis_angle_to_rotmat, rotmat_to_rotvec
+from se3_math.validators import as_finite_float, as_float_array, as_real_numeric_array, as_strict_bool
 
 
 def validate_rotation_matrix(R: Any, *, atol: float = 1e-5) -> np.ndarray:
-    """校验 3x3 右手正交旋转矩阵 SO(3)，返回 float64 副本。
-
-    先拒绝布尔/非实数/MaskedArray/非 ``(3, 3)``/非有限值，再校验
-    ``max|R^T R - I| <= atol`` 且 ``|det(R) - 1| <= atol``。
-    """
-    tol = as_finite_float(atol, "atol")
-    if tol < 0.0:
-        raise ValueError(f"atol must be >= 0, got {tol}.")
+    """校验 ``3x3`` 右手正交旋转矩阵 ``SO(3)``，返回 ``float64`` 副本。"""
+    tol = as_finite_float(atol, "atol", min_val=0.0)
     arr = as_float_array(R, (3, 3), "rotation matrix R")
     ortho_err = float(np.max(np.abs(arr.T @ arr - np.eye(3))))
     if ortho_err > tol:
@@ -27,6 +22,15 @@ def validate_rotation_matrix(R: Any, *, atol: float = 1e-5) -> np.ndarray:
     if abs(det - 1.0) > tol:
         raise ValueError(f"Matrix determinant must be +1 (proper rotation), got det = {det:.6f}.")
     return arr
+
+
+def project_to_so3(mat: Any) -> np.ndarray:
+    """用 SVD 将有限 ``3x3`` 实矩阵投影至 Frobenius 范数最近的右手正交矩阵 ``SO(3)``（``det = +1``）。"""
+    m = as_float_array(mat, (3, 3), "mat")
+    u, _, vt = np.linalg.svd(m)
+    sign = 1.0 if float(np.linalg.det(u @ vt)) >= 0.0 else -1.0
+    projected = u @ np.diag([1.0, 1.0, sign]) @ vt
+    return validate_rotation_matrix(projected)
 
 
 def so3_orthogonality_metrics(R: Any) -> dict[str, float]:
@@ -41,7 +45,7 @@ def so3_orthogonality_metrics(R: Any) -> dict[str, float]:
 
 
 def geodesic_angle_deg_unchecked(R_a: np.ndarray, R_b: np.ndarray) -> float:
-    """内部高速 SO(3) 测地角（度，调用方已确保输入属于合法 SO(3)）。"""
+    """免校验高速 ``SO(3)`` 测地角（度，调用方须确保输入属于合法 ``SO(3)``）。"""
     R_err = R_a.T @ R_b
     sin_vec = 0.5 * np.array(
         [R_err[2, 1] - R_err[1, 2], R_err[0, 2] - R_err[2, 0], R_err[1, 0] - R_err[0, 1]],
@@ -52,30 +56,22 @@ def geodesic_angle_deg_unchecked(R_a: np.ndarray, R_b: np.ndarray) -> float:
     return math.degrees(math.atan2(sin_theta, cos_theta))
 
 
-def geodesic_angle_deg(R_a: np.ndarray, R_b: np.ndarray) -> float:
-    """两旋转矩阵间的 SO(3) 测地角（度），atan2 形式在 0° / 180° 附近保持满精度。"""
+def geodesic_angle_deg(R_a: Any, R_b: Any) -> float:
+    """两旋转矩阵间的 ``SO(3)`` 测地角（度），采用 ``atan2`` 在 ``0° / 180°`` 附近保持满精度。"""
     Ra = validate_rotation_matrix(R_a)
     Rb = validate_rotation_matrix(R_b)
     return geodesic_angle_deg_unchecked(Ra, Rb)
 
 
 def _as_rotmat_batch(obj: Any, name: str) -> np.ndarray:
-    if isinstance(obj, np.ma.MaskedArray):
-        raise ValueError(f"{name} must not be a MaskedArray.")
-    reject_booleans(obj, name)
-    raw = obj if isinstance(obj, np.ndarray) else np.asarray(obj)
-    if raw.dtype == np.bool_ or raw.dtype.kind not in ("i", "u", "f"):
-        raise ValueError(f"{name} must have real numeric dtype, got {raw.dtype}.")
-    if raw.ndim < 2 or raw.shape[-2:] != (3, 3):
-        raise ValueError(f"{name} must have trailing shape (..., 3, 3), got {raw.shape}.")
-    arr = raw.astype(np.float64, copy=False)
-    if not np.all(np.isfinite(arr)):
-        raise ValueError(f"{name} contains non-finite values.")
+    arr = as_real_numeric_array(obj, name, dtype=np.float64, copy=False)
+    if arr.ndim < 2 or arr.shape[-2:] != (3, 3):
+        raise ValueError(f"{name} must have trailing shape (..., 3, 3), got {arr.shape}.")
     return arr
 
 
-def geodesic_angle_deg_batch(R_a: np.ndarray, R_b: np.ndarray) -> np.ndarray:
-    """批量 SO(3) 测地角（度），输入形状 ``(..., 3, 3)``，采用 atan2 保持 0°/180° 满精度。"""
+def geodesic_angle_deg_batch(R_a: Any, R_b: Any) -> np.ndarray:
+    """批量 ``SO(3)`` 测地角（度），输入形状 ``(..., 3, 3)``。"""
     Ra = _as_rotmat_batch(R_a, "R_a")
     Rb = _as_rotmat_batch(R_b, "R_b")
     R_rel = np.matmul(np.swapaxes(Ra, -1, -2), Rb)
@@ -87,10 +83,31 @@ def geodesic_angle_deg_batch(R_a: np.ndarray, R_b: np.ndarray) -> np.ndarray:
     return np.degrees(np.arctan2(sin_theta, cos_theta))
 
 
+def slerp_rotmat(
+    R0: Any,
+    R1: Any,
+    alpha: float,
+    *,
+    canonicalize_pi_axis: bool = False,
+) -> np.ndarray:
+    """在 ``SO(3)`` 上沿最短测地线由 ``R0`` 向 ``R1`` 插值旋转矩阵。"""
+    as_strict_bool(canonicalize_pi_axis, "canonicalize_pi_axis")
+    R0_v = validate_rotation_matrix(R0)
+    R1_v = validate_rotation_matrix(R1)
+    a = as_finite_float(alpha, "alpha")
+    rvec = rotmat_to_rotvec(R0_v.T @ R1_v, canonicalize_pi_axis=canonicalize_pi_axis)
+    angle = float(np.linalg.norm(rvec))
+    if angle < 1e-12:
+        return R0_v.copy()
+    return R0_v @ axis_angle_to_rotmat(rvec / angle, angle * a)
+
+
 __all__ = [
     "geodesic_angle_deg",
     "geodesic_angle_deg_batch",
     "geodesic_angle_deg_unchecked",
+    "project_to_so3",
+    "slerp_rotmat",
     "so3_orthogonality_metrics",
     "validate_rotation_matrix",
 ]

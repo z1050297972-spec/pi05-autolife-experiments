@@ -1,4 +1,4 @@
-"""ROS 2 与 Mock 机器人后端聚合门面（向后兼容 ``ros2_bridge`` 导入路径）。"""
+"""ROS 2 与 Mock 机器人后端聚合门面。"""
 
 from __future__ import annotations
 

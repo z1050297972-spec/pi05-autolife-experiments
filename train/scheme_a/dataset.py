@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 import os
 import time
-from typing import Any, Mapping
+from typing import Any
 
 import numpy as np
 import torch
 
-from relative_pose.chunk_composition import compose_step_deltas_to_chunk_anchored
+from gripper_mapping import DEFAULT_PIKA_MAX_OPEN_M
+from policy_contract import compose_step_deltas_to_chunk_anchored
+from se3_math import (
+    as_finite_float,
+    as_finite_int,
+    as_positive_int,
+    as_real_numeric_array,
+    as_strict_bool,
+)
 from train.domain_adapt import (
     AutolifeDomainAdaptConfig,
     apply_autolife_domain_adapt_sample,
 )
-from train.scheme_a.metadata import SchemeAMetadataBundle
+from train.scheme_a.metadata import SchemeAMetadataBundle, effective_domain_adapt_config
 
 _LOGGER = logging.getLogger("train.pi05_scheme_a")
 
@@ -27,6 +36,7 @@ def inject_chunk_anchored_stats(
     state_parity_atol: float = 1e-4,
 ) -> None:
     """将 ``dataset.meta.stats['action']``（及 ``observation.state``）替换为方案 A 块锚定统计量。"""
+    tol = as_finite_float(state_parity_atol, "state_parity_atol", min_val=0.0)
     if getattr(dataset_meta, "stats", None) is None:
         dataset_meta.stats = {}
     existing_state = dataset_meta.stats.get("observation.state")
@@ -42,7 +52,7 @@ def inject_chunk_anchored_stats(
                     )
                 )
             )
-            if diff > state_parity_atol:
+            if diff > tol:
                 _LOGGER.warning(
                     "observation.state.%s differs between stats.json and pi05_chunk_anchored_stats.json "
                     "(max_abs_diff=%.3e); overriding with pi05_chunk_anchored_stats.json.",
@@ -59,30 +69,34 @@ def compose_step_delta_tensor_to_chunk_anchored(
     step_actions: Any,
     *,
     expected_chunk_size: int | None = None,
+    max_open_m: float = DEFAULT_PIKA_MAX_OPEN_M,
 ) -> Any:
     """将单个 ``(H, 20)`` 或批量 ``(B, H, 20)`` 单步增量张量在 SE(3) 上实时连乘为块锚定增量。"""
     is_tensor = isinstance(step_actions, torch.Tensor)
     if is_tensor:
         orig_device = step_actions.device
         orig_dtype = step_actions.dtype
-        arr = step_actions.detach().cpu().numpy()
+        raw_arr: Any = step_actions.detach().cpu().numpy()
     else:
         orig_device = None
         orig_dtype = None
-        arr = np.asarray(step_actions)
+        raw_arr = step_actions
 
+    arr = as_real_numeric_array(raw_arr, "step_actions", dtype=None)
     if arr.ndim not in (2, 3) or arr.shape[-1] != 20:
         raise ValueError(
             f"Scheme A expects 2D (H, 20) or 3D (B, H, 20) action step_deltas, got shape {arr.shape}."
         )
-    if expected_chunk_size is not None and arr.shape[-2] != int(expected_chunk_size):
-        raise ValueError(
-            f"Action chunk length {arr.shape[-2]} != expected_chunk_size {expected_chunk_size}."
-        )
-    if not np.all(np.isfinite(arr)):
-        raise ValueError("Non-finite values found in action step_deltas before SE(3) composition.")
+    if expected_chunk_size is not None:
+        chunk_len = as_positive_int(expected_chunk_size, "expected_chunk_size")
+        if arr.shape[-2] != chunk_len:
+            raise ValueError(
+                f"Action chunk length {arr.shape[-2]} != expected_chunk_size {chunk_len}."
+            )
 
-    composed = compose_step_deltas_to_chunk_anchored(arr, clip_gripper=False).astype(np.float32, copy=False)
+    composed = compose_step_deltas_to_chunk_anchored(
+        arr, clip_gripper=False, max_open_m=max_open_m
+    ).astype(np.float32, copy=False)
     if not is_tensor:
         return composed
     out = torch.from_numpy(np.ascontiguousarray(composed))
@@ -109,9 +123,9 @@ class SchemeAChunkAnchoredDataset:
         self.base_dataset = base_dataset
         self.bundle = bundle
         self.action_key = action_key
-        self.domain_adapt_cfg = domain_adapt_cfg
-        self.deterministic_eval = bool(deterministic_eval)
-        self.da_seed = int(da_seed)
+        self.domain_adapt_cfg = effective_domain_adapt_config(bundle, domain_adapt_cfg)
+        self.deterministic_eval = as_strict_bool(deterministic_eval, "deterministic_eval")
+        self.da_seed = as_finite_int(da_seed, "da_seed")
         self._worker_rng: np.random.Generator | None = None
         self._worker_rng_pid: int | None = None
         if hasattr(base_dataset, "meta"):
@@ -140,6 +154,7 @@ class SchemeAChunkAnchoredDataset:
         composed = compose_step_delta_tensor_to_chunk_anchored(
             item[self.action_key],
             expected_chunk_size=self.bundle.chunk_size,
+            max_open_m=self.bundle.gripper_max_open_m,
         )
         out = dict(item)
         out[self.action_key] = composed
@@ -150,10 +165,12 @@ class SchemeAChunkAnchoredDataset:
                 rng=None if self.deterministic_eval else self._get_rng(),
                 deterministic_eval=self.deterministic_eval,
                 mode=self.bundle.mode,
+                state_format=self.bundle.expected_state_format,
             )
         return out
 
     def __getattr__(self, name: str) -> Any:
+        # 禁止代理 dunder 特殊方法，防止 pickle / deepcopy 在 __init__ 完成前陷入递归
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
         base = self.__dict__.get("base_dataset")

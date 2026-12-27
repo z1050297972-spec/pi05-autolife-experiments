@@ -13,9 +13,8 @@ from typing import Any
 
 import numpy as np
 
-from relative_pose.inter_hand_state import IDENTITY_POSE9D_F32
-from se3_math.rot6d import rot6d_col_major_to_rotmat_batch
-from se3_math.rotation_matrix import geodesic_angle_deg_batch
+from policy_contract import IDENTITY_POSE9D_F32
+from se3_math import geodesic_angle_deg_batch, rot6d_col_major_to_rotmat_batch
 
 
 def _inter_hand_closure_errors(

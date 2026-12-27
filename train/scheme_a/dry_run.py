@@ -7,29 +7,23 @@ from typing import Any
 
 import numpy as np
 
-from se3_math.rot6d import rot6d_col_major_to_rotmat
-from se3_math.rotation_matrix import so3_orthogonality_metrics
+from policy_contract import ARM_OFFSETS, validate_chunk_anchored_sample
+from se3_math import as_positive_int, as_real_numeric_array
+from train import DEFAULT_PI05_BASE_SNAPSHOT
 from train.domain_adapt import AutolifeDomainAdaptConfig
 from train.scheme_a.dataset import SchemeAChunkAnchoredDataset
 from train.scheme_a.feature_reset import reset_stale_pretrained_input_features_if_needed
 from train.scheme_a.metadata import SchemeAMetadataBundle, load_and_validate_scheme_a_metadata
 
-DEFAULT_PI05_BASE_SNAPSHOT = Path(
-    "/home/shawn/.cache/huggingface/hub/models--lerobot--pi05_base/snapshots/"
-    "22c30e5b34f9e7ab738b1b34fc2fc5ecfe2d28f0"
-)
-
 
 def _independent_se3_chain_reference(step_chunk: np.ndarray) -> np.ndarray:
-    """独立 4x4 齐次矩阵逐帧右乘参考实现（不调用 relative_pose.chunk_composition，消除同源假绿）。"""
-    arr = np.asarray(step_chunk, dtype=np.float64)
-    if arr.ndim != 2 or arr.shape[0] < 1 or arr.shape[1] != 20:
+    """独立 4x4 齐次矩阵逐帧右乘参考实现（不调用 policy_contract / relative_pose 连乘，消除同源假绿）。"""
+    arr = as_real_numeric_array(step_chunk, "step_chunk", ndim=2, dtype=np.float64, copy=True)
+    if arr.shape[0] < 1 or arr.shape[1] != 20:
         raise ValueError(f"Expected 2D (K>=1, 20) step_chunk, got shape={arr.shape}")
-    if not np.all(np.isfinite(arr)):
-        raise ValueError("step_chunk contains non-finite values.")
 
     out = np.empty_like(arr, dtype=np.float64)
-    for offset in (0, 10):
+    for offset in ARM_OFFSETS:
         T_cum = np.eye(4, dtype=np.float64)
         for k in range(arr.shape[0]):
             row = arr[k]
@@ -82,41 +76,11 @@ def _verify_dataset_samples(
         comp_item = wrapped[idx]
         comp_np = comp_item[action_key].detach().cpu().numpy()
         ref_np = _independent_se3_chain_reference(raw_item[action_key].detach().cpu().numpy())
-        parity_err = float(np.max(np.abs(comp_np - ref_np)))
-        if parity_err > 1e-6:
-            raise AssertionError(f"Sample {idx} compose parity error {parity_err} > 1e-6")
-
         pad_mask = comp_item.get("action_is_pad")
-        tail_hold_err = 0.0
-        n_padded = 0
-        if pad_mask is not None:
-            pad_np = pad_mask.detach().cpu().numpy().astype(bool)
-            n_padded = int(pad_np.sum())
-            if n_padded >= 2:
-                pad_actions = comp_np[pad_np]
-                tail_hold_err = float(np.max(np.abs(pad_actions - pad_actions[0:1])))
-                if tail_hold_err > 1e-5:
-                    raise AssertionError(f"Tail-padded chunk drifted by {tail_hold_err}")
-
-        max_ortho_err = 0.0
-        for step_k in (0, bundle.chunk_size // 2, bundle.chunk_size - 1):
-            for offset in (3, 13):
-                R = rot6d_col_major_to_rotmat(comp_np[step_k, offset : offset + 6])
-                m = so3_orthogonality_metrics(R)
-                max_ortho_err = max(max_ortho_err, float(m["orthogonality_fro_err"]))
-
-        sample_reports.append(
-            {
-                "index": idx,
-                "action_shape": list(comp_np.shape),
-                "n_padded": n_padded,
-                "compose_parity_err": parity_err,
-                "tail_hold_err": tail_hold_err,
-                "max_so3_ortho_err": max_ortho_err,
-                "action_min": round(float(comp_np.min()), 6),
-                "action_max": round(float(comp_np.max()), 6),
-            }
-        )
+        sample_reports.append(validate_chunk_anchored_sample(
+            comp_np, ref_np, index=idx, chunk_size=bundle.chunk_size,
+            pad_mask=None if pad_mask is None else pad_mask.detach().cpu().numpy(),
+        ))
     return sample_reports
 
 
@@ -157,7 +121,12 @@ def _build_dry_run_pi05_config(
 
 
 def _verify_processor_roundtrip(
-    wrapped: SchemeAChunkAnchoredDataset, pi_cfg: Any, resolved_pre: str | None, *, obs_state_key: str, action_key: str
+    wrapped: SchemeAChunkAnchoredDataset,
+    pi_cfg: Any,
+    resolved_pre: str | None,
+    *,
+    obs_state_key: str,
+    action_key: str,
 ) -> tuple[dict[str, Any], float]:
     import torch
     from lerobot.policies.factory import make_pre_post_processors
@@ -179,8 +148,11 @@ def _verify_processor_roundtrip(
         },
     }
     pre, post = make_pre_post_processors(
-        policy_cfg=pi_cfg, pretrained_path=resolved_pre, dataset_stats=wrapped.meta.stats,
-        preprocessor_overrides=pre_overrides, postprocessor_overrides=post_overrides,
+        policy_cfg=pi_cfg,
+        pretrained_path=resolved_pre,
+        dataset_stats=wrapped.meta.stats,
+        preprocessor_overrides=pre_overrides,
+        postprocessor_overrides=post_overrides,
     )
 
     sample0 = wrapped[0]
@@ -212,8 +184,9 @@ def run_dry_run_check(
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
     from lerobot.utils.constants import ACTION, OBS_STATE
 
+    valid_chunk_size = as_positive_int(chunk_size, "chunk_size")
     bundle = load_and_validate_scheme_a_metadata(
-        dataset_root, expected_chunk_size=chunk_size, domain_adapt_cfg=domain_adapt_cfg
+        dataset_root, expected_chunk_size=valid_chunk_size, domain_adapt_cfg=domain_adapt_cfg
     )
     base_ds = LeRobotDataset(
         repo_id or f"local/{bundle.dataset_root.name}",
@@ -241,8 +214,14 @@ def run_dry_run_check(
         "pretrained_processor_source": resolved_pre or "from_config",
         "policy_input_state_shape": list(pi_cfg.input_features[OBS_STATE].shape),
         "policy_output_action_shape": list(pi_cfg.output_features[ACTION].shape),
-        "norm_state_range": [round(float(proc[OBS_STATE].min().item()), 4), round(float(proc[OBS_STATE].max().item()), 4)],
-        "norm_action_range": [round(float(proc[ACTION].min().item()), 4), round(float(proc[ACTION].max().item()), 4)],
+        "norm_state_range": [
+            round(float(proc[OBS_STATE].min().item()), 4),
+            round(float(proc[OBS_STATE].max().item()), 4),
+        ],
+        "norm_action_range": [
+            round(float(proc[ACTION].min().item()), 4),
+            round(float(proc[ACTION].max().item()), 4),
+        ],
         "unnormalize_max_abs_err": roundtrip_err,
         "samples": sample_reports,
     }

@@ -1,0 +1,49 @@
+# ==============================================================================
+# AutoLife 310 工作空间、仿真碰撞与 ROS 2 安全参数
+#
+# 说明：
+# - 归属模块：robot_posture/（单向复用 config/virtual_camera.yaml 与 config/gripper_mapping.yaml）
+# - 仅面向部署前初始位姿准备与实机探针对账，与运行时推理客户端严格解耦。
+# ==============================================================================
+
+autolife:
+  kinematics:
+    model_urdf_path: "assets/autolife_s2_urdf/descriptions/urdfs/robot_v2_2.urdf"
+    real_ground_z_offset_m: 0.0
+    joint_limits_deg:
+      Joint_Ankle: [-80.0, 80.0]
+      Joint_Knee: [0.0, 148.0]
+      Joint_Waist_Pitch: [-75.0, 140.0]
+      Joint_Waist_Yaw: [-90.0, 90.0]
+      Joint_Neck_Roll: [-19.0, 19.0]
+      Joint_Neck_Pitch_real: [-46.8, 29.5]
+      Joint_Neck_Pitch_model: [-44.5, 29.5]
+      Joint_Neck_Yaw: [-58.0, 58.0]
+    workspace_bounds_m:
+      ws_min_m: [0.15, -0.60, 0.45]
+      ws_max_m: [0.70, 0.60, 1.30]
+      min_bimanual_tip_sep_m: 0.025
+
+initial_posture_solver:
+  table_height_m: 0.76
+  table_front_x_m: 0.30
+  table_depth_m: 0.84
+  table_width_m: 1.20
+  table_thickness_m: 0.03
+  min_elbow_table_clearance_m: 0.05
+  elbow_link_radius_m: 0.080
+  min_elbow_torso_lateral_y_m: 0.18
+  max_elbow_bend_deg: 125.0
+  knee_front_radius_m: 0.065
+  model_arm_rest_deg:
+    left: [-15.0, -5.0, 30.0, 90.0, 0.0, -15.0, 0.0]
+    right: [15.0, 5.0, -30.0, -90.0, 0.0, 15.0, 0.0]
+  ros2:
+    node_id: "0_310"
+    hz: 20.0
+    max_steps: 160
+    max_step_m: 0.015
+    max_rot_deg: 3.0
+    pos_tol_m: 0.010
+    rot_tol_deg: 2.0
+    gripper_tol_01: 0.04

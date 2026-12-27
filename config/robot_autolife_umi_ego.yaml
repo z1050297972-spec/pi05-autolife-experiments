@@ -1,0 +1,103 @@
+# =============================================================================
+# AutoLife 310 机器人端 π0.5 同步滚动推理超参数配置（UMI + Ego 双臂交接任务）
+# 运行位置：AutoLife 310 工控机（零 torch / lerobot / pickle 依赖）
+# 启动示例：
+#   /home/ubuntu/miniconda3/envs/robot_env/bin/python \
+#     inference/robot/client.py \
+#     --config config/robot_autolife_umi_ego.yaml \
+#     --mode dry_run
+# 渐进式上机：--mode dry_run  ->  --mode step_confirm  ->  --mode closed_loop_safe
+# （任意命令行参数均会覆盖本文件中的同名配置项）
+# =============================================================================
+
+connection:
+  # SSH 反向隧道填 http://127.0.0.1:8080；同 Wi-Fi 直连填 http://<工作站IP>:8080
+  server_url: "http://127.0.0.1:8080"
+  # raw_rgb224（无损 ~452 KB，首选）或 jpeg_q90（<60 KB，Wi-Fi 波动时备用）
+  image_encoding: "raw_rgb224"
+  connect_timeout_s: 1.5
+  read_timeout_s: 3.0
+  health_timeout_s: 1.0
+  max_consecutive_timeouts: 1
+  # 实机后台 /health 心跳间隔（秒）；dry_run 时可在命令行传 0.0
+  heartbeat_interval_s: 0.5
+
+rollout:
+  # 必须与 48 集训练集 meta/tasks.parquet 中的英文提示词一字不差
+  task: "pick up the bottle with the left hand, pass it to the right hand, and place it on the table"
+  # 默认影子模式，确认日志无误后再通过命令行逐级切 step_confirm / closed_loop_safe
+  mode: "dry_run"
+  # 滚动推理总 chunk 次数（<=0 表示持续运行直到 Ctrl-C）
+  steps: 40
+  # [核心控制超参] 每个 50 步 chunk 实际执行步数后重新拍照推理：
+  #   - 10：默认平衡值（在 10 Hz 下每 1.0s 重新视觉闭环一次）
+  #   - 6~8：空中交接阶段视觉纠偏更密，精度更高
+  #   - 12~15：动作更连贯、停顿更少，但开环漂移略增
+  k_exec: 8
+  # [核心控制超参] 下发控制频率（Hz）：
+  #   - 10.0：首飞安全倍速（相对 30 Hz 演示为 1/3 慢速）
+  #   - 跑稳后可渐进提到 15.0 ~ 20.0（注意同步核对 Stage 5 速度熔断上限）
+  hz: 10.0
+  # 每个 closed_loop_safe chunk 执行完后等待底层伺服停稳的时间（秒），消除 310 ~350ms 滞后导致的跨块锚点回扯
+  post_chunk_settle_s: 0.45
+  # 方案 B 三相机默认双爪相对 20D 状态（left=I_4+g_L, right=inv(T_El)@T_Er+g_R；保留三路 RGB，零头部 FK / 零 pika_h）；
+  # 旧版头摄系权重选 canonical_c_e_star_20d，按首帧双腕位姿自锚定的权重选 canonical_init_e_star_20d。
+  state_format: "canonical_inter_hand_e_star_20d"
+  # Stage 2.3 标定的规范指尖参考点
+  gripper_reference: "pad_bbox_center"
+  # 头摄外参预设：真机默认 live_ba（消除 URDF CAD 48.96mm D435i 横向偏置；开启 virtual_camera 时自动切至 virtual_c_star）
+  head_extrinsic_preset: "live_ba"
+  # 可选：自定义配置目录或标定 YAML 路径（null 使用内置 config/virtual_camera.yaml 与 config/gripper_mapping.yaml）
+  embodiment_config: null
+  # 双臂协同任务必须同时激活左右臂
+  active_arms:
+    - "left"
+    - "right"
+  allow_state_format_mismatch: false
+  # 仅未微调 base_uncalibrated_test 模式使用（canonical_e_star_20d 忽略此项）
+  test_scale_m: 0.01
+
+safety:
+  # 用训练分位数检查首帧实测状态，偏差超限时拒绝启动。
+  strict_init_state: true
+  init_state_ood_limit: 1.15
+  # 单步限幅（严守原厂 50mm 硬限内）
+  max_step_m: 0.015
+  max_rot_deg: 5.0
+  max_gripper_step_01: 0.15
+  # 双臂交接手腕法兰安全盒（X_min=0.06 严守原厂 0.05 底线，同时放行交接段指尖在 X>=0.29 的自然姿态）
+  ws_min_m: [0.06, -0.60, 0.45]
+  ws_max_m: [0.70, 0.60, 1.30]
+  # 310 实验台实测高度 0.76 m：同步保护手腕（Z>=0.81m）与远端指尖外沿（Z>=0.76m）不扎桌
+  table_height_m: 0.76
+  obs_timeout_s: 1.0
+  # Stage 5 看门狗超时：留足 Wi-Fi RTT + 3090 推理余量（> read_timeout_s）
+  command_timeout_s: 4.0
+  # 单 chunk 锚点观测最大有效期（step_confirm 人工慢速确认时可在命令行调大如 15.0）
+  anchor_max_age_s: 5.0
+  # 真机强制使用真实 stage_5 安全围栏，禁止回退 stub
+  require_real_stage5: true
+  # 适配 AutoLife 310 实机 10~15Hz 伺服动态滞后（实测静差 6~14mm、350ms 响应滞后），避免误触发 Tracking Stall E-Stop
+  tracking_stall_pos_err_m: 0.035
+  tracking_stall_rot_err_deg: 8.0
+  max_consecutive_tracking_stall: 15
+
+camera:
+  max_frame_age_ms: 250.0
+  max_camera_skew_ms: 100.0
+  # 是否通过 virtual_camera.VirtualCameraRig 统一三路虚拟相机内参/姿态后再缩放至 224x224（旧 domain_adapt 权重设 false，新虚拟相机权重设 true）
+  virtual_camera: true
+  void_cog_root: null
+
+robot:
+  # null = 自动解析 0_310（或环境变量 AUTOLIFE_NODE_ID）
+  node_id: null
+  # 实机有实时 /eef_pose head_pose 时无需填写，仅离线调试备用
+  neck_deg_fallback: null
+  leg_waist_deg_fallback: null
+
+logging:
+  save_frames: true
+  # null = 自动落盘到 inference/rollouts/<timestamp>_<mode>/
+  log_dir: null
+  log_level: "INFO"

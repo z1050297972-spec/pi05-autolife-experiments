@@ -1,19 +1,5 @@
 #!/usr/bin/env python3
-"""方案 A π0.5 微调训练 CLI 入口（对齐 20D 块锚定 SE(3) 契约与 LeRobot 0.6.2）。
-
-实现位于 ``train/scheme_a/`` 与 ``train/domain_adapt/``：
-- 元数据校验：``train.scheme_a.metadata``
-- 在线 SE(3) 块锚定连乘与统计量注入：``train.scheme_a.dataset``
-- 32D 特征重置 / 权重防静默校验 / checkpoint 双目录落盘 / ``lerobot_train`` 钩子：
-  ``train.scheme_a.{feature_reset,pretrained_loader,checkpoint_meta,lerobot_patch}``
-- 零 GPU 预检：``train.scheme_a.dry_run``
-- 跨本体光学/外观/SE(3) 状态域适应：``train.domain_adapt``
-
-用法::
-
-    python train/train_pi05_scheme_a.py --dry-run-check --dataset-root /path/to/lerobot_pi05
-    python train/train_pi05_scheme_a.py --dataset.repo_id=local/task --dataset.root=... ...
-"""
+"""方案 A π0.5 微调训练 CLI 入口（对齐 20D 块锚定 SE(3) 契约与 LeRobot 0.6.2）。"""
 
 from __future__ import annotations
 
@@ -30,7 +16,7 @@ if "--allow-online" not in sys.argv:
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
-if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from train.domain_adapt import (

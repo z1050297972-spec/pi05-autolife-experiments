@@ -11,15 +11,18 @@ from data_pipeline.umi_strip.parquet_io import (
     read_json,
     sorted_chunk_parquets,
 )
-from relative_pose.contract_20d import (
-    EXPECTED_ACTION_CHUNK_REPRESENTATION,
-    EXPECTED_ACTION_SEMANTICS,
-    EXPECTED_PARQUET_ACTION_STORAGE,
-    EXPECTED_ROTATION_6D_ORDER,
-    EXPECTED_STATE_FORMAT_BY_MODE,
+from policy_contract import (
+    CANONICAL_C_STATE_FORMAT,
+    CANONICAL_INTER_HAND_STATE_FORMAT,
     HEAD_CAM_KEY,
     LEFT_WRIST_CAM_KEY,
     RIGHT_WRIST_CAM_KEY,
+    validate_scheme_a_deploy,
+)
+
+STRIPPABLE_EGO_STATE_FORMATS: tuple[str, ...] = (
+    CANONICAL_C_STATE_FORMAT,
+    CANONICAL_INTER_HAND_STATE_FORMAT,
 )
 
 REQUIRED_META_FILES: tuple[str, ...] = (
@@ -62,6 +65,10 @@ class UmiEgoSource:
     def expected_total_episodes(self) -> int:
         return int(self.info.get("total_episodes", -1))
 
+    @property
+    def state_format(self) -> str:
+        return str(self.deploy.get("expected_state_format", ""))
+
 
 def _validate_deploy_contract(info: dict[str, Any], deploy: dict[str, Any], src: Path) -> None:
     if info.get("codebase_version") != "v3.0":
@@ -70,22 +77,12 @@ def _validate_deploy_contract(info: dict[str, Any], deploy: dict[str, Any], src:
         raise ValueError(
             f"Source dataset mode must be 'umi_ego', got {deploy.get('mode')!r} ({src})"
         )
-    expected_ego_fmt = EXPECTED_STATE_FORMAT_BY_MODE["umi_ego"]
-    if deploy.get("expected_state_format") != expected_ego_fmt:
+    if deploy.get("expected_state_format") not in STRIPPABLE_EGO_STATE_FORMATS:
         raise ValueError(
-            f"Source expected_state_format must be {expected_ego_fmt!r}, "
+            f"Source expected_state_format must be one of {STRIPPABLE_EGO_STATE_FORMATS}, "
             f"got {deploy.get('expected_state_format')!r}"
         )
-    for key, expected in (
-        ("action_semantics", EXPECTED_ACTION_SEMANTICS),
-        ("action_chunk_representation", EXPECTED_ACTION_CHUNK_REPRESENTATION),
-        ("parquet_action_storage", EXPECTED_PARQUET_ACTION_STORAGE),
-        ("rotation_6d_order", EXPECTED_ROTATION_6D_ORDER),
-    ):
-        if deploy.get(key) != expected:
-            raise ValueError(f"Unsupported {key}: {deploy.get(key)!r}")
-    if int(deploy.get("state_dim", -1)) != 20 or int(deploy.get("action_dim", -1)) != 20:
-        raise ValueError("Source dataset must have 20D state and 20D action.")
+    validate_scheme_a_deploy(deploy)
 
     src_features = info.get("features", {})
     for key in REQUIRED_FEATURES:
@@ -133,6 +130,7 @@ def load_and_validate_source(src: Path) -> UmiEgoSource:
 __all__ = [
     "REQUIRED_FEATURES",
     "REQUIRED_META_FILES",
+    "STRIPPABLE_EGO_STATE_FORMATS",
     "UmiEgoSource",
     "load_and_validate_source",
 ]

@@ -1,16 +1,14 @@
-"""单位四元数 ``[qx, qy, qz, qw]`` 原语（保留 C1 与离线欧氏双边界契约，纯 NumPy）。
+"""单位四元数 ``[qx, qy, qz, qw]`` 规范化、Hamilton 乘法、SLERP 与旋转矩阵互转原语（纯 NumPy）。
 
-双范数边界约定（GPT P0-02）：
-- ``normalize_quat_xyzw`` / ``quat_xyzw_to_rotmat``：机载 C1 精确边界 ``max(|q|) < 1e-12`` 拒收
-  （接受 ``[1e-12, 0, 0, 0]``、拒收 ``[6e-13]*4``，且先按无穷范数缩放防 ``1e200`` 上溢）；
-- ``normalize_quat_euclidean_xyzw`` / ``quat_xyzw_to_rotmat_euclidean``：离线标定 Stage 2 精确边界
-  ``||q||_2 <= 1e-12`` 拒收（拒收 ``[1e-12, 0, 0, 0]``、接受 ``[6e-13]*4``）。
+支持两种零模长判定度量（``norm_metric``）：
+- ``"linf"``：按无穷范数 ``max(|q|) < zero_tol`` 拒收，且先除以无穷范数预缩放以防 ``1e200`` 平方上溢；
+- ``"l2"``：按欧氏二范数 ``||q||_2 <= zero_tol`` 拒收。
 """
 
 from __future__ import annotations
 
 import math
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
 import numpy as np
 
@@ -18,26 +16,33 @@ from se3_math.rotation_matrix import validate_rotation_matrix
 from se3_math.validators import as_finite_float, as_finite_vec, as_float_array
 
 
-def normalize_quat_xyzw(quat: Sequence[float] | np.ndarray, *, name: str = "quat_xyzw") -> np.ndarray:
-    """机载 C1 规范化：``max(|q|) < 1e-12`` 拒收，先缩放再除二范数以防超大值溢出。"""
-    q = as_finite_vec(quat, 4, name)
-    scale = float(np.max(np.abs(q)))
-    if scale < 1e-12:
-        raise ValueError(f"{name} has near-zero norm: {q.tolist()}")
-    qs = q / scale
-    n = float(np.linalg.norm(qs))
-    if not math.isfinite(n) or n < 1e-12:
-        raise ValueError(f"{name} has invalid norm.")
-    return (qs / n).astype(np.float64)
-
-
-def normalize_quat_euclidean_xyzw(quat: Any, *, name: str = "quat_xyzw") -> np.ndarray:
-    """离线标定欧氏边界规范化：``||q||_2 <= 1e-12`` 拒收。"""
+def normalize_quat_xyzw(
+    quat: Any,
+    *,
+    name: str = "quat_xyzw",
+    norm_metric: Literal["linf", "l2"] = "linf",
+    zero_tol: float = 1e-12,
+) -> np.ndarray:
+    """将四元数 ``[qx, qy, qz, qw]`` 规范化为单位四元数。"""
+    tol = as_finite_float(zero_tol, "zero_tol")
+    if tol <= 0.0:
+        raise ValueError(f"zero_tol must be > 0, got {tol}.")
     q = as_float_array(quat, (4,), name)
-    norm = float(np.linalg.norm(q))
-    if not math.isfinite(norm) or norm <= 1e-12:
-        raise ValueError(f"{name} norm is zero.")
-    return (q / norm).astype(np.float64)
+    if norm_metric == "linf":
+        scale = float(np.max(np.abs(q)))
+        if scale < tol:
+            raise ValueError(f"{name} has near-zero norm: {q.tolist()}")
+        qs = q / scale
+        n = float(np.linalg.norm(qs))
+        if not math.isfinite(n) or n <= 0.0:
+            raise ValueError(f"{name} has invalid norm.")
+        return (qs / n).astype(np.float64)
+    if norm_metric == "l2":
+        norm = float(np.linalg.norm(q))
+        if not math.isfinite(norm) or norm <= tol:
+            raise ValueError(f"{name} has near-zero norm: {q.tolist()}")
+        return (q / norm).astype(np.float64)
+    raise ValueError(f"Unsupported norm_metric {norm_metric!r}; expected 'linf' or 'l2'.")
 
 
 def align_quat_hemisphere(
@@ -54,7 +59,7 @@ def quat_geodesic_angle_rad(
     q1: Sequence[float] | np.ndarray,
     q2: Sequence[float] | np.ndarray,
 ) -> float:
-    """两四元数间 SO(3) 测地夹角（弧度），采用 ``4 * atan2(||a-b||, ||a+b||)`` 满精度形式。"""
+    """两四元数间 ``SO(3)`` 测地夹角（弧度），采用 ``4 * atan2(||a-b||, ||a+b||)`` 满精度形式。"""
     a = normalize_quat_xyzw(q1, name="q1")
     b = normalize_quat_xyzw(q2, name="q2")
     if float(np.dot(a, b)) < 0.0:
@@ -66,7 +71,7 @@ def quat_geodesic_angle_deg(
     q1: Sequence[float] | np.ndarray,
     q2: Sequence[float] | np.ndarray,
 ) -> float:
-    """两四元数间 SO(3) 测地夹角（度）。"""
+    """两四元数间 ``SO(3)`` 测地夹角（度）。"""
     return math.degrees(quat_geodesic_angle_rad(q1, q2))
 
 
@@ -110,7 +115,7 @@ def quat_slerp_xyzw(
     q2: Sequence[float] | np.ndarray,
     t: float,
 ) -> np.ndarray:
-    """最短弧 SLERP（含 180° 奇异分支的确定性转轴与同半球对齐）。"""
+    """最短弧球面线性插值 SLERP（含 ``180°`` 对跖奇异分支的确定性选轴与同半球对齐）。"""
     alpha = as_finite_float(t, "t")
     if not (0.0 <= alpha <= 1.0):
         raise ValueError(f"SLERP t must be in [0, 1], got {alpha}")
@@ -125,9 +130,9 @@ def quat_slerp_xyzw(
         q_rel = quat_mul_xyzw(b, np.array([-a[0], -a[1], -a[2], a[3]], dtype=np.float64))
         an = float(np.linalg.norm(q_rel[:3]))
         axis = q_rel[:3] / an if an > 1e-12 else np.array([1.0, 0.0, 0.0], dtype=np.float64)
-        for c in axis:
-            if abs(float(c)) > 1e-12:
-                axis = -axis if c < 0.0 else axis
+        for comp in axis:
+            if abs(float(comp)) > 1e-12:
+                axis = -axis if comp < 0.0 else axis
                 break
         return align_quat_hemisphere(a, quat_mul_xyzw(rotvec_to_quat_xyzw(axis * (math.pi * alpha)), a))[0]
     return normalize_quat_xyzw(
@@ -148,18 +153,21 @@ def _unit_quat_xyzw_to_rotmat(unit_q: np.ndarray) -> np.ndarray:
     )
 
 
-def quat_xyzw_to_rotmat(quat_xyzw: Sequence[float] | np.ndarray) -> np.ndarray:
-    """机载 C1 版：四元数 ``[qx, qy, qz, qw]`` → 3x3 旋转矩阵。"""
-    return _unit_quat_xyzw_to_rotmat(normalize_quat_xyzw(quat_xyzw, name="quat_xyzw"))
+def quat_xyzw_to_rotmat(
+    quat: Any,
+    *,
+    name: str = "quat_xyzw",
+    norm_metric: Literal["linf", "l2"] = "linf",
+    zero_tol: float = 1e-12,
+) -> np.ndarray:
+    """四元数 ``[qx, qy, qz, qw]`` → ``3x3`` 旋转矩阵。"""
+    return _unit_quat_xyzw_to_rotmat(
+        normalize_quat_xyzw(quat, name=name, norm_metric=norm_metric, zero_tol=zero_tol)
+    )
 
 
-def quat_xyzw_to_rotmat_euclidean(quat_xyzw: Any) -> np.ndarray:
-    """离线标定欧氏边界版：四元数 ``[qx, qy, qz, qw]`` → 3x3 旋转矩阵。"""
-    return _unit_quat_xyzw_to_rotmat(normalize_quat_euclidean_xyzw(quat_xyzw, name="quat_xyzw"))
-
-
-def rotmat_to_quat_xyzw(rotmat: np.ndarray) -> np.ndarray:
-    """C1 Shepperd 数值稳定算法：3x3 旋转矩阵 → 单位四元数 ``[qx, qy, qz, qw]``。"""
+def rotmat_to_quat_xyzw(rotmat: Any) -> np.ndarray:
+    """Shepperd 数值稳定算法：``3x3`` 旋转矩阵 → 单位四元数 ``[qx, qy, qz, qw]``。"""
     R = as_float_array(rotmat, (3, 3), "rotmat")
     tr = float(R[0, 0] + R[1, 1] + R[2, 2])
     if tr > 0.0:
@@ -177,22 +185,20 @@ def rotmat_to_quat_xyzw(rotmat: np.ndarray) -> np.ndarray:
     return normalize_quat_xyzw(np.array(q, dtype=np.float64) / s, name="rotmat_quat")
 
 
-def strict_rotmat_to_quat_xyzw(R: np.ndarray) -> np.ndarray:
-    """严格 SO(3) 版：先校验 ``validate_rotation_matrix(R)`` 再转为单位四元数（保留形参名 ``R``）。"""
+def strict_rotmat_to_quat_xyzw(R: Any) -> np.ndarray:
+    """先严格校验 ``validate_rotation_matrix(R)`` 再转为单位四元数。"""
     m = validate_rotation_matrix(R)
     return rotmat_to_quat_xyzw(m)
 
 
 __all__ = [
     "align_quat_hemisphere",
-    "normalize_quat_euclidean_xyzw",
     "normalize_quat_xyzw",
     "quat_geodesic_angle_deg",
     "quat_geodesic_angle_rad",
     "quat_mul_xyzw",
     "quat_slerp_xyzw",
     "quat_xyzw_to_rotmat",
-    "quat_xyzw_to_rotmat_euclidean",
     "rotmat_to_quat_xyzw",
     "rotvec_to_quat_xyzw",
     "strict_rotmat_to_quat_xyzw",

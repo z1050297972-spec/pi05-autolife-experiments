@@ -1,21 +1,21 @@
 """Stage 4 Gate 4 Parquet 严格读取、清单契约、统计量重算与逐 episode 几何闭合辅助。"""
 
-from __future__ import annotations
+from __future__ import annotations  # 延迟解析类型注解以支持前向引用与联合类型语法
 
-import math
-from pathlib import Path
-from typing import Any
+import math  # 提供有限值判定等基础数学函数
+from pathlib import Path  # 统一处理跨平台文件路径与规范化
+from typing import Any  # 通用类型注解占位符
 
-import numpy as np
+import numpy as np  # 数值数组堆叠、统计量重算与索引校验
 
-from relative_pose import (
-    ACTION_20D_NAMES,
+from gripper_mapping import DEFAULT_PIKA_MAX_OPEN_M
+from policy_contract import (
+    CANONICAL_INTER_HAND_STATE_FORMAT,
     EXPECTED_CAMERA_FEATURE_MAP_BY_MODE,
-    EXPECTED_CHUNK_STATS_SCHEMA,
+    EXPECTED_GRIPPER_UNIT,
     EXPECTED_ROTATION_6D_ORDER,
     EXPECTED_STATE_FORMAT_BY_MODE,
     HEAD_CAM_KEY,
-    STATE_20D_NAMES,
     StateMode,
     VALID_STATE_MODES,
     encode_pika_state_20d,
@@ -24,401 +24,217 @@ from relative_pose import (
 from se3_math import (
     invert_se3,
     pose9d_col_major_to_se3,
-    reject_booleans,
     se3_error,
     so3_orthogonality_metrics,
 )
+from verification.dataset_checks import (
+    AuditManifest,
+    inter_hand_closure_errors,
+    is_exact_int,
+    load_lerobot_parquet_episodes_strict,
+    verify_vector_stats,
+)
 
 
-def is_exact_int(val: Any, expected: int) -> bool:
-    return isinstance(val, int) and not isinstance(val, bool) and val == expected
+def check_state_manifest_metadata(  # 校验 info.json、部署元数据与统计 JSON 三份清单契约
+    info_raw: Any,  # 从 meta/info.json 反序列化的原始对象
+    deploy_meta_raw: Any,  # 从 meta/autolife_deploy_meta.json 反序列化的原始对象
+    chunk_stats_raw: Any,  # 从 meta/pi05_chunk_anchored_stats.json 反序列化的原始对象
+    *,  # 强制后续参数使用关键字传入
+    raw_episode_dir: Path | None,  # 原始 episode 目录（用于判定 umi_ego 是否缺少外参）
+    handeye_yaml: Path | None,  # 手眼标定外参 YAML 路径
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], StateMode, bool, Any, Any, list[str]]:  # 返回规范化字典、模式、dtype 及失配列表
+    manifest = AuditManifest(info_raw, deploy_meta_raw, chunk_stats_raw)
+    deploy_meta, features, mismatches = manifest.deploy, manifest.features, manifest.mismatches
+    raw_mode = deploy_meta.get("mode")  # 读取部署元数据声明的状态模式
+    if raw_mode in VALID_STATE_MODES:  # 若在合法模式集合内则直接采用
+        mode: StateMode = raw_mode  # 绑定当前校验模式
+    else:  # 模式非法时记录失配并默认按 umi_ego 继续检查后续契约
+        mismatches.append(f"autolife_deploy_meta.mode={raw_mode!r} not in {VALID_STATE_MODES}")  # 记录非法模式值
+        mode = "umi_ego"  # 回退至默认模式用于查表检查
 
+    inter_hand = deploy_meta.get("expected_state_format") == CANONICAL_INTER_HAND_STATE_FORMAT
+    if raw_episode_dir is not None and mode == "umi_ego" and not inter_hand and handeye_yaml is None:
+        raise ValueError("handeye_yaml is required when raw_episode_dir is provided for a camera-frame dataset.")
 
-def load_lerobot_parquet_episodes_strict(dataset_dir: Path) -> dict[str, Any]:
-    """严格读取 LeRobot v3.0 Parquet，校验 PyArrow 元素 dtype、20D 列宽、非空整数索引与连续段序。"""
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
-    ds = Path(dataset_dir).resolve()
-    pq_files = sorted((ds / "data").glob("**/*.parquet"))
-    if not pq_files:
-        raise FileNotFoundError(f"No parquet files found under {ds / 'data'}.")
-
-    schema_mismatches: list[str] = []
-    state_dtypes: set[str] = set()
-    action_dtypes: set[str] = set()
-    all_states: list[np.ndarray] = []
-    all_actions: list[np.ndarray] = []
-    all_ep_idx: list[np.ndarray] = []
-    all_global_idx: list[np.ndarray] = []
-
-    def _list_elem_dtype(arrow_type: Any, col: str) -> str:
-        if pa.types.is_fixed_size_list(arrow_type) or pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type):
-            return str(arrow_type.value_type)
-        schema_mismatches.append(f"Parquet column {col!r} expected list/fixed_size_list, got {arrow_type}")
-        return str(arrow_type)
-
-    def _empty(msg: str | None = None) -> dict[str, Any]:
-        return {
-            "episodes": [],
-            "all_global_indices": np.empty((0,), dtype=np.int64),
-            "state_arrow_dtypes": sorted(state_dtypes),
-            "action_arrow_dtypes": sorted(action_dtypes),
-            "schema_mismatches": schema_mismatches or ([msg] if msg else []),
-        }
-
-    for pf in pq_files:
-        tbl = pq.read_table(pf)
-        for req_col in ("observation.state", "action", "episode_index", "index"):
-            if req_col not in tbl.column_names:
-                schema_mismatches.append(f"Parquet file {pf.name} missing required column {req_col!r}")
-                return _empty()
-
-        state_dtypes.add(_list_elem_dtype(tbl.schema.field("observation.state").type, "observation.state"))
-        action_dtypes.add(_list_elem_dtype(tbl.schema.field("action").type, "action"))
-
-        s_rows, a_rows = tbl["observation.state"].to_pylist(), tbl["action"].to_pylist()
-        if not s_rows or not a_rows or len(s_rows) != len(a_rows):
-            schema_mismatches.append(f"Parquet file {pf.name} has empty or mismatched row counts")
-            continue
-        s_lens = {len(r) if isinstance(r, list) else -1 for r in s_rows}
-        a_lens = {len(r) if isinstance(r, list) else -1 for r in a_rows}
-        if s_lens != {20}:
-            schema_mismatches.append(f"Parquet file {pf.name} observation.state row width(s)={sorted(s_lens)} != [20]")
-        if a_lens != {20}:
-            schema_mismatches.append(f"Parquet file {pf.name} action row width(s)={sorted(a_lens)} != [20]")
-        if s_lens != {20} or a_lens != {20}:
-            continue
-
-        idx_ok = True
-        for col_name in ("episode_index", "index"):
-            col = tbl[col_name]
-            if not pa.types.is_integer(col.type) or col.null_count > 0:
-                schema_mismatches.append(
-                    f"Parquet file {pf.name} {col_name} dtype={col.type} (nulls={col.null_count}) must be non-null integer"
-                )
-                idx_ok = False
-        if not idx_ok:
-            continue
-
-        all_states.append(np.asarray(s_rows, dtype=np.float64))
-        all_actions.append(np.asarray(a_rows, dtype=np.float64))
-        all_ep_idx.append(tbl["episode_index"].to_numpy(zero_copy_only=False).astype(np.int64))
-        all_global_idx.append(tbl["index"].to_numpy(zero_copy_only=False).astype(np.int64))
-
-    if not all_states:
-        return _empty("No valid 20D rows loaded from Parquet files")
-
-    states, actions = np.vstack(all_states), np.vstack(all_actions)
-    ep_idx, global_idx = np.concatenate(all_ep_idx), np.concatenate(all_global_idx)
-
-    run_starts = np.flatnonzero(np.concatenate(([True], ep_idx[1:] != ep_idx[:-1])))
-    run_ends = np.concatenate((run_starts[1:], [len(ep_idx)]))
-    run_eids = [int(ep_idx[s]) for s in run_starts]
-    if run_eids != list(range(len(run_eids))):
-        schema_mismatches.append(
-            f"Parquet episode_index contiguous runs {run_eids} must be strictly ordered 0..{len(run_eids) - 1} without swapping or interleaving"
-        )
-
-    episodes = [
+    manifest.check_fields(
         {
-            "episode_index": int(ep_idx[s_i]),
-            "n_frames": int(e_i - s_i),
-            "states": states[s_i:e_i],
-            "actions": actions[s_i:e_i],
-            "global_indices": global_idx[s_i:e_i],
-        }
-        for s_i, e_i in zip(run_starts, run_ends)
-    ]
-    return {
-        "episodes": episodes,
-        "all_global_indices": global_idx,
-        "state_arrow_dtypes": sorted(state_dtypes),
-        "action_arrow_dtypes": sorted(action_dtypes),
-        "schema_mismatches": schema_mismatches,
-    }
+            "expected_state_format": CANONICAL_INTER_HAND_STATE_FORMAT if inter_hand else EXPECTED_STATE_FORMAT_BY_MODE[mode],
+            "rotation_6d_order": EXPECTED_ROTATION_6D_ORDER,
+            "gripper_unit": EXPECTED_GRIPPER_UNIT,
+        },
+        {},
+    )
 
-
-def check_state_manifest_metadata(
-    info_raw: Any,
-    deploy_meta_raw: Any,
-    chunk_stats_raw: Any,
-    *,
-    raw_episode_dir: Path | None,
-    handeye_yaml: Path | None,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], StateMode, bool, Any, Any, list[str]]:
-    mismatches: list[str] = []
-    for fname, raw_obj in (
-        ("info.json", info_raw),
-        ("autolife_deploy_meta.json", deploy_meta_raw),
-        ("pi05_chunk_anchored_stats.json", chunk_stats_raw),
-    ):
-        if not isinstance(raw_obj, dict):
-            mismatches.append(f"{fname} root must be a JSON object")
-
-    info = info_raw if isinstance(info_raw, dict) else {}
-    deploy_meta = deploy_meta_raw if isinstance(deploy_meta_raw, dict) else {}
-    chunk_stats = chunk_stats_raw if isinstance(chunk_stats_raw, dict) else {}
-    stats_meta = chunk_stats.get("_meta") if isinstance(chunk_stats.get("_meta"), dict) else {}
-    features = info.get("features") if isinstance(info.get("features"), dict) else {}
-
-    schema_ok: dict[str, bool] = {}
-    dtypes: dict[str, Any] = {}
-    for feat_key, exp_names in (("observation.state", STATE_20D_NAMES), ("action", ACTION_20D_NAMES)):
-        feat = features.get(feat_key) if isinstance(features.get(feat_key), dict) else {}
-        raw_names = feat.get("names")
-        dt = feat.get("dtype")
-        ok = (
-            (tuple(raw_names) if isinstance(raw_names, list) else ()) == exp_names
-            and feat.get("shape") == [20]
-            and dt in ("float32", "float64")
-        )
-        schema_ok[feat_key], dtypes[feat_key] = ok, dt
-        if not ok:
-            mismatches.append(f"info.json {feat_key} schema/dtype invalid (dtype={dt!r}, shape={feat.get('shape')!r})")
-
-    raw_mode = deploy_meta.get("mode")
-    if raw_mode in VALID_STATE_MODES:
-        mode: StateMode = raw_mode
-    else:
-        mismatches.append(f"autolife_deploy_meta.mode={raw_mode!r} not in {VALID_STATE_MODES}")
-        mode = "umi_ego"
-
-    if raw_episode_dir is not None and mode == "umi_ego" and handeye_yaml is None:
-        raise ValueError("handeye_yaml is required when raw_episode_dir is provided for a umi_ego dataset.")
-
-    for prefix, mapping, checks in (
-        (
-            "autolife_deploy_meta",
-            deploy_meta,
-            (
-                ("expected_state_format", EXPECTED_STATE_FORMAT_BY_MODE[mode]),
-                ("rotation_6d_order", EXPECTED_ROTATION_6D_ORDER),
-                ("state_dim", 20),
-                ("action_dim", 20),
-            ),
-        ),
-        (
-            "pi05_chunk_anchored_stats._meta",
-            stats_meta,
-            (
-                ("schema", EXPECTED_CHUNK_STATS_SCHEMA),
-                ("rotation_6d_order", EXPECTED_ROTATION_6D_ORDER),
-                ("state_dim", 20),
-                ("action_dim", 20),
-            ),
-        ),
-    ):
-        for field, expected in checks:
-            val = mapping.get(field)
-            ok_v = is_exact_int(val, expected) if isinstance(expected, int) else (val == expected)
-            if not ok_v:
-                mismatches.append(f"{prefix}.{field}={val!r} != {expected!r}")
-
-    expected_cam_map = EXPECTED_CAMERA_FEATURE_MAP_BY_MODE[mode]
-    actual_cam_map = deploy_meta.get("camera_feature_map")
-    if not isinstance(actual_cam_map, dict) or actual_cam_map != expected_cam_map:
+    expected_cam_map = EXPECTED_CAMERA_FEATURE_MAP_BY_MODE[mode]  # 查询当前模式预期的相机通道到特征键映射
+    actual_cam_map = deploy_meta.get("camera_feature_map")  # 读取部署元数据中实际的相机特征映射
+    if not isinstance(actual_cam_map, dict) or actual_cam_map != expected_cam_map:  # 映射类型或内容不符直接判错
         mismatches.append(f"autolife_deploy_meta.camera_feature_map={actual_cam_map!r} != {expected_cam_map!r}")
-    else:
-        for feat_key in expected_cam_map.values():
-            cam_desc = features.get(feat_key)
-            if not isinstance(cam_desc, dict):
-                mismatches.append(
+    else:  # 映射本身匹配时进一步校验 info.json 中各相机特征描述符
+        for feat_key in expected_cam_map.values():  # 遍历该模式应存在的全部相机图像特征键
+            cam_desc = features.get(feat_key)  # 获取 info.json 中对应相机特征定义
+            if not isinstance(cam_desc, dict):  # 特征定义必须是非空 dict
+                mismatches.append(  # 记录缺失或非 dict 相机描述符
                     f"info.json camera feature {feat_key!r} must be a non-null dict descriptor, got {type(cam_desc).__name__}"
                 )
-            elif cam_desc.get("dtype") not in ("video", "image") or not isinstance(cam_desc.get("shape"), list):
+            elif cam_desc.get("dtype") not in ("video", "image") or not isinstance(cam_desc.get("shape"), list):  # 校验 dtype 与 shape
                 mismatches.append(f"info.json camera feature {feat_key!r} has invalid dtype/shape: {cam_desc!r}")
-        if mode == "umi" and HEAD_CAM_KEY in features:
-            mismatches.append(f"Pure umi dataset info.json must not include {HEAD_CAM_KEY}")
+        if mode == "umi" and HEAD_CAM_KEY in features:  # 纯 umi 数据集严禁残留头戴相机特征键
+            mismatches.append(f"Pure umi dataset info.json must not include {HEAD_CAM_KEY}")  # 记录违例残留头戴键
 
-    return info, deploy_meta, chunk_stats, features, mode, schema_ok["observation.state"], dtypes["observation.state"], dtypes["action"], mismatches
-
-
-def verify_state_stats_recompute(
-    episodes: list[dict[str, Any]],
-    total_frames: int,
-    chunk_stats: dict[str, Any],
-) -> tuple[bool, dict[str, float | None], list[str]]:
-    all_states = np.vstack([ep["states"] for ep in episodes]).astype(np.float64)
-    expected = {
-        "min": np.min(all_states, axis=0),
-        "max": np.max(all_states, axis=0),
-        "mean": np.mean(all_states, axis=0),
-        "std": np.std(all_states, axis=0),
-        "q01": np.quantile(all_states, 0.01, axis=0),
-        "q99": np.quantile(all_states, 0.99, axis=0),
-    }
-    state_stats_obj = chunk_stats.get("observation.state")
-    stat_diffs: dict[str, float | None] = {}
-    mismatches: list[str] = []
-    if not isinstance(state_stats_obj, dict):
-        return False, stat_diffs, ["pi05_chunk_anchored_stats['observation.state'] must be a JSON object"]
-
-    raw_count = state_stats_obj.get("count")
-    if not (isinstance(raw_count, list) and len(raw_count) == 1 and is_exact_int(raw_count[0], total_frames)):
-        mismatches.append(f"pi05_chunk_anchored_stats['observation.state'].count={raw_count!r} != [{total_frames}]")
-
-    for key, ref_vec in expected.items():
-        raw_vec = state_stats_obj.get(key)
-        if not isinstance(raw_vec, list) or len(raw_vec) != 20:
-            mismatches.append(f"observation.state.{key} must be a 20-element list")
-            stat_diffs[key] = None
-            continue
-        try:
-            reject_booleans(raw_vec, f"observation.state.{key}")
-            stored_vec = np.asarray(raw_vec, dtype=np.float64)
-        except (TypeError, ValueError) as exc:
-            mismatches.append(f"observation.state.{key} invalid numeric values: {exc}")
-            stat_diffs[key] = None
-            continue
-        if stored_vec.shape != (20,) or not np.all(np.isfinite(stored_vec)):
-            mismatches.append(f"observation.state.{key} has invalid shape or non-finite values")
-            stat_diffs[key] = None
-            continue
-        diff = float(np.max(np.abs(ref_vec - stored_vec)))
-        if not math.isfinite(diff):
-            mismatches.append(f"observation.state.{key} produced non-finite diff")
-            stat_diffs[key] = None
-            continue
-        stat_diffs[key] = diff
-        if diff >= 1e-5:
-            mismatches.append(f"observation.state.{key} max abs diff {diff:.3e} >= 1e-5")
-    return not mismatches, stat_diffs, mismatches
+    return (
+        manifest.info, deploy_meta, manifest.stats, features, mode, manifest.schema_ok["observation.state"],
+        manifest.dtypes["observation.state"], manifest.dtypes["action"], mismatches,
+    )
 
 
-def evaluate_episodes_and_umi_slice(
-    episodes: list[dict[str, Any]],
-    mode: StateMode,
-) -> tuple[bool, list[dict[str, Any]], dict[str, float]]:
-    ep_summaries: list[dict[str, Any]] = []
-    parquet_ok = True
-    u_id_pos = u_id_rot = u_h_pos = u_h_rot = u_grip = 0.0
+def verify_state_stats_recompute(  # 基于全量 Parquet 状态重算并核验落盘统计量 JSON
+    episodes: list[dict[str, Any]],  # 已严格读取的全部 episode 数据列表
+    total_frames: int,  # 全数据集总帧数
+    chunk_stats: dict[str, Any],  # 已加载的锚定统计量 JSON 字典
+) -> tuple[bool, dict[str, float | None], list[str]]:  # 返回通过标志、各统计量误差与失配列表
+    all_states = np.vstack([ep["states"] for ep in episodes]).astype(np.float64)  # 合并全部 episode 状态为 float64 二维矩阵
+    diffs, mismatches = verify_vector_stats(all_states, "observation.state", total_frames, chunk_stats)
+    return not mismatches, diffs, mismatches
 
-    for ep in episodes:
-        states, acts = ep["states"], ep["actions"]
-        L = states.shape[0]
-        len_ok = bool(L >= 2 and states.shape == (L, 20) and acts.shape == (L, 20))
-        finite_ok = bool(np.all(np.isfinite(states)) and np.all(np.isfinite(acts)))
-        sg_l, sg_r, ag_l, ag_r = states[:, 9], states[:, 19], acts[:, 9], acts[:, 19]
-        grip_ok = bool(
-            np.all((sg_l >= 0.0) & (sg_l <= 1.0) & (sg_r >= 0.0) & (sg_r <= 1.0))
-            and np.all((ag_l >= 0.0) & (ag_l <= 1.0) & (ag_r >= 0.0) & (ag_r <= 1.0))
+
+def evaluate_episodes_and_umi_slice(  # 逐 episode 检验数值、夹爪、旋转正交、相对位姿闭合与纯 UMI 消融
+    episodes: list[dict[str, Any]],  # 已切分的连续 episode 数据列表
+    mode: StateMode,  # 数据集状态模式（umi 或 umi_ego）
+    *,
+    max_open_m: float = DEFAULT_PIKA_MAX_OPEN_M,  # 夹爪最大物理开口宽度（米）
+) -> tuple[bool, list[dict[str, Any]], dict[str, float]]:  # 返回总体通过标志、逐段摘要及纯 UMI 消融误差
+    ep_summaries: list[dict[str, Any]] = []  # 存储每个 episode 的验收摘要
+    parquet_ok = True  # 初始化全集几何与数值通过标志
+    u_id_pos = u_id_rot = u_h_pos = u_h_rot = u_grip = 0.0  # 初始化纯 UMI 消融切片五项全局最大误差
+    grip_hi = max_open_m + 1e-6
+
+    for ep in episodes:  # 遍历数据集中的每一个 episode
+        states, acts = ep["states"], ep["actions"]  # 取出本段 (L, 20) 状态与动作矩阵
+        L = states.shape[0]  # 本段总帧数
+        len_ok = bool(L >= 2 and states.shape == (L, 20) and acts.shape == (L, 20))  # 至少 2 帧且状态/动作均为 20 列
+        finite_ok = bool(np.all(np.isfinite(states)) and np.all(np.isfinite(acts)))  # 校验全段无 NaN 或 Inf
+        sg_l, sg_r, ag_l, ag_r = states[:, 9], states[:, 19], acts[:, 9], acts[:, 19]  # 提取左右夹爪状态与动作列（索引 9 与 19，单位 m）
+        grip_ok = bool(  # 核验所有帧状态与动作中的左右夹爪物理开度均落在 [0, max_open_m]
+            np.all((sg_l >= 0.0) & (sg_l <= grip_hi) & (sg_r >= 0.0) & (sg_r <= grip_hi))  # 状态夹爪范围约束
+            and np.all((ag_l >= 0.0) & (ag_l <= grip_hi) & (ag_r >= 0.0) & (ag_r <= grip_hi))  # 动作夹爪范围约束
         )
-        next_idx = np.minimum(np.arange(L, dtype=np.int64) + 1, L - 1)
-        if finite_ok and L >= 1:
-            max_grip_action_err: float | None = float(
+        next_idx = np.minimum(np.arange(L, dtype=np.int64) + 1, L - 1)  # 构造 t->t+1 索引（末帧钳位保持自身）
+        if finite_ok and L >= 1:  # 全段数值有限时检查动作夹爪与下一帧状态夹爪对齐
+            max_grip_action_err: float | None = float(  # 计算左右夹爪动作相对下一帧状态的最大绝对差
                 max(np.max(np.abs(ag_l - sg_l[next_idx])), np.max(np.abs(ag_r - sg_r[next_idx])))
             )
-            grip_action_aligned_ok = max_grip_action_err < 1e-5
-        else:
-            max_grip_action_err, grip_action_aligned_ok = None, False
+            grip_action_aligned_ok = max_grip_action_err < 1e-5  # 夹爪一步对齐误差阈值 1e-5
+        else:  # 存在非有限值或空段时跳过差值计算并判失败
+            max_grip_action_err, grip_action_aligned_ok = None, False  # 置空误差并标记未对齐
 
-        max_orth = max_det = max_col_norm = max_col_dot = 0.0
-        left_id_pos = left_id_rot = closure_pos = closure_rot = 0.0
-        positive_z_ok = True
-        lz_min, lz_max, rz_min, rz_max = float("inf"), float("-inf"), float("inf"), float("-inf")
-        H_series: list[np.ndarray] = []
+        max_orth = max_det = max_col_norm = max_col_dot = 0.0  # 初始化 SO(3) 与 6D 旋转列向量各项误差上界
+        left_id_pos = left_id_rot = closure_pos = closure_rot = 0.0  # 初始化左腕恒等误差与跨帧闭合误差上界
+        positive_z_ok = True  # 初始化头戴相机系双腕正深度（z > 0）标志
+        lz_min, lz_max, rz_min, rz_max = float("inf"), float("-inf"), float("inf"), float("-inf")  # 初始化左右腕 z 深度极值范围
+        H_series: list[np.ndarray] = []  # 缓存每帧双臂相对位姿 H_t = T_l^-1 @ T_r
 
-        for t in range(L):
-            row = states[t]
-            if not np.all(np.isfinite(row)):
-                finite_ok = False
-                continue
-            for off in (0, 10):
-                c0, c1 = row[off + 3 : off + 6], row[off + 6 : off + 9]
+        for t in range(L):  # 逐帧检查 6D 旋转列、SE(3) 正交性、深度与模式不变量
+            row = states[t]  # 取第 t 帧 20D 状态向量
+            if not np.all(np.isfinite(row)):  # 单帧含非有限值时置失败并跳过几何重建
+                finite_ok = False  # 记录非有限故障
+                continue  # 跳过当前损坏帧
+            for off in (0, 10):  # 依次检查左腕（偏移 0）与右腕（偏移 10）的 6D 旋转前两列
+                c0, c1 = row[off + 3 : off + 6], row[off + 6 : off + 9]  # 提取列主序前两列基向量
+                # 更新列向量单位模长误差上界
                 max_col_norm = max(max_col_norm, abs(float(np.linalg.norm(c0)) - 1.0), abs(float(np.linalg.norm(c1)) - 1.0))
-                max_col_dot = max(max_col_dot, abs(float(np.dot(c0, c1))))
-            try:
+                max_col_dot = max(max_col_dot, abs(float(np.dot(c0, c1))))  # 更新两列正交点积误差上界
+            try:  # 将左右腕列主序 9D 位姿重建为 4x4 SE(3) 矩阵
                 T_l, T_r = pose9d_col_major_to_se3(row[0:9]), pose9d_col_major_to_se3(row[10:19])
-            except ValueError:
-                finite_ok = False
-                continue
-            for Tm in (T_l, T_r):
-                m = so3_orthogonality_metrics(Tm[:3, :3])
-                max_orth, max_det = max(max_orth, m["orthogonality_fro_err"]), max(max_det, m["det_err"])
+            except ValueError:  # 退化或奇异旋转导致重建失败时标记非有限异常
+                finite_ok = False  # 记录数值退化失败
+                continue  # 跳过当前帧
+            for Tm in (T_l, T_r):  # 检验重建后左右腕旋转块的 SO(3) 几何质量
+                m = so3_orthogonality_metrics(Tm[:3, :3])  # 计算正交 Frobenius 误差与 det-1 偏差
+                max_orth, max_det = max(max_orth, m["orthogonality_fro_err"]), max(max_det, m["det_err"])  # 刷新上界
 
-            H_t = invert_se3(T_l) @ T_r
-            H_series.append(H_t)
-            zl, zr = float(T_l[2, 3]), float(T_r[2, 3])
-            lz_min, lz_max, rz_min, rz_max = min(lz_min, zl), max(lz_max, zl), min(rz_min, zr), max(rz_max, zr)
+            H_t = invert_se3(T_l) @ T_r  # 计算左腕系下的右腕相对位姿 H_t = T_l^-1 @ T_r
+            H_series.append(H_t)  # 保存至序列供后续动作闭合校验
+            zl, zr = float(T_l[2, 3]), float(T_r[2, 3])  # 读取左右腕在当前参考系下的 Z 坐标（米）
+            lz_min, lz_max, rz_min, rz_max = min(lz_min, zl), max(lz_max, zl), min(rz_min, zr), max(rz_max, zr)  # 更新 Z 极值
 
-            if mode == "umi_ego":
-                if not (zl > 0.0 and zr > 0.0):
-                    positive_z_ok = False
-                gl_t, gr_t = float(row[9]), float(row[19])
-                if 0.0 <= gl_t <= 1.0 and 0.0 <= gr_t <= 1.0:
-                    u_umi = unpack_state_20d(encode_pika_state_20d(T_l, gl_t, T_r, gr_t, mode="umi"))
-                    id_e, h_e = se3_error(u_umi["left"][0], np.eye(4)), se3_error(u_umi["right"][0], H_t)
-                    u_id_pos, u_id_rot = max(u_id_pos, id_e["pos_err_m"]), max(u_id_rot, id_e["rot_err_deg"])
-                    u_h_pos, u_h_rot = max(u_h_pos, h_e["pos_err_m"]), max(u_h_rot, h_e["rot_err_deg"])
-                    u_grip = max(u_grip, abs(u_umi["left"][1] - gl_t), abs(u_umi["right"][1] - gr_t))
-                else:
-                    grip_ok = False
-            else:
-                id_e = se3_error(T_l, np.eye(4))
-                left_id_pos, left_id_rot = max(left_id_pos, id_e["pos_err_m"]), max(left_id_rot, id_e["rot_err_deg"])
+            if mode == "umi_ego":  # 头戴相机系模式：核验相机前方正深度与纯 UMI 重编码不变量
+                if not (zl > 0.0 and zr > 0.0):  # 左右手均应位于头戴相机前方（Z > 0）
+                    positive_z_ok = False  # 记录负深度或零深度异常
+                gl_t, gr_t = float(row[9]), float(row[19])  # 提取第 t 帧左右夹爪物理开度（米）
+                if 0.0 <= gl_t <= grip_hi and 0.0 <= gr_t <= grip_hi:  # 开度合法时执行纯 UMI 消融重编码对拍
+                    u_umi = unpack_state_20d(
+                        encode_pika_state_20d(T_l, gl_t, T_r, gr_t, mode="umi", max_open_m=max_open_m),
+                        max_open_m=max_open_m,
+                    )
+                    id_e, h_e = se3_error(u_umi["left"][0], np.eye(4)), se3_error(u_umi["right"][0], H_t)  # 比对左恒等与右相对位姿
+                    u_id_pos, u_id_rot = max(u_id_pos, id_e["pos_err_m"]), max(u_id_rot, id_e["rot_err_deg"])  # 更新左恒等误差上界
+                    u_h_pos, u_h_rot = max(u_h_pos, h_e["pos_err_m"]), max(u_h_rot, h_e["rot_err_deg"])  # 更新双臂相对位姿误差上界
+                    u_grip = max(u_grip, abs(u_umi["left"][1] - gl_t), abs(u_umi["right"][1] - gr_t))  # 更新夹爪透传最大偏差
+                else:  # 夹爪越界则标记夹爪校验失败
+                    grip_ok = False  # 记录越界故障
+            else:  # 纯 UMI 模式：状态中的左腕参考位姿本身须恒等于单位阵
+                id_e = se3_error(T_l, np.eye(4))  # 计算左腕位姿相对 4x4 单位阵的误差
+                left_id_pos, left_id_rot = max(left_id_pos, id_e["pos_err_m"]), max(left_id_rot, id_e["rot_err_deg"])  # 刷新误差上界
 
         if finite_ok and len_ok and len(H_series) == L:
-            for t in range(L):
-                try:
-                    dT_l, dT_r = pose9d_col_major_to_se3(acts[t, 0:9]), pose9d_col_major_to_se3(acts[t, 10:19])
-                except ValueError:
-                    finite_ok = False
-                    break
-                eh = se3_error(invert_se3(dT_l) @ H_series[t] @ dT_r, H_series[int(next_idx[t])])
-                closure_pos, closure_rot = max(closure_pos, eh["pos_err_m"]), max(closure_rot, eh["rot_err_deg"])
+            try:
+                closure_pos, closure_rot = inter_hand_closure_errors(H_series, acts)
+            except ValueError:
+                finite_ok = False
 
-        if mode == "umi_ego" and finite_ok and L >= 1:
-            med_lx_ep: float | None = float(np.median(states[:, 0]))
-            med_rx_ep: float | None = float(np.median(states[:, 10]))
-            handedness_ep_ok = bool(med_lx_ep < med_rx_ep)
-        else:
-            med_lx_ep, med_rx_ep, handedness_ep_ok = None, None, (mode == "umi")
+        if mode == "umi_ego" and finite_ok and L >= 1:  # 头戴相机系下检验左右手 X 中位数满足手性顺序
+            med_lx_ep: float | None = float(np.median(states[:, 0]))  # 左腕相机系 X 坐标中位数（米）
+            med_rx_ep: float | None = float(np.median(states[:, 10]))  # 右腕相机系 X 坐标中位数（米）
+            handedness_ep_ok = bool(med_lx_ep < med_rx_ep)  # 正常观测中左手 X 应小于右手 X（防止左右手接反）
+        else:  # 纯 UMI 模式或数据无效时不评估相机系左右手 X 顺序
+            med_lx_ep, med_rx_ep, handedness_ep_ok = None, None, (mode == "umi")  # 纯 UMI 模式下默认视作通过
 
-        rot_ok = max_col_norm < 1e-4 and max_col_dot < 1e-4 and max_orth < 1e-10 and max_det < 1e-10
-        closure_ok = closure_pos < 1e-4 and closure_rot < 1e-2
+        rot_ok = max_col_norm < 1e-4 and max_col_dot < 1e-4 and max_orth < 1e-10 and max_det < 1e-10  # 6D 列与 SO(3) 误差阈值
+        closure_ok = closure_pos < 1e-4 and closure_rot < 1e-2  # 跨帧双臂相对位姿闭合阈值（0.1mm / 0.01deg）
+        # 按模式组合几何约束：umi_ego 要求正深度与手性正确；纯 umi 要求左腕恒等阵（1e-6m / 1e-4deg）
         mode_geom_ok = (positive_z_ok and handedness_ep_ok) if mode == "umi_ego" else (left_id_pos < 1e-6 and left_id_rot < 1e-4)
-        ep_ok = len_ok and finite_ok and grip_ok and grip_action_aligned_ok and rot_ok and mode_geom_ok and closure_ok
-        parquet_ok = parquet_ok and ep_ok
-        ep_summaries.append(
+        ep_ok = len_ok and finite_ok and grip_ok and grip_action_aligned_ok and rot_ok and mode_geom_ok and closure_ok  # 本段总判定
+        parquet_ok = parquet_ok and ep_ok  # 归并至全数据集总判定
+        ep_summaries.append(  # 记录当前 episode 的完整诊断摘要字典
             {
-                "episode_index": ep["episode_index"],
-                "n_frames": L,
-                "status": "PASS" if ep_ok else "FAIL",
-                "all_finite": finite_ok,
-                "gripper_in_01_all_frames": grip_ok,
-                "action_vs_next_state_gripper_max_err": max_grip_action_err,
-                "gripper_action_aligned_ok": grip_action_aligned_ok,
-                "left_z_range_m": [round(lz_min, 4), round(lz_max, 4)] if finite_ok and math.isfinite(lz_min) else None,
-                "right_z_range_m": [round(rz_min, 4), round(rz_max, 4)] if finite_ok and math.isfinite(rz_min) else None,
-                "positive_z_all_frames": positive_z_ok if mode == "umi_ego" else None,
-                "handedness_ok": handedness_ep_ok if mode == "umi_ego" else None,
-                "median_left_x_c_m": round(med_lx_ep, 4) if med_lx_ep is not None else None,
-                "median_right_x_c_m": round(med_rx_ep, 4) if med_rx_ep is not None else None,
-                "umi_left_identity_max_pos_err_m": left_id_pos if mode == "umi" else None,
-                "umi_left_identity_max_rot_err_deg": left_id_rot if mode == "umi" else None,
-                "inter_hand_closure_max_pos_err_m": closure_pos,
-                "inter_hand_closure_max_rot_err_deg": closure_rot,
-                "max_rot6d_col_norm_err": max_col_norm,
-                "max_rot6d_col_dot_err": max_col_dot,
-                "max_so3_orth_err": max_orth,
-                "max_so3_det_err": max_det,
+                "episode_index": ep["episode_index"],  # 段索引编号
+                "n_frames": L,  # 本段帧数
+                "status": "PASS" if ep_ok else "FAIL",  # 本段总验收状态
+                "all_finite": finite_ok,  # 是否全帧有限且矩阵重建未退化
+                "gripper_in_01_all_frames": grip_ok,  # 夹爪开度是否全程在 [0, 1]
+                "action_vs_next_state_gripper_max_err": max_grip_action_err,  # 动作与下一帧夹爪状态最大差
+                "gripper_action_aligned_ok": grip_action_aligned_ok,  # 夹爪一步对齐是否达标
+                "left_z_range_m": [round(lz_min, 4), round(lz_max, 4)] if finite_ok and math.isfinite(lz_min) else None,  # 左腕 Z 范围（米）
+                "right_z_range_m": [round(rz_min, 4), round(rz_max, 4)] if finite_ok and math.isfinite(rz_min) else None,  # 右腕 Z 范围（米）
+                "positive_z_all_frames": positive_z_ok if mode == "umi_ego" else None,  # 是否全程位于相机前方
+                "handedness_ok": handedness_ep_ok if mode == "umi_ego" else None,  # 左右手 X 顺序手性是否正常
+                "median_left_x_c_m": round(med_lx_ep, 4) if med_lx_ep is not None else None,  # 左腕相机系 X 中位数（米）
+                "median_right_x_c_m": round(med_rx_ep, 4) if med_rx_ep is not None else None,  # 右腕相机系 X 中位数（米）
+                "umi_left_identity_max_pos_err_m": left_id_pos if mode == "umi" else None,  # 纯 UMI 左腕恒等平移误差（米）
+                "umi_left_identity_max_rot_err_deg": left_id_rot if mode == "umi" else None,  # 纯 UMI 左腕恒等旋转误差（度）
+                "inter_hand_closure_max_pos_err_m": closure_pos,  # 跨帧相对位姿闭合平移最大误差（米）
+                "inter_hand_closure_max_rot_err_deg": closure_rot,  # 跨帧相对位姿闭合旋转最大误差（度）
+                "max_rot6d_col_norm_err": max_col_norm,  # 6D 旋转列模长最大偏差
+                "max_rot6d_col_dot_err": max_col_dot,  # 6D 旋转两列最大点积绝对值
+                "max_so3_orth_err": max_orth,  # SO(3) 最大正交 Frobenius 误差
+                "max_so3_det_err": max_det,  # SO(3) 最大行列式偏差 |det-1|
             }
         )
 
-    return parquet_ok, ep_summaries, {
-        "left_identity_max_pos_err_m": u_id_pos,
-        "left_identity_max_rot_err_deg": u_id_rot,
-        "inter_hand_max_pos_err_m": u_h_pos,
-        "inter_hand_max_rot_err_deg": u_h_rot,
-        "gripper_max_diff": u_grip,
+    return parquet_ok, ep_summaries, {  # 返回全集判定、逐段摘要及纯 UMI 消融切片全局误差上界
+        "left_identity_max_pos_err_m": u_id_pos,  # 消融重编码左腕恒等最大平移误差（米）
+        "left_identity_max_rot_err_deg": u_id_rot,  # 消融重编码左腕恒等最大旋转误差（度）
+        "inter_hand_max_pos_err_m": u_h_pos,  # 消融重编码双臂相对最大平移误差（米）
+        "inter_hand_max_rot_err_deg": u_h_rot,  # 消融重编码双臂相对最大旋转误差（度）
+        "gripper_max_diff": u_grip,  # 消融重编码夹爪开度最大绝对差
     }
 
 
-__all__ = [
-    "check_state_manifest_metadata",
-    "evaluate_episodes_and_umi_slice",
-    "is_exact_int",
-    "load_lerobot_parquet_episodes_strict",
-    "verify_state_stats_recompute",
+__all__ = [  # 声明本模块对外导出的公共函数列表
+    "check_state_manifest_metadata",  # 三份元数据清单契约校验
+    "evaluate_episodes_and_umi_slice",  # 逐段几何闭合与纯 UMI 消融校验
+    "is_exact_int",  # 排除 bool 的严格整数相等判定
+    "load_lerobot_parquet_episodes_strict",  # Parquet 严格读取与连续段序校验
+    "verify_state_stats_recompute",  # 状态统计量全量重算比对
 ]

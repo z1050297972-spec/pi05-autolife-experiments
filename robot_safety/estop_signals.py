@@ -1,6 +1,7 @@
-"""进程级无锁链式 SIGINT/SIGTERM 急停锁存调度器（契约 C1）。
+"""进程级无锁链式 ``SIGINT``/``SIGTERM`` 急停锁存调度器。
 
-在信号处理上下文中严禁获取互斥锁，仅向已注册的安全围栏投递无锁急停请求并链式转发前序处理器。
+信号处理回调内严禁获取互斥锁：注册表采用 Copy-on-Write 不可变元组保存，
+信号到达时仅无锁遍历快照并投递急停标记，再链式转发前序处理器。
 """
 
 from __future__ import annotations
@@ -15,8 +16,6 @@ class _SignalEstopTarget(Protocol):
 
 
 class _ProcessSignalDispatcher:
-    """支持多 SafetyGuard 注册的无锁链式 OS 信号分发器。"""
-
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._guards: tuple[_SignalEstopTarget, ...] = ()
@@ -81,7 +80,11 @@ class _ProcessSignalDispatcher:
 
     def _make_handler(self, prev: Any) -> Callable[[int, Any], None]:
         def _handler(signum: int, frame: Any) -> None:
-            name = signal.Signals(signum).name if signum in signal.Signals._value2member_map_ else str(signum)
+            name = (
+                signal.Signals(signum).name
+                if signum in signal.Signals._value2member_map_
+                else str(signum)
+            )
             guards = self._guards
             for g in guards:
                 g.request_estop_from_signal(f"OS signal {name} ({signum})")

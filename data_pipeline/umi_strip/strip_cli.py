@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-if __package__ in (None, ""):  # 以脚本直接运行时，将实验根目录加入导入路径
+if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from data_pipeline.umi_strip.chunk_stats import (
@@ -20,10 +20,14 @@ from data_pipeline.umi_strip.inter_hand_invariants import verify_episode_geometr
 from data_pipeline.umi_strip.meta_pass import compute_umi_calibration_fingerprint
 from data_pipeline.umi_strip.strip_runner import strip_umi_ego_dataset_to_umi
 from data_pipeline.umi_strip.verify import verify_stripped_umi_dataset
-from relative_pose.chunk_composition import compose_step_deltas_to_chunk_anchored
-from relative_pose.inter_hand_state import transform_state_umi_ego_to_umi
-from se3_math.rot6d import rot6d_col_major_to_rotmat_batch
-from se3_math.rotation_matrix import geodesic_angle_deg_batch as so3_geodesic_deg_batch
+from policy_contract import (
+    compose_step_deltas_to_chunk_anchored,
+    transform_state_umi_ego_to_umi,
+)
+from se3_math import (
+    geodesic_angle_deg_batch as so3_geodesic_deg_batch,
+    rot6d_col_major_to_rotmat_batch,
+)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -69,7 +73,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--skip-scheme-a-dry-run",
         action="store_true",
-        help="Skip train.scheme_a.dry_run.run_dry_run_check during --verify.",
+        help="Skip Scheme A 20D processor & chunk-composition dry-run during --verify.",
     )
     return parser
 

@@ -1,0 +1,24 @@
+# ==============================================================================
+# Pika ↔ AutoLife 310 双端夹爪物理开合量程（1:1 真实米数）与 4 点电机角标定配置
+#
+# 说明：
+# - 归属模块：gripper_mapping/（同时作为 inference/robot 与 robot_posture/ 夹爪标定唯一数据源）
+# - 跨本体与策略 20D 动作/状态直接使用物理米数 d ∈ [0, max_open_m]（> 0.090 m 在 AutoLife 侧自然饱和至全开 0.090 m）。
+# ==============================================================================
+
+pika:
+  gripper:
+    min_open_m: 0.0
+    max_open_m: 0.0967
+
+autolife:
+  gripper:
+    motor_min_deg: 0.0
+    motor_max_deg: 360.0
+    encoder_overshoot_tol_deg: 5.0
+    # [motor_deg, opening_m]：motor_deg 严格递增，opening_m 严格递减（首末点即满开/全闭物理量程）
+    calibration_knots_deg_m:
+      - [0.0, 0.0900]
+      - [150.0, 0.0525]
+      - [250.0, 0.0225]
+      - [360.0, 0.0000]

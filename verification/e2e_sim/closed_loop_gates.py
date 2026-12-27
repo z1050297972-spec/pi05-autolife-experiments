@@ -8,457 +8,484 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from relative_pose.camera_relative_state import encode_robot_observation_state_20d, unpack_state_20d
-from relative_pose.canonical_frame import autolife_wrist_to_canonical
-from rigid_body.arm_ik_7dof import Autolife7DofArmIK
-from rigid_body.urdf_loader import load_urdf_kinematics
+from embodiment_specs import ArmSide, VALID_ARM_SIDES, autolife_wrist_to_canonical
+from gripper_mapping import DEFAULT_AUTOLIFE_GRIPPER_MAPPER, DEFAULT_AUTOLIFE_MAX_OPEN_M
+from inference.robot.state_encoder import encode_robot_observation_state_20d
+from policy_contract import unpack_state_20d
+from robot_kinematics import Bimanual7DofArmIK, UrdfKinematics, load_urdf_kinematics
 from robot_safety import (
-    ArmSide,
-    DEFAULT_GRIPPER_MAPPER,
     REQUIRED_EEF_COMMAND_KEYS,
     RobotObservation,
     SafetyConfig,
-    VALID_ARM_SIDES,
 )
-from se3_math.se3_transform import invert_se3
+from se3_math import invert_se3
 from verification.e2e_sim.curve_builder import verify_quat_stream_continuity
 from verification.e2e_sim.sim_clock import se3_error_tuple
 
-__all__ = [
+__all__ = [  # 声明模块公开导出的评估函数列表
     "evaluate_closed_loop_reports",
-    "evaluate_preroll_gate",
+    "record_boundary_errors",
+    "evaluate_preroll_gate",  # 导出前置过渡段门禁评估函数
 ]
 
 
-def evaluate_preroll_gate(
-    *,
-    n_prep: int,
-    init_pose_data: Mapping[str, Any] | None,
-    frame_states: Sequence[Mapping[str, Any]],
-    T_B_E_ref: Mapping[ArmSide, Sequence[np.ndarray]],
-    g_ref: Mapping[ArmSide, Sequence[float]],
-    valid_ref: str,
-    preroll_aborted: bool,
-    preroll_published: int,
-    preroll_clamped: int,
-) -> tuple[bool, dict[str, Any]]:
+def evaluate_preroll_gate(  # 评估从实机初始姿态到 episode 0 起手位的前置过渡段
+    *,  # 强制使用关键字参数防止传参错位
+    n_prep: int,  # 前置过渡步数（<=0 表示禁用）
+    init_pose_data: Mapping[str, Any] | None,  # 实机初始姿态参考数据（None 表示未提供）
+    frame_states: Sequence[Mapping[str, Any]],  # 仿真逐帧关节与末端位姿状态序列
+    T_B_E_ref: Mapping[ArmSide, Sequence[np.ndarray]],  # 任务段基座系下参考规范末端 E* 位姿序列
+    g_ref: Mapping[ArmSide, Sequence[float]],  # 任务段归一化夹爪参考开合度序列
+    valid_ref: str,  # 规范末端系 E* 参考定义标识
+    preroll_aborted: bool,  # 前置过渡是否发生中止
+    preroll_published: int,  # 前置过渡实际下发的命令步数
+    preroll_clamped: int,  # 前置过渡中被安全限幅夹断的步数
+) -> tuple[bool, dict[str, Any]]:  # 返回 (是否通过门禁, 过渡段报告字典)
     """校验前置过渡段起点（100% 实机关节一致）与终点（精确到达 ep0 起手位）。"""
-    if n_prep <= 0 or init_pose_data is None:
-        return True, {
-            "enabled": False,
-            "status": "SKIPPED",
-            "preroll_steps": 0,
+    if n_prep <= 0 or init_pose_data is None:  # 未启用前置过渡或缺少初始姿态配置
+        return True, {  # 视为通过并返回 SKIPPED 报告
+            "enabled": False,  # 标记前置过渡未启用
+            "status": "SKIPPED",  # 状态记为跳过
+            "preroll_steps": 0,  # 过渡步数记为 0
         }
 
+    # 计算第 0 帧双臂关节角与实机待命姿态的最大绝对偏差（度）
     f0_arm_err_deg = max(
-        float(np.max(np.abs(np.degrees(frame_states[0][s]["q_rad"]) - init_pose_data["arm_rest_deg"][s])))
-        for s in VALID_ARM_SIDES
+        float(np.max(np.abs(np.degrees(frame_states[0][s]["q_rad"]) - init_pose_data["arm_rest_deg"][s])))  # 单臂 7 关节最大角度偏差（deg）
+        for s in VALID_ARM_SIDES  # 遍历左臂与右臂
     )
+    # 计算第 0 帧双臂归一化夹爪开合度与实机初始值最大偏差
     f0_grip_err = max(
-        abs(float(frame_states[0][s]["gripper_01"]) - float(init_pose_data["initial_gripper_01"][s]))
-        for s in VALID_ARM_SIDES
+        abs(float(frame_states[0][s]["gripper_01"]) - float(init_pose_data["initial_gripper_01"][s]))  # 单臂夹爪 [0,1] 绝对误差
+        for s in VALID_ARM_SIDES  # 遍历左臂与右臂
     )
-    if len(frame_states) > n_prep:
-        arr_fs = frame_states[n_prep]
-        arr_pos_errs, arr_rot_errs, arr_g_errs = [], [], []
-        for s in VALID_ARM_SIDES:
-            T_e_arr = autolife_wrist_to_canonical(arr_fs[s]["T_wrist"], s, reference=valid_ref)
-            pe_a, re_a = se3_error_tuple(T_B_E_ref[s][0], T_e_arr)
-            arr_pos_errs.append(pe_a)
-            arr_rot_errs.append(re_a)
-            arr_g_errs.append(abs(float(arr_fs[s]["gripper_01"]) - g_ref[s][0]))
-        arr_pos_mm = max(arr_pos_errs)
-        arr_rot_deg = max(arr_rot_errs)
-        arr_grip_err = max(arr_g_errs)
-    else:
-        arr_pos_mm = float("inf")
-        arr_rot_deg = float("inf")
-        arr_grip_err = float("inf")
+    if len(frame_states) > n_prep:  # 确保帧序列完整覆盖前置过渡终点帧（索引 n_prep）
+        arr_fs = frame_states[n_prep]  # 取出到达 ep0 起手位时刻的仿真状态快照
+        arr_pos_errs, arr_rot_errs, arr_g_errs = [], [], []  # 初始化双臂到达位置、旋转与夹爪误差列表
+        for s in VALID_ARM_SIDES:  # 逐臂计算终点到达偏差
+            T_e_arr = autolife_wrist_to_canonical(arr_fs[s]["T_wrist"], s, reference=valid_ref)  # 腕部法兰位姿转规范末端系 E*
+            pe_a, re_a = se3_error_tuple(T_B_E_ref[s][0], T_e_arr)  # 计算相对 ep0 首帧参考位姿的 (mm, deg) 误差
+            arr_pos_errs.append(pe_a)  # 追加到达位置误差（mm）
+            arr_rot_errs.append(re_a)  # 追加到达旋转误差（deg）
+            arr_g_errs.append(abs(float(arr_fs[s]["gripper_01"]) - g_ref[s][0]))  # 追加到达夹爪开合度绝对误差
+        arr_pos_mm = max(arr_pos_errs)  # 取双臂最大到达位置误差（mm）
+        arr_rot_deg = max(arr_rot_errs)  # 取双臂最大到达旋转误差（deg）
+        arr_grip_err = max(arr_g_errs)  # 取双臂最大到达夹爪误差
+    else:  # 仿真提前中断导致未到达过渡终点
+        arr_pos_mm = float("inf")  # 位置误差置无穷大以确保门禁失败
+        arr_rot_deg = float("inf")  # 旋转误差置无穷大以确保门禁失败
+        arr_grip_err = float("inf")  # 夹爪误差置无穷大以确保门禁失败
 
+    # 综合断言过渡完整发布、零中止零夹断，且起止误差满足严格阈值
     preroll_ok = (
-        not preroll_aborted
-        and preroll_published == n_prep
-        and preroll_clamped == 0
-        and f0_arm_err_deg < 1e-5
-        and f0_grip_err < 1e-6
-        and arr_pos_mm < 0.1
-        and arr_rot_deg < 0.05
-        and arr_grip_err < 1e-4
+        not preroll_aborted  # 前置过渡未中止
+        and preroll_published == n_prep  # 发布步数严格等于预期过渡步数
+        and preroll_clamped == 0  # 未发生任何安全限幅夹断
+        and f0_arm_err_deg < 1e-5  # 起点关节偏差小于 1e-5 度
+        and f0_grip_err < 1e-6  # 起点夹爪偏差小于 1e-6
+        and arr_pos_mm < 0.1  # 终点到达位置偏差小于 0.1 mm
+        and arr_rot_deg < 0.05  # 终点到达姿态偏差小于 0.05 度
+        and arr_grip_err < 1e-4  # 终点到达夹爪偏差小于 1e-4
     )
-    return preroll_ok, {
-        "enabled": True,
-        "status": "PASS" if preroll_ok else "FAIL",
-        "preroll_steps": n_prep,
-        "published_steps": preroll_published,
-        "clamped_steps": preroll_clamped,
-        "frame0_arm_joint_max_err_deg": round(f0_arm_err_deg, 6),
-        "frame0_gripper_max_err": round(f0_grip_err, 6),
-        "arrival_at_ep0_max_pos_err_mm": round(arr_pos_mm, 6) if math.isfinite(arr_pos_mm) else None,
-        "arrival_at_ep0_max_rot_err_deg": round(arr_rot_deg, 6) if math.isfinite(arr_rot_deg) else None,
-        "arrival_at_ep0_max_grip_err": round(arr_grip_err, 6) if math.isfinite(arr_grip_err) else None,
+    return preroll_ok, {  # 返回门禁布尔结果与结构化量化报告
+        "enabled": True,  # 标记前置过渡已启用
+        "status": "PASS" if preroll_ok else "FAIL",  # 根据综合判定写入通过或失败
+        "preroll_steps": n_prep,  # 预期过渡步数
+        "published_steps": preroll_published,  # 实际发布步数
+        "clamped_steps": preroll_clamped,  # 被夹断步数
+        "frame0_arm_joint_max_err_deg": round(f0_arm_err_deg, 6),  # 第 0 帧关节最大偏差（deg）
+        "frame0_gripper_max_err": round(f0_grip_err, 6),  # 第 0 帧夹爪最大偏差
+        "arrival_at_ep0_max_pos_err_mm": round(arr_pos_mm, 6) if math.isfinite(arr_pos_mm) else None,  # 到达位置误差（mm），非有限值转 None
+        "arrival_at_ep0_max_rot_err_deg": round(arr_rot_deg, 6) if math.isfinite(arr_rot_deg) else None,  # 到达姿态误差（deg），非有限值转 None
+        "arrival_at_ep0_max_grip_err": round(arr_grip_err, 6) if math.isfinite(arr_grip_err) else None,  # 到达夹爪误差，非有限值转 None
     }
+
+
+def record_boundary_errors(
+    stats: Mapping[str, list[float]],
+    observation: RobotObservation,
+    index: int,
+    *,
+    kin: UrdfKinematics,
+    neck_deg: np.ndarray,
+    extra_joints_deg: Mapping[str, float],
+    reference: str,
+    states: np.ndarray,
+    T_C_B_indep: np.ndarray,
+    T_B_E_ref: Mapping[ArmSide, Sequence[np.ndarray]],
+) -> None:
+    """块起点和最后一帧采用同一重编码检查，分别对照原数据和独立的相机变换。"""
+    encoded = encode_robot_observation_state_20d(
+        observation, mode="umi_ego", kin=kin, neck_deg_fallback=neck_deg,
+        extra_joints_deg=dict(extra_joints_deg) or None, reference=reference,
+    )
+    measured = unpack_state_20d(encoded)
+    expected = unpack_state_20d(states[index])
+    pos, rot = se3_error_tuple(
+        invert_se3(expected["left"][0]) @ expected["right"][0],
+        invert_se3(measured["left"][0]) @ measured["right"][0],
+    )
+    stats["chunk_boundary_inter_pos_mm"].append(pos)
+    stats["chunk_boundary_inter_rot_deg"].append(rot)
+    for side in VALID_ARM_SIDES:
+        pos, rot = se3_error_tuple(T_C_B_indep @ T_B_E_ref[side][index], measured[side][0])
+        stats["chunk_boundary_cam_pos_mm"].append(pos)
+        stats["chunk_boundary_cam_rot_deg"].append(rot)
+    stats["chunk_boundary_grip_errs"].append(max(
+        abs(measured[side][1] - min(expected[side][1], DEFAULT_AUTOLIFE_MAX_OPEN_M)) for side in VALID_ARM_SIDES
+    ))
 
 
 def evaluate_closed_loop_reports(
     *,
-    urdf_path: Path,
-    ik_solver: Autolife7DofArmIK,
-    cfg_s5: SafetyConfig,
-    valid_ref: str,
-    hz_val: float,
-    nk: np.ndarray,
-    shift_m: np.ndarray,
-    merged_extra_deg: Mapping[str, float],
-    init_pose_data: Mapping[str, Any] | None,
-    init_pose_fk_errs: tuple[float | None, float | None, float | None, float | None],
-    t_bc_parity_max: float,
-    T_C_B_indep: np.ndarray,
-    st0_unshifted_max_diff: float,
-    fk_parity_max_m: float,
-    n_prep: int,
-    n_frames: int,
-    n_chunks: int,
-    states: np.ndarray,
-    T_B_E_ref: Mapping[ArmSide, Sequence[np.ndarray]],
-    g_ref: Mapping[ArmSide, Sequence[float]],
-    full_T_E_ref: Mapping[ArmSide, Sequence[np.ndarray]],
-    full_g_ref: Mapping[ArmSide, Sequence[float]],
-    frame_states: Sequence[Mapping[str, Any]],
-    pub_eef: Sequence[Mapping[str, Any]],
-    pub_grip: Sequence[Mapping[str, Any]],
-    exec_stats: Mapping[str, Any],
-    flip_stress_ok: bool,
-    flip_stress_report: Mapping[str, Any],
-    wall_ns_now: int,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    urdf_path: Path | UrdfKinematics,
+    ik_solver: Bimanual7DofArmIK,
+    cfg_s5: SafetyConfig,  # Stage 5 安全配置（含工作空间盒、控制模式与步长阈值）
+    valid_ref: str,  # 规范末端系 E* 参考定义标识
+    hz_val: float,  # 控制循环频率（Hz），用于由步长换算速度
+    nk: np.ndarray,  # 当前颈部关节角数组（deg）
+    shift_m: np.ndarray,  # 起点就绪偏移向量（m）
+    merged_extra_deg: Mapping[str, float],  # 合并后的附加身体关节角度字典（deg）
+    init_pose_data: Mapping[str, Any] | None,  # 实机初始姿态数据（None 表示未启用）
+    init_pose_fk_errs: tuple[float | None, float | None, float | None, float | None],  # 实机初始姿态手部与头部 FK 误差四元组
+    t_bc_parity_max: float,  # 独立头显相机正运动学 T_{B<-C} 一致性最大偏差
+    T_C_B_indep: np.ndarray,  # 独立计算的基座到相机外参变换 T_{C<-B}
+    st0_unshifted_max_diff: float,  # 未偏移第 0 帧状态往返重编码最大绝对差
+    fk_parity_max_m: float,  # IK 求解器 FK 与 Stage 2.1 参考的最大位置偏差（m）
+    n_prep: int,  # 前置过渡步数
+    n_frames: int,  # 任务段总帧数
+    n_chunks: int,  # 任务段切分的 action chunk 数量
+    states: np.ndarray,  # 数据集 20D 相机系参考状态数组
+    T_B_E_ref: Mapping[ArmSide, Sequence[np.ndarray]],  # 任务段基座系参考规范末端 E* 位姿序列
+    g_ref: Mapping[ArmSide, Sequence[float]],  # 任务段参考夹爪归一化开合序列
+    full_T_E_ref: Mapping[ArmSide, Sequence[np.ndarray]],  # 含前置过渡的全序列参考规范末端位姿
+    full_g_ref: Mapping[ArmSide, Sequence[float]],  # 含前置过渡的全序列参考夹爪开合度
+    frame_states: Sequence[Mapping[str, Any]],  # 仿真逐帧实际执行状态序列
+    pub_eef: Sequence[Mapping[str, Any]],  # 后端记录的已发布 EEF 命令序列
+    pub_grip: Sequence[Mapping[str, Any]],  # 后端记录的已发布夹爪命令序列
+    exec_stats: Mapping[str, Any],  # 安全执行器统计字典（发布/拒绝/夹断/中止/急停）
+    flip_stress_ok: bool,  # 四元数反馈翻转压测是否通过
+    flip_stress_report: Mapping[str, Any],  # 四元数反馈翻转压测详细报告
+    wall_ns_now: int,  # 终帧重编码构造观测所用的单调/墙钟纳秒时间戳
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:  # 返回 (stage_4_report, stage_5_report, trace_metrics)
     """汇总全序列闭环追踪误差、URDF 速度限位、工作空间盒与终帧重编码，产出 Stage 4 & 5 报告。"""
-    n_trans = n_frames - 1
-    n_total_frames = n_prep + n_frames
-    n_total_trans = n_prep + n_trans
+    n_trans = n_frames - 1  # 任务段相邻帧状态转移步数
+    n_total_frames = n_prep + n_frames  # 含前置过渡的总帧数
+    n_total_trans = n_prep + n_trans  # 含前置过渡的总转移命令步数
 
-    e2e_tip_pos_err_mm: dict[ArmSide, list[float]] = {"left": [], "right": []}
-    e2e_tip_rot_err_deg: dict[ArmSide, list[float]] = {"left": [], "right": []}
-    e2e_grip_err: dict[ArmSide, list[float]] = {"left": [], "right": []}
-    ik_pos_err_mm: dict[ArmSide, list[float]] = {"left": [], "right": []}
-    ik_rot_err_deg: dict[ArmSide, list[float]] = {"left": [], "right": []}
-    ik_max_dq_deg: dict[ArmSide, list[float]] = {"left": [], "right": []}
-    ik_min_margin_deg: dict[ArmSide, list[float]] = {"left": [], "right": []}
-    wrist_xyz_all: dict[ArmSide, list[np.ndarray]] = {"left": [], "right": []}
-    motor_deg_all: dict[ArmSide, list[float]] = {"left": [], "right": []}
-    urdf_grip_deg_all: dict[ArmSide, list[float]] = {"left": [], "right": []}
-    arm_vel_ratio_max: dict[ArmSide, float] = {"left": 0.0, "right": 0.0}
-    arm_vel_exceed_count: dict[ArmSide, int] = {"left": 0, "right": 0}
-    grip_vel_max_rad_s: dict[ArmSide, float] = {"left": 0.0, "right": 0.0}
-    grip_vel_exceed_count: dict[ArmSide, int] = {"left": 0, "right": 0}
-    ws_min = np.asarray(cfg_s5.ws_min_m, dtype=np.float64)
-    ws_max = np.asarray(cfg_s5.ws_max_m, dtype=np.float64)
+    e2e_tip_pos_err_mm: dict[ArmSide, list[float]] = {"left": [], "right": []}  # 双臂规范末端 E* 闭环位置误差序列（mm）
+    e2e_tip_rot_err_deg: dict[ArmSide, list[float]] = {"left": [], "right": []}  # 双臂规范末端 E* 闭环姿态误差序列（deg）
+    e2e_grip_err: dict[ArmSide, list[float]] = {"left": [], "right": []}  # 双臂夹爪归一化开合闭环误差序列
+    ik_pos_err_mm: dict[ArmSide, list[float]] = {"left": [], "right": []}  # 双臂 7-DOF IK 收敛位置残差（mm）
+    ik_rot_err_deg: dict[ArmSide, list[float]] = {"left": [], "right": []}  # 双臂 7-DOF IK 收敛姿态残差（deg）
+    ik_max_dq_deg: dict[ArmSide, list[float]] = {"left": [], "right": []}  # 双臂单步最大关节变化角（deg）
+    ik_min_margin_deg: dict[ArmSide, list[float]] = {"left": [], "right": []}  # 双臂关节距限位最小余量（deg）
+    wrist_xyz_all: dict[ArmSide, list[np.ndarray]] = {"left": [], "right": []}  # 双臂腕部法兰基座系 xyz 轨迹（m）
+    motor_deg_all: dict[ArmSide, list[float]] = {"left": [], "right": []}  # 双臂夹爪电机角度轨迹（deg）
+    urdf_grip_deg_all: dict[ArmSide, list[float]] = {"left": [], "right": []}  # 双臂 URDF 主夹爪关节角度轨迹（deg）
+    arm_vel_ratio_max: dict[ArmSide, float] = {"left": 0.0, "right": 0.0}  # 双臂关节速度占 URDF 上限的最大比值
+    arm_vel_exceed_count: dict[ArmSide, int] = {"left": 0, "right": 0}  # 双臂关节速度超限帧数统计
+    grip_vel_max_rad_s: dict[ArmSide, float] = {"left": 0.0, "right": 0.0}  # 双臂夹爪最大角速度（rad/s）
+    grip_vel_exceed_count: dict[ArmSide, int] = {"left": 0, "right": 0}  # 双臂夹爪速度超限帧数统计
+    ws_min = np.asarray(cfg_s5.ws_min_m, dtype=np.float64)  # Stage 5 默认工作空间盒下界（m）
+    ws_max = np.asarray(cfg_s5.ws_max_m, dtype=np.float64)  # Stage 5 默认工作空间盒上界（m）
 
-    for idx_f, fs in enumerate(frame_states):
-        if idx_f >= n_total_frames:
-            break
-        for side in VALID_ARM_SIDES:
-            sd = fs[side]
-            T_w = sd["T_wrist"]
-            T_e_ach = autolife_wrist_to_canonical(T_w, side, reference=valid_ref)
-            pe, re = se3_error_tuple(full_T_E_ref[side][idx_f], T_e_ach)
-            e2e_tip_pos_err_mm[side].append(pe)
-            e2e_tip_rot_err_deg[side].append(re)
-            e2e_grip_err[side].append(abs(float(sd["gripper_01"]) - full_g_ref[side][idx_f]))
-            ik_pos_err_mm[side].append(float(sd["pos_err_mm"]))
-            ik_rot_err_deg[side].append(float(sd["rot_err_deg"]))
-            ik_max_dq_deg[side].append(float(sd["max_joint_step_deg"]))
-            ik_min_margin_deg[side].append(float(sd["min_limit_margin_deg"]))
-            wrist_xyz_all[side].append(T_w[:3, 3].copy())
-            motor_deg_all[side].append(float(sd["motor_deg"]))
-            urdf_grip_deg_all[side].append(float(sd["urdf_gripper_deg"]))
+    for idx_f, fs in enumerate(frame_states):  # 逐帧统计跟踪误差、IK 指标与关节速度
+        if idx_f >= n_total_frames:  # 防止异常多帧越界访问参考轨迹
+            break  # 达到期望总帧数后提前终止循环
+        for side in VALID_ARM_SIDES:  # 分别处理左臂与右臂状态
+            sd = fs[side]  # 取出当前帧该臂侧状态字典
+            T_w = sd["T_wrist"]  # 基座系下实际腕部法兰 4x4 位姿
+            T_e_ach = autolife_wrist_to_canonical(T_w, side, reference=valid_ref)  # 将实际腕部位姿转换至规范末端系 E*
+            pe, re = se3_error_tuple(full_T_E_ref[side][idx_f], T_e_ach)  # 计算相对全序列参考的 (mm, deg) 误差
+            e2e_tip_pos_err_mm[side].append(pe)  # 记录末端位置跟踪误差（mm）
+            e2e_tip_rot_err_deg[side].append(re)  # 记录末端姿态跟踪误差（deg）
+            e2e_grip_err[side].append(abs(float(sd["gripper_01"]) - full_g_ref[side][idx_f]))  # 记录夹爪开合跟踪误差
+            ik_pos_err_mm[side].append(float(sd["pos_err_mm"]))  # 记录 IK 求解位置残差（mm）
+            ik_rot_err_deg[side].append(float(sd["rot_err_deg"]))  # 记录 IK 求解姿态残差（deg）
+            ik_max_dq_deg[side].append(float(sd["max_joint_step_deg"]))  # 记录单步最大关节增量（deg）
+            ik_min_margin_deg[side].append(float(sd["min_limit_margin_deg"]))  # 记录距关节软硬限位最小余量（deg）
+            wrist_xyz_all[side].append(T_w[:3, 3].copy())  # 拷贝保存腕部位置向量用于工作空间盒检查
+            motor_deg_all[side].append(float(sd["motor_deg"]))  # 记录夹爪电机角度（deg）
+            urdf_grip_deg_all[side].append(float(sd["urdf_gripper_deg"]))  # 记录 URDF 主夹爪关节角（deg）
 
-            if idx_f > 0:
-                arm_vels = np.asarray(sd["joint_step_rad"], dtype=np.float64) * hz_val
-                arm_lims = ik_solver.arm_velocity_limits_rad_s(side)
-                arm_vel_ratio_max[side] = max(arm_vel_ratio_max[side], float(np.max(arm_vels / arm_lims)))
-                if np.any(arm_vels > arm_lims + 1e-9):
-                    arm_vel_exceed_count[side] += 1
+            if idx_f > 0:  # 第 2 帧起利用相邻帧差分与控制频率估算速度
+                arm_vels = np.asarray(sd["joint_step_rad"], dtype=np.float64) * hz_val  # 7 关节角步长乘控制频率得到角速度（rad/s）
+                arm_lims = ik_solver.arm_velocity_limits_rad_s(side)  # 查询 URDF 定义的 7 关节速度上限（rad/s）
+                arm_vel_ratio_max[side] = max(arm_vel_ratio_max[side], float(np.max(arm_vels / arm_lims)))  # 更新最大速度占空比
+                if np.any(arm_vels > arm_lims + 1e-9):  # 留 1e-9 浮点容差判定是否超速
+                    arm_vel_exceed_count[side] += 1  # 累加机械臂超速帧数
 
-                prev_g_deg = float(frame_states[idx_f - 1][side]["urdf_gripper_deg"])
-                g_vel_rad_s = abs(math.radians(float(sd["urdf_gripper_deg"]) - prev_g_deg)) * hz_val
-                grip_vel_max_rad_s[side] = max(grip_vel_max_rad_s[side], g_vel_rad_s)
-                if g_vel_rad_s > ik_solver.gripper_velocity_limit_rad_s(side) + 1e-9:
-                    grip_vel_exceed_count[side] += 1
+                prev_g_deg = float(frame_states[idx_f - 1][side]["urdf_gripper_deg"])  # 读取上一帧 URDF 主夹爪角度（deg）
+                g_vel_rad_s = abs(math.radians(float(sd["urdf_gripper_deg"]) - prev_g_deg)) * hz_val  # 换算夹爪角速度（rad/s）
+                grip_vel_max_rad_s[side] = max(grip_vel_max_rad_s[side], g_vel_rad_s)  # 更新夹爪峰值角速度
+                if g_vel_rad_s > ik_solver.gripper_velocity_limit_rad_s(side) + 1e-9:  # 留 1e-9 浮点容差比对夹爪速度上限
+                    grip_vel_exceed_count[side] += 1  # 累加夹爪超速帧数
 
-    preroll_ok, preroll_report = evaluate_preroll_gate(
-        n_prep=n_prep,
-        init_pose_data=init_pose_data,
-        frame_states=frame_states,
-        T_B_E_ref=T_B_E_ref,
-        g_ref=g_ref,
-        valid_ref=valid_ref,
-        preroll_aborted=bool(exec_stats["preroll_aborted"]),
-        preroll_published=int(exec_stats["preroll_published"]),
-        preroll_clamped=int(exec_stats["preroll_clamped"]),
+    preroll_ok, preroll_report = evaluate_preroll_gate(  # 调用前置过渡段门禁评估函数
+        n_prep=n_prep,  # 传入过渡步数
+        init_pose_data=init_pose_data,  # 传入实机初始姿态数据
+        frame_states=frame_states,  # 传入全序列仿真状态
+        T_B_E_ref=T_B_E_ref,  # 传入任务段参考末端位姿
+        g_ref=g_ref,  # 传入任务段参考夹爪值
+        valid_ref=valid_ref,  # 传入规范末端参考定义
+        preroll_aborted=bool(exec_stats["preroll_aborted"]),  # 传入过渡段中止标记
+        preroll_published=int(exec_stats["preroll_published"]),  # 传入过渡段已发布步数
+        preroll_clamped=int(exec_stats["preroll_clamped"]),  # 传入过渡段夹断步数
     )
 
+    # 校验后端记录的 EEF/夹爪命令数与仿真总帧数严格一致
     backend_cmd_counts_ok = (
-        len(pub_eef) == n_total_trans and len(pub_grip) == n_total_trans and len(frame_states) == n_total_frames
+        len(pub_eef) == n_total_trans and len(pub_grip) == n_total_trans and len(frame_states) == n_total_frames  # 断言发布步数等于转移数且帧数完整
     )
-    backend_grip_cmd_max_err = 0.0
-    if backend_cmd_counts_ok:
-        for k in range(n_total_trans):
-            for side in VALID_ARM_SIDES:
-                gk = f"{side}_gripper_target_joints_position"
-                if gk not in pub_grip[k]:
-                    backend_cmd_counts_ok = False
-                    break
-                g_cmd_01 = DEFAULT_GRIPPER_MAPPER.motor_deg_to_gripper_01(float(pub_grip[k][gk][0]))
-                backend_grip_cmd_max_err = max(backend_grip_cmd_max_err, abs(g_cmd_01 - full_g_ref[side][k + 1]))
+    backend_grip_cmd_max_err = 0.0  # 初始化后端夹爪命令反算最大误差
+    if backend_cmd_counts_ok:  # 仅在命令数量完整时逐帧核对夹爪下发值
+        for k in range(n_total_trans):  # 遍历每一步夹爪控制命令
+            for side in VALID_ARM_SIDES:  # 核对左爪与右爪下发字段
+                gk = f"{side}_gripper_target_joints_position"  # 构造后端夹爪目标关节位置键名
+                if gk not in pub_grip[k]:  # 缺失必填夹爪键名则判为不完整
+                    backend_cmd_counts_ok = False  # 置命令完整性失败
+                    break  # 终止当前步臂侧检查
+                g_cmd_01 = DEFAULT_AUTOLIFE_GRIPPER_MAPPER.motor_deg_to_01(
+                    float(pub_grip[k][gk][0]), encoder_overshoot_tol_deg=0.0
+                )
+                backend_grip_cmd_max_err = max(backend_grip_cmd_max_err, abs(g_cmd_01 - full_g_ref[side][k + 1]))  # 比对下一步参考夹爪值更新最大误差
 
-    quat_cont = verify_quat_stream_continuity(pub_eef, expected_commands=n_total_trans)
+    quat_cont = verify_quat_stream_continuity(pub_eef, expected_commands=n_total_trans)  # 校验已发布 EEF 四元数流完整性与连续性
+    # 校验每条 EEF 下发载荷严格包含必填的 4 个字段键
     payload_keys_ok = (len(pub_eef) == n_total_trans) and all(
-        set(c.keys()) == set(REQUIRED_EEF_COMMAND_KEYS) for c in pub_eef
+        set(c.keys()) == set(REQUIRED_EEF_COMMAND_KEYS) for c in pub_eef  # 精确比对键集合防止多键或漏键
     )
 
-    ws_stats: dict[str, Any] = {}
-    ws_all_ok = len(frame_states) == n_total_frames
-    for side in VALID_ARM_SIDES:
-        arr = np.vstack(wrist_xyz_all[side]) if wrist_xyz_all[side] else np.zeros((0, 3), dtype=np.float64)
+    ws_stats: dict[str, Any] = {}  # 初始化各臂工作空间边界统计字典
+    ws_all_ok = len(frame_states) == n_total_frames  # 要求帧数完整才允许工作空间门禁通过
+    for side in VALID_ARM_SIDES:  # 逐臂统计腕部法兰位置范围与盒内占比
+        arr = np.vstack(wrist_xyz_all[side]) if wrist_xyz_all[side] else np.zeros((0, 3), dtype=np.float64)  # 堆叠为 (N,3) 数组并兼容空序列
+        # 判断每帧腕部坐标是否均落在 Stage 5 默认工作空间盒内（含 1e-9 容差）
         in_box = (
-            np.all((arr >= ws_min - 1e-9) & (arr <= ws_max + 1e-9), axis=1)
-            if len(arr) > 0
-            else np.array([], dtype=bool)
+            np.all((arr >= ws_min - 1e-9) & (arr <= ws_max + 1e-9), axis=1)  # 三轴同时满足上下界约束
+            if len(arr) > 0  # 非空时逐行判定
+            else np.array([], dtype=bool)  # 空序列返回空布尔数组
         )
-        in_cnt = int(np.sum(in_box))
-        frac = float(in_cnt / len(arr)) if len(arr) > 0 else 0.0
-        ws_all_ok = ws_all_ok and (len(arr) == n_total_frames and in_cnt == len(arr))
-        ws_stats[side] = {
-            "x_m": [round(float(arr[:, 0].min()), 4), round(float(arr[:, 0].max()), 4)] if len(arr) else [0.0, 0.0],
-            "y_m": [round(float(arr[:, 1].min()), 4), round(float(arr[:, 1].max()), 4)] if len(arr) else [0.0, 0.0],
-            "z_m": [round(float(arr[:, 2].min()), 4), round(float(arr[:, 2].max()), 4)] if len(arr) else [0.0, 0.0],
-            "within_stage5_default_ws_count": in_cnt,
-            "total_frames": int(len(arr)),
-            "within_stage5_default_ws_fraction": round(frac, 6),
+        in_cnt = int(np.sum(in_box))  # 统计盒内合规帧总数
+        frac = float(in_cnt / len(arr)) if len(arr) > 0 else 0.0  # 计算盒内帧占比（空序列置 0）
+        ws_all_ok = ws_all_ok and (len(arr) == n_total_frames and in_cnt == len(arr))  # 要求双臂全部帧均在工作空间盒内
+        ws_stats[side] = {  # 记录当前臂侧的 xyz 极值与合规统计
+            "x_m": [round(float(arr[:, 0].min()), 4), round(float(arr[:, 0].max()), 4)] if len(arr) else [0.0, 0.0],  # X 轴范围（m）
+            "y_m": [round(float(arr[:, 1].min()), 4), round(float(arr[:, 1].max()), 4)] if len(arr) else [0.0, 0.0],  # Y 轴范围（m）
+            "z_m": [round(float(arr[:, 2].min()), 4), round(float(arr[:, 2].max()), 4)] if len(arr) else [0.0, 0.0],  # Z 轴范围（m）
+            "within_stage5_default_ws_count": in_cnt,  # 处于默认工作空间盒内的帧数
+            "total_frames": int(len(arr)),  # 该臂记录的总帧数
+            "within_stage5_default_ws_fraction": round(frac, 6),  # 盒内帧占比（保留 6 位小数）
         }
 
-    chunk_boundary_inter_pos_mm = list(exec_stats["chunk_boundary_inter_pos_mm"])
-    chunk_boundary_inter_rot_deg = list(exec_stats["chunk_boundary_inter_rot_deg"])
-    chunk_boundary_cam_pos_mm = list(exec_stats["chunk_boundary_cam_pos_mm"])
-    chunk_boundary_cam_rot_deg = list(exec_stats["chunk_boundary_cam_rot_deg"])
-    chunk_boundary_grip_errs = list(exec_stats["chunk_boundary_grip_errs"])
-    aborted_chunks = int(exec_stats["aborted_chunks"])
-    estop_seen = bool(exec_stats["estop_seen"])
-    full_frames_ok = len(frame_states) == n_total_frames
+    boundaries = {key: list(values) for key, values in exec_stats.items() if key.startswith("chunk_boundary_")}
+    aborted_chunks = int(exec_stats["aborted_chunks"])  # 提取执行期间被中止的 chunk 数
+    estop_seen = bool(exec_stats["estop_seen"])  # 提取是否触发急停标志
+    full_frames_ok = len(frame_states) == n_total_frames  # 校验实际仿真帧数是否等于预期总帧数
 
-    final_frame_verified = False
-    if full_frames_ok and aborted_chunks == 0 and not estop_seen:
+    final_frame_verified = False  # 终帧重编码闭环校验默认未完成
+    if full_frames_ok and aborted_chunks == 0 and not estop_seen:  # 仅在全帧无中止无急停时校验终帧重编码
         kin_end = load_urdf_kinematics(urdf_path)
-        fs_end = frame_states[-1]
-        obs_end = RobotObservation(
-            ts_ns=wall_ns_now,
-            left_pos=fs_end["left"]["T_wrist"][:3, 3].copy(),
-            left_quat_xyzw=fs_end["left"]["quat_xyzw"].copy(),
-            right_pos=fs_end["right"]["T_wrist"][:3, 3].copy(),
-            right_quat_xyzw=fs_end["right"]["quat_xyzw"].copy(),
-            left_gripper_01=float(fs_end["left"]["gripper_01"]),
-            right_gripper_01=float(fs_end["right"]["gripper_01"]),
-            neck_deg=nk.copy(),
+        fs_end = frame_states[-1]  # 取出最后一帧的实际仿真状态
+        obs_end = RobotObservation(  # 将终帧腕部位姿、夹爪与颈角封装为标准观测对象
+            ts_ns=wall_ns_now,  # 填入纳秒时间戳
+            left_pos=fs_end["left"]["T_wrist"][:3, 3].copy(),  # 左腕基座系位置（m）
+            left_quat_xyzw=fs_end["left"]["quat_xyzw"].copy(),  # 左腕基座系 xyzw 四元数
+            right_pos=fs_end["right"]["T_wrist"][:3, 3].copy(),  # 右腕基座系位置（m）
+            right_quat_xyzw=fs_end["right"]["quat_xyzw"].copy(),  # 右腕基座系 xyzw 四元数
+            left_gripper_01=float(fs_end["left"]["gripper_01"]),  # 左爪归一化开合度 [0,1]
+            right_gripper_01=float(fs_end["right"]["gripper_01"]),  # 右爪归一化开合度 [0,1]
+            neck_deg=nk.copy(),  # 当前颈部关节角（deg）
         )
-        re_end = encode_robot_observation_state_20d(
-            obs_end,
-            mode="umi_ego",
-            kin=kin_end,
-            neck_deg_fallback=nk,
-            extra_joints_deg=dict(merged_extra_deg) or None,
-            reference=valid_ref,
+        record_boundary_errors(
+            boundaries, obs_end, -1, kin=kin_end, neck_deg=nk, extra_joints_deg=merged_extra_deg,
+            reference=valid_ref, states=states, T_C_B_indep=T_C_B_indep, T_B_E_ref=T_B_E_ref,
         )
-        unp_end = unpack_state_20d(re_end)
-        unp_pq_end = unpack_state_20d(states[-1])
-        pe_he, re_he = se3_error_tuple(
-            invert_se3(unp_pq_end["left"][0]) @ unp_pq_end["right"][0],
-            invert_se3(unp_end["left"][0]) @ unp_end["right"][0],
-        )
-        chunk_boundary_inter_pos_mm.append(pe_he)
-        chunk_boundary_inter_rot_deg.append(re_he)
-        for side in VALID_ARM_SIDES:
-            pe_ce, re_ce = se3_error_tuple(T_C_B_indep @ T_B_E_ref[side][-1], unp_end[side][0])
-            chunk_boundary_cam_pos_mm.append(pe_ce)
-            chunk_boundary_cam_rot_deg.append(re_ce)
-        chunk_boundary_grip_errs.append(
-            max(abs(unp_end["left"][1] - unp_pq_end["left"][1]), abs(unp_end["right"][1] - unp_pq_end["right"][1]))
-        )
-        final_frame_verified = True
+        final_frame_verified = True  # 标记终帧重编码闭环校验已完成
 
+    # 确认全部 n_chunks 个起点边界加终帧共 n_chunks+1 个边界均已验证且全帧在工作空间内
     all_boundaries_checked = (
-        len(chunk_boundary_inter_pos_mm) == n_chunks + 1
-        and final_frame_verified
-        and full_frames_ok
-        and ws_all_ok
+        len(boundaries["chunk_boundary_inter_pos_mm"]) == n_chunks + 1  # 校验边界数量含终帧
+        and final_frame_verified  # 终帧已完成重编码校验
+        and full_frames_ok  # 仿真帧数完整
+        and ws_all_ok  # 全帧位于工作空间盒内
     )
-    s4_cam_pos = max(chunk_boundary_cam_pos_mm) if chunk_boundary_cam_pos_mm else float("inf")
-    s4_cam_rot = max(chunk_boundary_cam_rot_deg) if chunk_boundary_cam_rot_deg else float("inf")
-    s4_inter_pos = max(chunk_boundary_inter_pos_mm) if chunk_boundary_inter_pos_mm else float("inf")
-    s4_inter_rot = max(chunk_boundary_inter_rot_deg) if chunk_boundary_inter_rot_deg else float("inf")
-    s4_grip_err = max(chunk_boundary_grip_errs) if chunk_boundary_grip_errs else float("inf")
+    s4_cam_pos = max(boundaries["chunk_boundary_cam_pos_mm"], default=float("inf"))  # 相机系最大位置误差（空列表记无穷大）
+    s4_cam_rot = max(boundaries["chunk_boundary_cam_rot_deg"], default=float("inf"))  # 相机系最大姿态误差（deg）
+    s4_inter_pos = max(boundaries["chunk_boundary_inter_pos_mm"], default=float("inf"))  # 双臂相对最大位置误差（mm）
+    s4_inter_rot = max(boundaries["chunk_boundary_inter_rot_deg"], default=float("inf"))  # 双臂相对最大姿态误差（deg）
+    s4_grip_err = max(boundaries["chunk_boundary_grip_errs"], default=float("inf"))  # 边界夹爪最大绝对误差
 
+    # 解包实机初始姿态手部与头部 FK 误差四元组
     init_pose_fk_err_mm, init_pose_fk_rot_err_deg, init_pose_head_fk_err_mm, init_pose_head_fk_rot_err_deg = (
-        init_pose_fk_errs
+        init_pose_fk_errs  # 依次为手部位置/旋转误差与头部位置/旋转误差
     )
+    # 若启用实机初始姿态，要求手部与头部 FK 误差均低于 0.1 mm / 0.05 deg
     init_pose_ok = init_pose_fk_err_mm is None or (
-        init_pose_fk_err_mm < 0.1
-        and init_pose_fk_rot_err_deg is not None
-        and init_pose_fk_rot_err_deg < 0.05
-        and init_pose_head_fk_err_mm is not None
-        and init_pose_head_fk_err_mm < 0.1
-        and init_pose_head_fk_rot_err_deg is not None
-        and init_pose_head_fk_rot_err_deg < 0.05
+        init_pose_fk_err_mm < 0.1  # 初始姿态手部 FK 位置误差 < 0.1 mm
+        and init_pose_fk_rot_err_deg is not None  # 手部旋转误差须有效
+        and init_pose_fk_rot_err_deg < 0.05  # 初始姿态手部 FK 旋转误差 < 0.05 deg
+        and init_pose_head_fk_err_mm is not None  # 头部位置误差须有效
+        and init_pose_head_fk_err_mm < 0.1  # 初始姿态头部 FK 位置误差 < 0.1 mm
+        and init_pose_head_fk_rot_err_deg is not None  # 头部旋转误差须有效
+        and init_pose_head_fk_rot_err_deg < 0.05  # 初始姿态头部 FK 旋转误差 < 0.05 deg
     )
+    # 综合判定 Stage 4 几何一致性、往返重编码与全边界闭环误差是否达标
     s4_ok = (
-        init_pose_ok
-        and preroll_ok
-        and t_bc_parity_max < 1e-12
-        and st0_unshifted_max_diff < 1e-5
-        and all_boundaries_checked
-        and s4_inter_pos < 0.5
-        and s4_inter_rot < 0.05
-        and s4_cam_pos < 0.5
-        and s4_cam_rot < 0.05
-        and s4_grip_err < 1e-4
+        init_pose_ok  # 实机初始姿态 FK 校验通过
+        and preroll_ok  # 前置过渡门禁通过
+        and t_bc_parity_max < 1e-12  # 独立头部相机 FK 一致性达到机器精度
+        and st0_unshifted_max_diff < 1e-5  # 未偏移首帧状态往返误差 < 1e-5
+        and all_boundaries_checked  # 全部 chunk 边界及终帧完成校验
+        and s4_inter_pos < 0.5  # 双臂相对位置最大误差 < 0.5 mm
+        and s4_inter_rot < 0.05  # 双臂相对姿态最大误差 < 0.05 deg
+        and s4_cam_pos < 0.5  # 相机系位置最大误差 < 0.5 mm
+        and s4_cam_rot < 0.05  # 相机系姿态最大误差 < 0.05 deg
+        and s4_grip_err < 1e-4  # 夹爪最大绝对偏差 < 1e-4
     )
-    stage_4_report: dict[str, Any] = {
-        "status": "PASS" if s4_ok else "FAIL",
-        "init_pose_json": None if init_pose_data is None else init_pose_data["path"],
-        "init_pose_live_fk_max_err_mm": None if init_pose_fk_err_mm is None else round(init_pose_fk_err_mm, 6),
-        "init_pose_live_fk_max_rot_err_deg": (
-            None if init_pose_fk_rot_err_deg is None else round(init_pose_fk_rot_err_deg, 6)
+    stage_4_report: dict[str, Any] = {  # 组装 Stage 4 量化验收报告字典
+        "status": "PASS" if s4_ok else "FAIL",  # Stage 4 总体通过或失败状态
+        "init_pose_json": None if init_pose_data is None else init_pose_data["path"],  # 使用的初始姿态 JSON 路径
+        "init_pose_live_fk_max_err_mm": None if init_pose_fk_err_mm is None else round(init_pose_fk_err_mm, 6),  # 初始手部 FK 位置误差（mm）
+        "init_pose_live_fk_max_rot_err_deg": (  # 初始手部 FK 姿态误差（deg）
+            None if init_pose_fk_rot_err_deg is None else round(init_pose_fk_rot_err_deg, 6)  # 保留 6 位小数或置 None
         ),
-        "init_pose_live_head_fk_max_err_mm": (
-            None if init_pose_head_fk_err_mm is None else round(init_pose_head_fk_err_mm, 6)
+        "init_pose_live_head_fk_max_err_mm": (  # 初始头部 FK 位置误差（mm）
+            None if init_pose_head_fk_err_mm is None else round(init_pose_head_fk_err_mm, 6)  # 保留 6 位小数或置 None
         ),
-        "init_pose_live_head_fk_max_rot_err_deg": (
-            None if init_pose_head_fk_rot_err_deg is None else round(init_pose_head_fk_rot_err_deg, 6)
+        "init_pose_live_head_fk_max_rot_err_deg": (  # 初始头部 FK 姿态误差（deg）
+            None if init_pose_head_fk_rot_err_deg is None else round(init_pose_head_fk_rot_err_deg, 6)  # 保留 6 位小数或置 None
         ),
-        "preroll_from_init_pose": preroll_report,
-        "extra_body_joints_deg": {k: round(float(v), 3) for k, v in merged_extra_deg.items()},
-        "neck_deg": [round(float(x), 3) for x in nk],
-        "start_ready_offset_m": [round(float(x), 4) for x in shift_m],
-        "independent_head_cam_fk_parity_max_abs": t_bc_parity_max,
-        "unshifted_frame0_roundtrip_max_abs_diff": st0_unshifted_max_diff,
-        "chunk_boundaries_expected": n_chunks + 1,
-        "chunk_boundaries_verified": len(chunk_boundary_inter_pos_mm),
-        "final_frame_verified": final_frame_verified,
-        "closed_loop_camera_frame_max_pos_err_mm": round(s4_cam_pos, 6) if math.isfinite(s4_cam_pos) else None,
-        "closed_loop_camera_frame_max_rot_err_deg": round(s4_cam_rot, 6) if math.isfinite(s4_cam_rot) else None,
-        "closed_loop_inter_arm_max_pos_err_mm": round(s4_inter_pos, 6) if math.isfinite(s4_inter_pos) else None,
-        "closed_loop_inter_arm_max_rot_err_deg": round(s4_inter_rot, 6) if math.isfinite(s4_inter_rot) else None,
-        "closed_loop_gripper_max_abs_diff": round(s4_grip_err, 6) if math.isfinite(s4_grip_err) else None,
-        "wrist_workspace_bounds": ws_stats,
+        "preroll_from_init_pose": preroll_report,  # 内嵌前置过渡段门禁报告
+        "extra_body_joints_deg": {k: round(float(v), 3) for k, v in merged_extra_deg.items()},  # 附加身体关节角（deg）
+        "neck_deg": [round(float(x), 3) for x in nk],  # 颈部关节角列表（deg）
+        "start_ready_offset_m": [round(float(x), 4) for x in shift_m],  # 起点就绪平移偏移（m）
+        "independent_head_cam_fk_parity_max_abs": t_bc_parity_max,  # 独立头部相机 FK 最大绝对偏差
+        "unshifted_frame0_roundtrip_max_abs_diff": st0_unshifted_max_diff,  # 未偏移首帧往返重编码误差
+        "chunk_boundaries_expected": n_chunks + 1,  # 期望校验边界总数（含终帧）
+        "chunk_boundaries_verified": len(boundaries["chunk_boundary_inter_pos_mm"]),  # 实际完成校验边界数
+        "final_frame_verified": final_frame_verified,  # 终帧是否已完成重编码验证
+        "closed_loop_camera_frame_max_pos_err_mm": round(s4_cam_pos, 6) if math.isfinite(s4_cam_pos) else None,  # 相机系闭环最大位置误差（mm）
+        "closed_loop_camera_frame_max_rot_err_deg": round(s4_cam_rot, 6) if math.isfinite(s4_cam_rot) else None,  # 相机系闭环最大姿态误差（deg）
+        "closed_loop_inter_arm_max_pos_err_mm": round(s4_inter_pos, 6) if math.isfinite(s4_inter_pos) else None,  # 双臂相对闭环最大位置误差（mm）
+        "closed_loop_inter_arm_max_rot_err_deg": round(s4_inter_rot, 6) if math.isfinite(s4_inter_rot) else None,  # 双臂相对闭环最大姿态误差（deg）
+        "closed_loop_gripper_max_abs_diff": round(s4_grip_err, 6) if math.isfinite(s4_grip_err) else None,  # 边界夹爪最大绝对偏差
+        "wrist_workspace_bounds": ws_stats,  # 双臂腕部工作空间范围与盒内占比统计
     }
 
+    # 断言左右臂及左右夹爪全序列零 URDF 速度超限
     urdf_vel_ok = (
-        arm_vel_exceed_count["left"] == 0
-        and arm_vel_exceed_count["right"] == 0
-        and grip_vel_exceed_count["left"] == 0
-        and grip_vel_exceed_count["right"] == 0
+        arm_vel_exceed_count["left"] == 0  # 左臂关节速度零超限
+        and arm_vel_exceed_count["right"] == 0  # 右臂关节速度零超限
+        and grip_vel_exceed_count["left"] == 0  # 左爪速度零超限
+        and grip_vel_exceed_count["right"] == 0  # 右爪速度零超限
     )
+    # 判定 7-DOF IK 精度、FK 一致性、速度限位、单步跳变与关节余量全部达标
     ik_ok = (
-        full_frames_ok
-        and fk_parity_max_m < 1e-12
-        and urdf_vel_ok
-        and max(max(ik_pos_err_mm["left"]), max(ik_pos_err_mm["right"])) < 0.5
-        and max(max(ik_rot_err_deg["left"]), max(ik_rot_err_deg["right"])) < 0.1
-        and max(max(ik_max_dq_deg["left"]), max(ik_max_dq_deg["right"])) < cfg_s5.max_measured_joint_step_deg
-        and min(min(ik_min_margin_deg["left"]), min(ik_min_margin_deg["right"])) > 0.5
+        full_frames_ok  # 仿真帧数完整
+        and fk_parity_max_m < 1e-12  # IK FK 与 Stage 2.1 一致性达机器精度
+        and urdf_vel_ok  # 无任何关节或夹爪速度超限
+        and max(max(ik_pos_err_mm["left"]), max(ik_pos_err_mm["right"])) < 0.5  # 双臂 IK 位置残差 < 0.5 mm
+        and max(max(ik_rot_err_deg["left"]), max(ik_rot_err_deg["right"])) < 0.1  # 双臂 IK 姿态残差 < 0.1 deg
+        and max(max(ik_max_dq_deg["left"]), max(ik_max_dq_deg["right"])) < cfg_s5.max_measured_joint_step_deg  # 单步关节跳变低于实测安全上限
+        and min(min(ik_min_margin_deg["left"]), min(ik_min_margin_deg["right"])) > 0.5  # 距关节限位余量大于 0.5 deg
     )
+    # 判定规范末端系 E* 全序列闭环追踪误差达标
     e2e_track_ok = (
-        full_frames_ok
-        and max(max(e2e_tip_pos_err_mm["left"]), max(e2e_tip_pos_err_mm["right"])) < 0.5
-        and max(max(e2e_tip_rot_err_deg["left"]), max(e2e_tip_rot_err_deg["right"])) < 0.1
-        and max(max(e2e_grip_err["left"]), max(e2e_grip_err["right"])) < 1e-4
+        full_frames_ok  # 仿真帧数完整
+        and max(max(e2e_tip_pos_err_mm["left"]), max(e2e_tip_pos_err_mm["right"])) < 0.5  # 末端位置跟踪误差 < 0.5 mm
+        and max(max(e2e_tip_rot_err_deg["left"]), max(e2e_tip_rot_err_deg["right"])) < 0.1  # 末端姿态跟踪误差 < 0.1 deg
+        and max(max(e2e_grip_err["left"]), max(e2e_grip_err["right"])) < 1e-4  # 夹爪开合跟踪误差 < 1e-4
     )
+    # 汇总 Stage 5 安全执行、命令完整性、连续性、压测、工作空间与运动学全部门禁
     s5_ok = (
-        preroll_ok
-        and int(exec_stats["total_executed"]) == n_total_trans
-        and int(exec_stats["total_published"]) == n_total_trans
-        and backend_cmd_counts_ok
-        and backend_grip_cmd_max_err < 1e-4
-        and int(exec_stats["total_rejected"]) == 0
-        and int(exec_stats["total_clamped"]) == 0
-        and int(exec_stats["total_partial"]) == 0
-        and aborted_chunks == 0
-        and not estop_seen
-        and payload_keys_ok
-        and quat_cont["status"] == "PASS"
-        and flip_stress_ok
-        and ws_all_ok
-        and ik_ok
-        and e2e_track_ok
+        preroll_ok  # 前置过渡门禁通过
+        and int(exec_stats["total_executed"]) == n_total_trans  # 执行步数等于总转移数
+        and int(exec_stats["total_published"]) == n_total_trans  # 发布步数等于总转移数
+        and backend_cmd_counts_ok  # 后端记录命令数完整且含夹爪键
+        and backend_grip_cmd_max_err < 1e-4  # 后端夹爪下发反映射误差 < 1e-4
+        and int(exec_stats["total_rejected"]) == 0  # 零拒绝步数
+        and int(exec_stats["total_clamped"]) == 0  # 零夹断步数
+        and int(exec_stats["total_partial"]) == 0  # 零部分发布步数
+        and aborted_chunks == 0  # 零中止 chunk
+        and not estop_seen  # 未触发急停
+        and payload_keys_ok  # 所有 EEF 下发载荷严格包含 4 个必填键
+        and quat_cont["status"] == "PASS"  # 四元数下发流零符号翻转
+        and flip_stress_ok  # 四元数反馈翻转压测通过
+        and ws_all_ok  # 全序列位于工作空间盒内
+        and ik_ok  # 7-DOF IK 与速度限位通过
+        and e2e_track_ok  # 规范末端系 E* 闭环追踪通过
     )
-    stage_5_report: dict[str, Any] = {
-        "status": "PASS" if s5_ok else "FAIL",
-        "execution_mode": cfg_s5.mode.value,
-        "active_arms": list(cfg_s5.active_arms),
-        "control_hz": hz_val,
-        "safety_config_default_ws_min_m": list(cfg_s5.ws_min_m),
-        "safety_config_default_ws_max_m": list(cfg_s5.ws_max_m),
-        "runtime_kinematic_fuses_enabled": bool(cfg_s5.enable_runtime_kinematic_fuses),
-        "preroll_steps": n_prep,
-        "task_transitions": n_trans,
-        "requested_transitions": n_total_trans,
-        "executed_steps": int(exec_stats["total_executed"]),
-        "published_steps": int(exec_stats["total_published"]),
-        "backend_eef_commands_recorded": len(pub_eef),
-        "backend_gripper_commands_recorded": len(pub_grip),
-        "backend_gripper_cmd_max_err_01": round(backend_grip_cmd_max_err, 6),
-        "clamped_steps": int(exec_stats["total_clamped"]),
-        "rejected_steps": int(exec_stats["total_rejected"]),
-        "partial_publish_steps": int(exec_stats["total_partial"]),
-        "aborted_chunks": aborted_chunks,
-        "estop_triggered": estop_seen,
-        "estop_reason": exec_stats["estop_reason"],
-        "eef_payload_4keys_all_valid": payload_keys_ok,
-        "quaternion_continuity": quat_cont,
-        "quat_feedback_flip_stress_test": dict(flip_stress_report),
-        "ik_7dof_kinematics": {
-            "status": "PASS" if ik_ok else "FAIL",
-            "fk_parity_vs_stage21_max_abs_m": fk_parity_max_m,
-            "urdf_velocity_limits_ok": urdf_vel_ok,
-            **{
-                side: {
-                    "max_pos_err_mm": round(max(ik_pos_err_mm[side]), 6),
-                    "max_rot_err_deg": round(max(ik_rot_err_deg[side]), 6),
-                    "max_joint_step_deg": round(max(ik_max_dq_deg[side]), 4),
-                    "min_limit_margin_deg": round(min(ik_min_margin_deg[side]), 3),
-                    "arm_vel_max_limit_ratio": round(arm_vel_ratio_max[side], 4),
-                    "arm_vel_exceed_count": arm_vel_exceed_count[side],
-                    "gripper_vel_max_rad_s": round(grip_vel_max_rad_s[side], 4),
-                    "gripper_vel_limit_rad_s": round(ik_solver.gripper_velocity_limit_rad_s(side), 4),
-                    "gripper_vel_exceed_count": grip_vel_exceed_count[side],
+    stage_5_report: dict[str, Any] = {  # 组装 Stage 5 安全执行与运动学验收报告字典
+        "status": "PASS" if s5_ok else "FAIL",  # Stage 5 总体状态
+        "execution_mode": cfg_s5.mode.value,  # 安全执行器运行模式字符串
+        "active_arms": list(cfg_s5.active_arms),  # 启用的手臂列表
+        "control_hz": hz_val,  # 控制循环频率（Hz）
+        "safety_config_default_ws_min_m": list(cfg_s5.ws_min_m),  # 默认工作空间盒下界（m）
+        "safety_config_default_ws_max_m": list(cfg_s5.ws_max_m),  # 默认工作空间盒上界（m）
+        "runtime_kinematic_fuses_enabled": bool(cfg_s5.enable_runtime_kinematic_fuses),  # 是否启用运行时运动学熔断
+        "preroll_steps": n_prep,  # 前置过渡步数
+        "task_transitions": n_trans,  # 任务段转移步数
+        "requested_transitions": n_total_trans,  # 总请求转移步数
+        "executed_steps": int(exec_stats["total_executed"]),  # 实际执行步数
+        "published_steps": int(exec_stats["total_published"]),  # 实际发布步数
+        "backend_eef_commands_recorded": len(pub_eef),  # 后端记录的 EEF 命令数
+        "backend_gripper_commands_recorded": len(pub_grip),  # 后端记录的夹爪命令数
+        "backend_gripper_cmd_max_err_01": round(backend_grip_cmd_max_err, 6),  # 后端夹爪下发最大误差
+        "clamped_steps": int(exec_stats["total_clamped"]),  # 被安全限幅夹断步数
+        "rejected_steps": int(exec_stats["total_rejected"]),  # 被安全策略拒绝步数
+        "partial_publish_steps": int(exec_stats["total_partial"]),  # 双臂部分发布异常步数
+        "aborted_chunks": aborted_chunks,  # 中止的 chunk 数
+        "estop_triggered": estop_seen,  # 是否触发急停
+        "estop_reason": exec_stats["estop_reason"],  # 急停触发原因文本
+        "eef_payload_4keys_all_valid": payload_keys_ok,  # EEF 4 键载荷校验标志
+        "quaternion_continuity": quat_cont,  # 四元数流连续性统计报告
+        "quat_feedback_flip_stress_test": dict(flip_stress_report),  # 四元数反馈翻转压测报告副本
+        "ik_7dof_kinematics": {  # 7-DOF 运动学与 URDF 速度限位汇总子报告
+            "status": "PASS" if ik_ok else "FAIL",  # IK 子报告状态
+            "fk_parity_vs_stage21_max_abs_m": fk_parity_max_m,  # 与 Stage 2.1 FK 的最大位置差（m）
+            "urdf_velocity_limits_ok": urdf_vel_ok,  # URDF 速度限位通过标志
+            **{  # 展开左右臂各自 IK 与速度统计字典
+                side: {  # 当前臂侧运动学统计
+                    "max_pos_err_mm": round(max(ik_pos_err_mm[side]), 6),  # IK 最大位置残差（mm）
+                    "max_rot_err_deg": round(max(ik_rot_err_deg[side]), 6),  # IK 最大姿态残差（deg）
+                    "max_joint_step_deg": round(max(ik_max_dq_deg[side]), 4),  # 单步最大关节变化角（deg）
+                    "min_limit_margin_deg": round(min(ik_min_margin_deg[side]), 3),  # 最小关节限位余量（deg）
+                    "arm_vel_max_limit_ratio": round(arm_vel_ratio_max[side], 4),  # 机械臂最大速度占上限比值
+                    "arm_vel_exceed_count": arm_vel_exceed_count[side],  # 机械臂超速帧数
+                    "gripper_vel_max_rad_s": round(grip_vel_max_rad_s[side], 4),  # 夹爪峰值角速度（rad/s）
+                    "gripper_vel_limit_rad_s": round(ik_solver.gripper_velocity_limit_rad_s(side), 4),  # URDF 夹爪速度上限（rad/s）
+                    "gripper_vel_exceed_count": grip_vel_exceed_count[side],  # 夹爪超速帧数
                 }
-                for side in VALID_ARM_SIDES
+                for side in VALID_ARM_SIDES  # 遍历左臂与右臂
             },
         },
-        "closed_loop_e_star_tracking": {
-            "status": "PASS" if e2e_track_ok else "FAIL",
-            "left_max_pos_err_mm": round(max(e2e_tip_pos_err_mm["left"]), 6),
-            "left_max_rot_err_deg": round(max(e2e_tip_rot_err_deg["left"]), 6),
-            "right_max_pos_err_mm": round(max(e2e_tip_pos_err_mm["right"]), 6),
-            "right_max_rot_err_deg": round(max(e2e_tip_rot_err_deg["right"]), 6),
-            "max_gripper_abs_diff": round(max(max(e2e_grip_err["left"]), max(e2e_grip_err["right"])), 6),
+        "closed_loop_e_star_tracking": {  # 规范末端系 E* 全序列闭环追踪子报告
+            "status": "PASS" if e2e_track_ok else "FAIL",  # E* 追踪子报告状态
+            "left_max_pos_err_mm": round(max(e2e_tip_pos_err_mm["left"]), 6),  # 左臂末端最大位置误差（mm）
+            "left_max_rot_err_deg": round(max(e2e_tip_rot_err_deg["left"]), 6),  # 左臂末端最大姿态误差（deg）
+            "right_max_pos_err_mm": round(max(e2e_tip_pos_err_mm["right"]), 6),  # 右臂末端最大位置误差（mm）
+            "right_max_rot_err_deg": round(max(e2e_tip_rot_err_deg["right"]), 6),  # 右臂末端最大姿态误差（deg）
+            "max_gripper_abs_diff": round(max(max(e2e_grip_err["left"]), max(e2e_grip_err["right"])), 6),  # 双臂夹爪最大绝对误差
         },
-        "gripper_motor_range_deg": {
-            "left": [round(min(motor_deg_all["left"]), 2), round(max(motor_deg_all["left"]), 2)],
-            "right": [round(min(motor_deg_all["right"]), 2), round(max(motor_deg_all["right"]), 2)],
+        "gripper_motor_range_deg": {  # 夹爪电机角度全序列运动范围（deg）
+            "left": [round(min(motor_deg_all["left"]), 2), round(max(motor_deg_all["left"]), 2)],  # 左爪电机角范围
+            "right": [round(min(motor_deg_all["right"]), 2), round(max(motor_deg_all["right"]), 2)],  # 右爪电机角范围
         },
-        "gripper_urdf_master_range_deg": {
-            "left": [round(min(urdf_grip_deg_all["left"]), 2), round(max(urdf_grip_deg_all["left"]), 2)],
-            "right": [round(min(urdf_grip_deg_all["right"]), 2), round(max(urdf_grip_deg_all["right"]), 2)],
+        "gripper_urdf_master_range_deg": {  # URDF 主夹爪关节全序列运动范围（deg）
+            "left": [round(min(urdf_grip_deg_all["left"]), 2), round(max(urdf_grip_deg_all["left"]), 2)],  # 左主夹爪关节范围
+            "right": [round(min(urdf_grip_deg_all["right"]), 2), round(max(urdf_grip_deg_all["right"]), 2)],  # 右主夹爪关节范围
         },
     }
 
-    trace_metrics = {
-        "ws_min_m": ws_min,
-        "ws_max_m": ws_max,
-        "ik_pos_err_mm": ik_pos_err_mm,
-        "ik_max_dq_deg": ik_max_dq_deg,
-        "motor_deg_all": motor_deg_all,
-        "urdf_grip_deg_all": urdf_grip_deg_all,
-        "quat_continuity": quat_cont,
+    trace_metrics = {  # 打包供可视化/SVG 报告复用的过程曲线统计量
+        "ws_min_m": ws_min,  # 工作空间盒下界数组（m）
+        "ws_max_m": ws_max,  # 工作空间盒上界数组（m）
+        "ik_pos_err_mm": ik_pos_err_mm,  # 双臂逐帧 IK 位置残差序列（mm）
+        "ik_max_dq_deg": ik_max_dq_deg,  # 双臂逐帧最大关节步长序列（deg）
+        "motor_deg_all": motor_deg_all,  # 双臂逐帧夹爪电机角序列（deg）
+        "urdf_grip_deg_all": urdf_grip_deg_all,  # 双臂逐帧 URDF 主夹爪角序列（deg）
+        "quat_continuity": quat_cont,  # 四元数连续性报告
     }
-    return stage_4_report, stage_5_report, trace_metrics
+    return stage_4_report, stage_5_report, trace_metrics  # 返回 Stage 4 报告、Stage 5 报告与过程指标

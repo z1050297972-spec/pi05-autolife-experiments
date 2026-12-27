@@ -1,42 +1,25 @@
-"""方案 A 单步增量 ↔ 50 步块锚定增量（chunk-anchored）双向 ``SE(3)`` 组合与逆分解（纯 NumPy）。
-
-- 硬盘 Parquet 存单步增量 ``Delta_T(t -> t+1)``；
-- 训练读窗与真机执行统一使用块锚定增量 ``Delta_T(t0 -> t0+k+1)``，消除多步积分漂移；
-- 夹爪通道 ``[9]`` / ``[19]`` 为绝对目标值，原样透传不叠加。
-"""
+"""双臂 20D 单步局部增量 ↔ 块锚定累计增量双向 SE(3) 连乘与逆差分（纯 NumPy）。"""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
-from relative_pose.gripper_norm import ARM_OFFSETS, parse_gripper_01
-from relative_pose.local_action_delta import (
-    compute_local_delta_se3,
-    pack_bimanual_action_20d,
-    unpack_bimanual_action_20d,
+from relative_pose.pose_delta import compute_local_delta_se3
+from se3_math import (
+    as_real_numeric_array,
+    pose9d_col_major_to_se3,
+    rot6d_col_major_to_rotmat,
+    se3_to_pose9d_col_major,
 )
-from se3_math.rot6d import rot6d_col_major_to_rotmat
-from se3_math.validators import reject_booleans
+
+_BIMANUAL_OFFSETS: tuple[int, int] = (0, 10)
 
 
-def _parse_actions_array(actions: Any, name: str) -> np.ndarray:
-    if isinstance(actions, np.ma.MaskedArray):
-        raise ValueError(f"{name} must not be a MaskedArray.")
-    reject_booleans(actions, name)
-    raw = actions if isinstance(actions, np.ndarray) else np.asarray(actions)
-    if raw.dtype == np.bool_ or raw.dtype.kind not in ("i", "u", "f"):
-        raise ValueError(f"{name} must have real numeric dtype, got {raw.dtype}.")
-    arr = raw.astype(np.float64, copy=False)
-    if not np.all(np.isfinite(arr)):
-        raise ValueError(f"{name} contains non-finite values.")
-    return arr
-
-
-def _compose_single_chunk(step_chunk: np.ndarray, *, clip_gripper: bool) -> np.ndarray:
+def _compose_single_chunk(step_chunk: np.ndarray) -> np.ndarray:
     out = np.empty((step_chunk.shape[0], 20), dtype=np.float64)
-    for offset, side in zip(ARM_OFFSETS, ("left", "right")):
+    for offset in _BIMANUAL_OFFSETS:
         R = np.eye(3, dtype=np.float64)
         t = np.zeros(3, dtype=np.float64)
         for k, row in enumerate(step_chunk):
@@ -45,49 +28,47 @@ def _compose_single_chunk(step_chunk: np.ndarray, *, clip_gripper: bool) -> np.n
             out[k, offset : offset + 3] = t
             out[k, offset + 3 : offset + 6] = R[:, 0]
             out[k, offset + 6 : offset + 9] = R[:, 1]
-            out[k, offset + 9], _ = parse_gripper_01(row[offset + 9], f"{side}_gripper", clip=clip_gripper)
+            out[k, offset + 9] = row[offset + 9]
     return out
 
 
-def compose_step_deltas_to_chunk_anchored(step_actions: Any, *, clip_gripper: bool = False) -> np.ndarray:
-    """单步增量 ``(K, 20)`` 或 ``(B, K, 20)`` → 块锚定增量（``SE(3)`` 连乘）。"""
-    arr = _parse_actions_array(step_actions, "step_actions")
+def _decompose_single_chunk(anchored_chunk: np.ndarray) -> np.ndarray:
+    out = np.empty((anchored_chunk.shape[0], 20), dtype=np.float64)
+    for offset in _BIMANUAL_OFFSETS:
+        prev = np.eye(4, dtype=np.float64)
+        for k, row in enumerate(anchored_chunk):
+            cur = pose9d_col_major_to_se3(row[offset : offset + 9])
+            dT = compute_local_delta_se3(prev, cur)
+            out[k, offset : offset + 9] = se3_to_pose9d_col_major(dT)
+            out[k, offset + 9] = row[offset + 9]
+            prev = cur
+    return out
+
+
+def _map_chunks(values: Any, name: str, transform: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
+    arr = as_real_numeric_array(values, name, dtype=np.float64, copy=False)
     if arr.ndim == 2:
         if arr.shape[0] < 1 or arr.shape[1] != 20:
             raise ValueError(f"Expected shape (K>=1, 20), got {arr.shape}.")
-        return _compose_single_chunk(arr, clip_gripper=clip_gripper)
+        return transform(arr)
     if arr.ndim == 3:
-        if arr.shape[0] < 1 or arr.shape[1] < 1 or arr.shape[2] != 20:
+        if min(arr.shape[:2]) < 1 or arr.shape[2] != 20:
             raise ValueError(f"Expected shape (B>=1, K>=1, 20), got {arr.shape}.")
-        return np.stack([_compose_single_chunk(chunk, clip_gripper=clip_gripper) for chunk in arr])
-    raise ValueError(f"Expected 2D (K, 20) or 3D (B, K, 20) step_actions, got shape {arr.shape}.")
+        return np.stack([transform(chunk) for chunk in arr])
+    raise ValueError(f"Expected 2D (K, 20) or 3D (B, K, 20) {name}, got shape {arr.shape}.")
 
 
-def decompose_chunk_anchored_to_step_deltas(
-    chunk_actions: Any,
-    *,
-    clip_gripper: bool = False,
-) -> np.ndarray:
-    """块锚定增量 ``(K, 20)`` → 单步增量精确逆变换：``dT_step[k] = inv(T_cum[k-1]) @ T_cum[k]``。"""
-    arr = _parse_actions_array(chunk_actions, "chunk_actions")
-    if arr.ndim != 2 or arr.shape[0] < 1 or arr.shape[1] != 20:
-        raise ValueError(f"Expected shape (K>=1, 20), got {arr.shape}.")
-    out = np.empty_like(arr, dtype=np.float64)
-    prev_l = np.eye(4, dtype=np.float64)
-    prev_r = np.eye(4, dtype=np.float64)
-    for k in range(arr.shape[0]):
-        unpacked = unpack_bimanual_action_20d(arr[k], clip_gripper=clip_gripper)
-        cur_l, gl = unpacked["left"]
-        cur_r, gr = unpacked["right"]
-        dT_l = compute_local_delta_se3(prev_l, cur_l)
-        dT_r = compute_local_delta_se3(prev_r, cur_r)
-        out[k] = pack_bimanual_action_20d(dT_l, gl, dT_r, gr)
-        prev_l = cur_l
-        prev_r = cur_r
-    return out
+def compose_bimanual_20d_step_to_chunk_anchored(step_actions_20d: Any) -> np.ndarray:
+    """单步局部增量 ``(K, 20)`` 或 ``(B, K, 20)`` → 块锚定累计增量（索引 ``9`` 与 ``19`` 标量原样透传为 float64）。"""
+    return _map_chunks(step_actions_20d, "step_actions_20d", _compose_single_chunk)
+
+
+def decompose_bimanual_20d_chunk_to_step_deltas(chunk_actions_20d: Any) -> np.ndarray:
+    """块锚定累计增量 ``(K, 20)`` 或 ``(B, K, 20)`` → 单步局部增量逆差分（索引 ``9`` 与 ``19`` 标量原样透传为 float64）。"""
+    return _map_chunks(chunk_actions_20d, "chunk_actions_20d", _decompose_single_chunk)
 
 
 __all__ = [
-    "compose_step_deltas_to_chunk_anchored",
-    "decompose_chunk_anchored_to_step_deltas",
+    "compose_bimanual_20d_step_to_chunk_anchored",
+    "decompose_bimanual_20d_chunk_to_step_deltas",
 ]

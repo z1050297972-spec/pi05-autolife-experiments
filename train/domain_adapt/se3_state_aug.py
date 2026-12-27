@@ -1,24 +1,29 @@
 """头摄虚拟外参 SE(3) 微扰、20D ``observation.state`` 同步变换与统计量边界扩张。
 
-严格保持原有数学公式与 RNG 调用顺序一字不差：
-- ``umi_ego``（``canonical_c_e_star_20d``）：对左右手共享刚体旋转 ``dR`` 与平移 ``dp``（保持双爪相对位姿与局部动作 100% 不变），
+保持三种规范状态格式的不变量与固定 RNG 抽样顺序：
+- ``canonical_inter_hand_e_star_20d``：锁定左爪 ``[0:9] = I_4``，跳过头摄系 SE(3) 变换与统计量扩张，
+  仅对右爪相对位置 ``[10:13]`` 与双夹爪 ``[9, 19]`` 施加小幅本体微噪；
+- ``canonical_c_e_star_20d``：对左右手施加共享刚体旋转 ``dR`` 与平移 ``dp``（保持双爪相对位姿与局部动作不变），
   可选 xyz 中点 dropout 与独立本体感受微噪；
-- ``umi``（``canonical_inter_hand_e_star_20d``）：严格锁定左爪 ``[0:9] = I_4``，跳过头摄系 SE(3) 变换与统计量扩张，
-  仅对右爪相对位置 ``[10:13]`` 与双夹爪 ``[9, 19]`` 施加小幅本体微噪。
+- ``canonical_init_e_star_20d``：跳过头摄系 SE(3) 变换、dropout 与统计量扩张，仅对双臂 xyz 与双夹爪施加微噪。
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import math
-from typing import Mapping
 
 import numpy as np
 import torch
 
-from relative_pose.contract_20d import VALID_STATE_MODES
-from relative_pose.inter_hand_state import IDENTITY_POSE9D_F64
-from se3_math.euler_rpy import rpy_to_rotmat
-from se3_math.rot6d import rot6d_col_major_to_rotmat, rotmat_to_rot6d_col_major
+from policy_contract import (
+    ARM_OFFSETS,
+    CANONICAL_INIT_STATE_FORMAT,
+    CANONICAL_INTER_HAND_STATE_FORMAT,
+    IDENTITY_POSE9D_F64,
+    resolve_effective_state_format,
+)
+from se3_math import rot6d_col_major_to_rotmat, rotmat_to_rot6d_col_major, rpy_to_rotmat
 from train.domain_adapt.config import AutolifeDomainAdaptConfig
 
 
@@ -27,18 +32,21 @@ def expand_state_stats_for_domain_adapt(
     cfg: AutolifeDomainAdaptConfig,
     *,
     mode: str = "umi_ego",
+    state_format: str | None = None,
 ) -> dict[str, np.ndarray]:
-    """返回同步扩张后的 ``observation.state`` 统计量副本（纯 ``umi`` 模式下原样拷贝不扩张）。"""
-    if mode not in VALID_STATE_MODES:
-        raise ValueError(f"Unsupported mode={mode!r} for expand_state_stats_for_domain_adapt.")
+    """返回同步扩张后的 ``observation.state`` 统计量副本（跨手相对与 t=0 自锚定格式原样拷贝不扩张）。"""
+    resolved_fmt = resolve_effective_state_format(
+        mode, state_format, caller="expand_state_stats_for_domain_adapt"
+    )
     out = {k: np.array(v, copy=True) for k, v in state_stats.items()}
-    if mode == "umi":
+    if resolved_fmt in (CANONICAL_INTER_HAND_STATE_FORMAT, CANONICAL_INIT_STATE_FORMAT):
         return out
+
     lo_d = np.array([cfg.stats_dx_expand_m[0], cfg.stats_dy_expand_m[0], cfg.stats_dz_expand_m[0]], dtype=np.float64)
     hi_d = np.array([cfg.stats_dx_expand_m[1], cfg.stats_dy_expand_m[1], cfg.stats_dz_expand_m[1]], dtype=np.float64)
     mean_d = 0.5 * (lo_d + hi_d) * cfg.state_shift_prob
 
-    for offset in (0, 10):
+    for offset in ARM_OFFSETS:
         sl = slice(offset, offset + 3)
         if "min" in out:
             out["min"][sl] = out["min"][sl] + lo_d
@@ -74,29 +82,28 @@ def expand_state_stats_for_domain_adapt(
     return out
 
 
-def _augment_state_20d(
+def augment_state_20d(
     st: torch.Tensor,
     cfg: AutolifeDomainAdaptConfig,
     g: np.random.Generator,
     *,
     mode: str,
+    state_format: str | None = None,
 ) -> torch.Tensor:
-    """对 20D 本体状态施加虚拟外参 SE(3) 微扰与本体微噪（严格保持原公式与 RNG 顺序）。"""
+    """对 20D 本体状态施加虚拟外参 SE(3) 微扰与本体微噪（严格保持原数学公式与 RNG 抽样顺序）。"""
+    resolved_fmt = resolve_effective_state_format(mode, state_format, caller="augment_state_20d")
     st_np = st.detach().cpu().numpy().astype(np.float64, copy=True)
 
-    if mode == "umi":
+    noise_offsets = ARM_OFFSETS
+    if resolved_fmt == CANONICAL_INTER_HAND_STATE_FORMAT:
         st_np[0:9] = IDENTITY_POSE9D_F64
-        if cfg.state_xyz_noise_std_m > 0.0:
-            st_np[10:13] += g.normal(0.0, cfg.state_xyz_noise_std_m, size=3)
-        if cfg.state_gripper_noise_std > 0.0:
-            st_np[9] = float(np.clip(st_np[9] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
-            st_np[19] = float(np.clip(st_np[19] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
-    else:
+        noise_offsets = ARM_OFFSETS[1:]
+    elif resolved_fmt != CANONICAL_INIT_STATE_FORMAT:
         if float(g.random()) < cfg.state_rot_prob:
             dR = rpy_to_rotmat(
                 *(math.radians(float(g.uniform(-lim, lim))) for lim in cfg.state_rot_deg_xyz[:3])
             )
-            for offset in (0, 10):
+            for offset in ARM_OFFSETS:
                 st_np[offset : offset + 3] = dR @ st_np[offset : offset + 3]
                 R_cur = rot6d_col_major_to_rotmat(st_np[offset + 3 : offset + 9])
                 st_np[offset + 3 : offset + 9] = rotmat_to_rot6d_col_major(dR @ R_cur)
@@ -104,6 +111,7 @@ def _augment_state_20d(
         if cfg.state_xyz_dropout_prob > 0.0 and float(g.random()) < cfg.state_xyz_dropout_prob:
             st_np[0:3] = np.asarray(cfg.state_xyz_dropout_left_m, dtype=np.float64)
             st_np[10:13] = np.asarray(cfg.state_xyz_dropout_right_m, dtype=np.float64)
+            noise_offsets = ()
         else:
             if float(g.random()) < cfg.state_shift_prob:
                 dp = np.array(
@@ -117,21 +125,20 @@ def _augment_state_20d(
                 st_np[0:3] += dp
                 st_np[10:13] += dp
 
-            if cfg.state_xyz_noise_std_m > 0.0:
-                st_np[0:3] += g.normal(0.0, cfg.state_xyz_noise_std_m, size=3)
-                st_np[10:13] += g.normal(0.0, cfg.state_xyz_noise_std_m, size=3)
-
-        if cfg.state_gripper_noise_std > 0.0:
-            st_np[9] = float(np.clip(st_np[9] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
-            st_np[19] = float(np.clip(st_np[19] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, 1.0))
+    # 保留训练复现所需的抽样顺序，先抽完位置噪声再抽夹爪噪声。
+    if cfg.state_xyz_noise_std_m > 0.0:
+        for offset in noise_offsets:
+            st_np[offset : offset + 3] += g.normal(0.0, cfg.state_xyz_noise_std_m, size=3)
+    if cfg.state_gripper_noise_std > 0.0:
+        for offset in ARM_OFFSETS:
+            st_np[offset + 9] = np.clip(
+                st_np[offset + 9] + g.normal(0.0, cfg.state_gripper_noise_std), 0.0, cfg.state_gripper_max_open_m
+            )
 
     return torch.from_numpy(st_np.astype(np.float32)).to(dtype=st.dtype, device=st.device)
 
 
-augment_state_20d = _augment_state_20d
-
 __all__ = [
-    "_augment_state_20d",
     "augment_state_20d",
     "expand_state_stats_for_domain_adapt",
 ]

@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from se3_math import as_strict_bool
+
 _LOGGER = logging.getLogger("train.pi05_scheme_a")
 
 
@@ -15,6 +17,7 @@ def reset_stale_pretrained_input_features_if_needed(
     is_resume: bool,
 ) -> bool:
     """从 32D ``pi05_base`` 微调 20D 数据集时清空陈旧的 ``input_features``，使 ``make_policy`` 按真实维度重建。"""
+    as_strict_bool(is_resume, "is_resume")
     if is_resume:
         return False
     input_feats = getattr(policy_cfg, "input_features", None)

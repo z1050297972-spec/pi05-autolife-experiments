@@ -11,18 +11,37 @@ import numpy as np
 import pyarrow as pa
 
 from data_pipeline.umi_strip.chunk_stats import (
-    ALL_STAT_KEYS, STAT_VALUE_KEYS, compute_chunk_anchored_stats_from_episodes,
+    ALL_STAT_KEYS,
+    STAT_VALUE_KEYS,
+    compute_chunk_anchored_stats_from_episodes,
 )
 from data_pipeline.umi_strip.data_pass import StrippedEpisodes
 from data_pipeline.umi_strip.parquet_io import (
-    WRIST_CAM_KEYS, check_metadata_no_head_camera, json_deepcopy, read_json,
-    read_parquet_table, sanitize_schema_metadata_drop_columns, write_json, write_parquet_atomic,
+    WRIST_CAM_KEYS,
+    check_metadata_no_head_camera,
+    json_deepcopy,
+    read_json,
+    read_parquet_table,
+    sanitize_schema_metadata_drop_columns,
+    write_json,
+    write_parquet_atomic,
 )
 from data_pipeline.umi_strip.source_discovery import UmiEgoSource
-from relative_pose.contract_20d import (
-    EXPECTED_CAMERA_FEATURE_MAP_BY_MODE, EXPECTED_STATE_FORMAT_BY_MODE,
-    HEAD_CAM_KEY, HEAD_RAW_CHANNEL, LEFT_WRIST_CAM_KEY, RIGHT_WRIST_CAM_KEY,
+from embodiment_specs import HEAD_RAW_CHANNEL
+from gripper_mapping import DEFAULT_PIKA_MAX_OPEN_M
+from policy_contract import (
+    CANONICAL_C_STATE_FORMAT,
+    CANONICAL_INTER_HAND_STATE_FORMAT,
+    EXPECTED_CAMERA_FEATURE_MAP_BY_MODE,
+    EXPECTED_EMPTY_CAMERAS_BY_MODE,
+    EXPECTED_GRIPPER_UNIT,
+    EXPECTED_STATE_FORMAT_BY_MODE,
+    HEAD_CAM_KEY,
+    LEFT_WRIST_CAM_KEY,
+    RIGHT_WRIST_CAM_KEY,
+    validate_state_mode,
 )
+from se3_math import as_finite_float
 
 UMI_STATE_FORMAT = EXPECTED_STATE_FORMAT_BY_MODE["umi"]
 _ACTION_STATS_PARITY_TOL = 1e-4
@@ -154,11 +173,22 @@ def _action_stats_max_diff(src_chunk_stats: dict[str, Any], new_chunk_stats: dic
     return max_diff
 
 
+def _parse_positive_max_open_m(deploy: dict[str, Any]) -> float:
+    raw = deploy.get("gripper_max_open_m", DEFAULT_PIKA_MAX_OPEN_M)
+    val = as_finite_float(raw, "gripper_max_open_m")
+    if val <= 0.0:
+        raise ValueError(f"Invalid gripper_max_open_m in source deploy_meta: {raw!r}")
+    return val
+
+
 def write_stats_files(
     source: UmiEgoSource, dst_meta: Path, episodes: StrippedEpisodes, *, chunk_size: int
 ) -> tuple[dict[str, Any], float]:
     """重算块锚定统计量，写出 ``stats.json`` 与 ``pi05_chunk_anchored_stats.json`` 并校验动作统计漂移。"""
-    new_chunk_stats = compute_chunk_anchored_stats_from_episodes(episodes.episodes_data, chunk_size=chunk_size)
+    max_open_m = _parse_positive_max_open_m(source.deploy)
+    new_chunk_stats = compute_chunk_anchored_stats_from_episodes(
+        episodes.episodes_data, chunk_size=chunk_size, max_open_m=max_open_m
+    )
     new_stats = json_deepcopy(source.stats)
     new_stats.pop(HEAD_CAM_KEY, None)
     new_stats["observation.state"] = json_deepcopy(new_chunk_stats["observation.state"])
@@ -173,22 +203,52 @@ def write_stats_files(
     return new_chunk_stats, action_stats_max_diff
 
 
+def compute_calibration_fingerprint(
+    *,
+    mode: str,
+    handeye_yaml: Path | None = None,
+    pika_left_offset_m: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    pika_right_offset_m: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    max_open_m: float = DEFAULT_PIKA_MAX_OPEN_M,
+    state_format: str | None = CANONICAL_INTER_HAND_STATE_FORMAT,
+    virtual_camera_mode: str = "none",
+    virtual_head_fx_star: float | None = None,
+) -> str:
+    """统一 24 位 SHA-256 标定指纹计算（``pi05_export`` 与 ``umi_strip`` 共用唯一实现）。"""
+    validate_state_mode(mode)
+    h = hashlib.sha256()
+    h.update(f"mode={mode};gripper_unit={EXPECTED_GRIPPER_UNIT};max_open_m={max_open_m:.6f};".encode())
+    if state_format is not None and not (
+        (mode == "umi_ego" and state_format == CANONICAL_C_STATE_FORMAT)
+        or (mode == "umi" and state_format == CANONICAL_INTER_HAND_STATE_FORMAT)
+    ):
+        h.update(f"state_format={state_format};".encode())
+    if virtual_camera_mode and virtual_camera_mode != "none":
+        fx_tag = "" if virtual_head_fx_star is None else f":{virtual_head_fx_star:.2f}"
+        h.update(f"vc={virtual_camera_mode}{fx_tag};".encode())
+    h.update(f"left={pika_left_offset_m[0]:.6f},{pika_left_offset_m[1]:.6f},{pika_left_offset_m[2]:.6f};".encode())
+    h.update(f"right={pika_right_offset_m[0]:.6f},{pika_right_offset_m[1]:.6f},{pika_right_offset_m[2]:.6f};".encode())
+    if handeye_yaml is not None and Path(handeye_yaml).is_file():
+        h.update(Path(handeye_yaml).read_bytes())
+    return h.hexdigest()[:24]
+
+
 def compute_umi_calibration_fingerprint(
     *,
     pika_left_offset_m: tuple[float, float, float],
     pika_right_offset_m: tuple[float, float, float],
     max_open_m: float,
+    virtual_camera_mode: str = "none",
 ) -> str:
-    """与 ``pika_to_lerobot_pi05.compute_calibration_fingerprint(mode='umi', handeye_yaml=None, ...)`` 逐位一致。"""
-    h = hashlib.sha256()
-    h.update(f"mode=umi;max_open_m={max_open_m:.6f};".encode())
-    h.update(
-        f"left={pika_left_offset_m[0]:.6f},{pika_left_offset_m[1]:.6f},{pika_left_offset_m[2]:.6f};".encode()
+    """纯 ``umi`` 标定指纹，直接复用 ``compute_calibration_fingerprint``。"""
+    return compute_calibration_fingerprint(
+        mode="umi",
+        pika_left_offset_m=pika_left_offset_m,
+        pika_right_offset_m=pika_right_offset_m,
+        max_open_m=max_open_m,
+        virtual_camera_mode=virtual_camera_mode,
+        virtual_head_fx_star=None,
     )
-    h.update(
-        f"right={pika_right_offset_m[0]:.6f},{pika_right_offset_m[1]:.6f},{pika_right_offset_m[2]:.6f};".encode()
-    )
-    return h.hexdigest()[:24]
 
 
 def umi_camera_feature_map(src_deploy: dict[str, Any]) -> dict[str, str]:
@@ -206,19 +266,33 @@ def build_umi_deploy_meta(src_deploy: dict[str, Any]) -> dict[str, Any]:
     """由源 ``umi_ego`` 部署元数据生成纯 ``umi`` 版本（不修改入参）。"""
     left_off = tuple(float(v) for v in src_deploy.get("pika_left_offset_m", [0.0, 0.0, 0.0]))
     right_off = tuple(float(v) for v in src_deploy.get("pika_right_offset_m", [0.0, 0.0, 0.0]))
-    max_open_m = float(src_deploy.get("gripper_max_open_m", 0.0967))
+    max_open_m = _parse_positive_max_open_m(src_deploy)
     cam_map = umi_camera_feature_map(src_deploy)
+    vc_mode = (
+        str(src_deploy.get("virtual_camera_mode") or "none")
+        if src_deploy.get("virtual_camera_enabled")
+        else "none"
+    )
     fingerprint = compute_umi_calibration_fingerprint(
         pika_left_offset_m=left_off,  # type: ignore[arg-type]
         pika_right_offset_m=right_off,  # type: ignore[arg-type]
         max_open_m=max_open_m,
+        virtual_camera_mode=vc_mode,
     )
     new_deploy = json_deepcopy(src_deploy)
     new_deploy["mode"] = "umi"
     new_deploy["expected_state_format"] = UMI_STATE_FORMAT
+    new_deploy["gripper_unit"] = EXPECTED_GRIPPER_UNIT
+    if "head_pose_used" in new_deploy:
+        new_deploy["head_pose_used"] = False
+    if "empty_cameras" in new_deploy:
+        new_deploy["empty_cameras"] = EXPECTED_EMPTY_CAMERAS_BY_MODE["umi"]
     new_deploy["handeye_yaml"] = None
     new_deploy["camera_feature_map"] = cam_map
     new_deploy["calibration_fingerprint"] = fingerprint
+    if isinstance(new_deploy.get("virtual_camera_summary"), dict):
+        new_deploy["virtual_camera_summary"]["head_fx_star"] = None
+        new_deploy["virtual_camera_summary"]["head_gravity_roll_leveled"] = False
     return new_deploy
 
 
@@ -242,17 +316,33 @@ def write_export_report(
     report["stripped_from"] = str(source.root)
     report["target_dir"] = str(dst)
     report["mode"] = "umi"
+    if "expected_state_format" in report:
+        report["expected_state_format"] = UMI_STATE_FORMAT
+    if "head_pose_used" in report:
+        report["head_pose_used"] = False
+    if "empty_cameras" in report:
+        report["empty_cameras"] = EXPECTED_EMPTY_CAMERAS_BY_MODE["umi"]
     report["state_frame"] = "inter_hand_relative_E_left"
     report["handeye_yaml"] = None
     report["camera_feature_map"] = new_deploy["camera_feature_map"]
     report["calibration_fingerprint"] = new_deploy["calibration_fingerprint"]
+    if "virtual_camera_summary" in report and isinstance(new_deploy.get("virtual_camera_summary"), dict):
+        report["virtual_camera_summary"] = json_deepcopy(new_deploy["virtual_camera_summary"])
     report["chunk_anchored_stats_meta"] = chunk_stats_meta
     report["autolife_deploy_meta"] = new_deploy
     write_json(dst_meta / "pi05_export_report.json", report, indent=2, allow_nan=False)
 
 
 __all__ = [
-    "UMI_STATE_FORMAT", "build_umi_deploy_meta", "compute_umi_calibration_fingerprint",
-    "copy_tasks_and_provenance", "rewrite_episode_meta", "umi_camera_feature_map",
-    "write_deploy_meta", "write_export_report", "write_info_json", "write_stats_files",
+    "UMI_STATE_FORMAT",
+    "build_umi_deploy_meta",
+    "compute_calibration_fingerprint",
+    "compute_umi_calibration_fingerprint",
+    "copy_tasks_and_provenance",
+    "rewrite_episode_meta",
+    "umi_camera_feature_map",
+    "write_deploy_meta",
+    "write_export_report",
+    "write_info_json",
+    "write_stats_files",
 ]

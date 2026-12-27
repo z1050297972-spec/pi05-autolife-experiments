@@ -29,6 +29,7 @@ from data_pipeline.umi_strip.inter_hand_invariants import verify_episode_geometr
 from data_pipeline.umi_strip.meta_pass import (
     UMI_STATE_FORMAT,
     build_umi_deploy_meta,
+    compute_calibration_fingerprint,
     compute_umi_calibration_fingerprint,
     copy_tasks_and_provenance,
     rewrite_episode_meta,
@@ -58,13 +59,14 @@ from data_pipeline.umi_strip.parquet_io import (
 from data_pipeline.umi_strip.source_discovery import (
     REQUIRED_FEATURES,
     REQUIRED_META_FILES,
+    STRIPPABLE_EGO_STATE_FORMATS,
     UmiEgoSource,
     load_and_validate_source,
 )
 from data_pipeline.umi_strip.strip_cli import build_arg_parser, main
 from data_pipeline.umi_strip.strip_runner import strip_umi_ego_dataset_to_umi
 from data_pipeline.umi_strip.verify import verify_stripped_umi_dataset
-from relative_pose.inter_hand_state import (
+from policy_contract import (
     IDENTITY_POSE9D_F32,
     IDENTITY_POSE9D_F64,
     transform_state_umi_ego_to_umi,
@@ -77,6 +79,7 @@ __all__ = [
     "REQUIRED_FEATURES",
     "REQUIRED_META_FILES",
     "STAT_VALUE_KEYS",
+    "STRIPPABLE_EGO_STATE_FORMATS",
     "StrippedEpisodes",
     "UMI_STATE_FORMAT",
     "UmiEgoSource",
@@ -86,6 +89,7 @@ __all__ = [
     "build_umi_deploy_meta",
     "check_metadata_no_head_camera",
     "check_non_overlapping_paths",
+    "compute_calibration_fingerprint",
     "compute_chunk_anchored_stats_from_episodes",
     "compute_exact_vector_stats",
     "compute_umi_calibration_fingerprint",

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-import shutil
-import tempfile
 from typing import Any
 
 from data_pipeline.umi_strip.data_pass import (
@@ -25,10 +23,12 @@ from data_pipeline.umi_strip.meta_pass import (
 from data_pipeline.umi_strip.parquet_io import (
     VideoMode,
     check_non_overlapping_paths,
+    resolve_dataset_destination,
+    staged_dataset,
     write_json,
 )
 from data_pipeline.umi_strip.source_discovery import UmiEgoSource, load_and_validate_source
-from relative_pose.contract_20d import (
+from policy_contract import (
     EXPECTED_EMPTY_CAMERAS_BY_MODE,
     EXPECTED_STATE_FORMAT_BY_MODE,
 )
@@ -43,26 +43,14 @@ def strip_umi_ego_dataset_to_umi(
 ) -> dict[str, Any]:
     """将 3 路相机 ``umi_ego`` LeRobot v3.0 数据集无损转换为 2 路相机纯 ``umi`` 数据集。"""
     src = Path(src_dir).expanduser().resolve()
-    dst = Path(dst_dir).expanduser().resolve()
+    dst = resolve_dataset_destination(dst_dir)
     check_non_overlapping_paths(src, dst)
     if not src.is_dir():
         raise FileNotFoundError(f"Source dataset directory not found: {src}")
-    if dst.exists() and not overwrite:
-        raise FileExistsError(
-            f"Destination directory already exists (pass --overwrite to replace): {dst}"
-        )
-    source = load_and_validate_source(src)
-
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    staging_dir = Path(tempfile.mkdtemp(prefix=f".{dst.name}.staging_", dir=dst.parent))
-    try:
-        strip_report = _build_stripped_dataset(source, staging_dir, dst, video_mode=video_mode)
-        _swap_into_place(staging_dir, dst, overwrite=overwrite)
-        return strip_report
-    except Exception:
-        if staging_dir.exists():
-            shutil.rmtree(staging_dir, ignore_errors=True)
-        raise
+    with staged_dataset(dst, overwrite=overwrite) as staging_dir:
+        source = load_and_validate_source(src)
+        staging_dir.mkdir(mode=0o700)
+        return _build_stripped_dataset(source, staging_dir, dst, video_mode=video_mode)
 
 
 def _build_stripped_dataset(
@@ -139,30 +127,6 @@ def _build_strip_report(
         "geometric_invariants": geom_metrics,
         "chunk_anchored_stats_meta": chunk_stats_meta,
     }
-
-
-def _swap_into_place(staging_dir: Path, dst: Path, *, overwrite: bool) -> None:
-    """将暂存目录原子替换到 ``dst``；覆盖时先备份旧目录，异常则自动回滚。"""
-    if not dst.exists():
-        staging_dir.rename(dst)
-        return
-    if not overwrite:
-        raise FileExistsError(
-            f"Destination directory appeared concurrently (overwrite=False): {dst}"
-        )
-    backup_dir = Path(tempfile.mkdtemp(prefix=f".{dst.name}.old_", dir=dst.parent))
-    backup_dir.rmdir()
-    dst.rename(backup_dir)
-    try:
-        staging_dir.rename(dst)
-    except Exception:
-        if backup_dir.exists() and not dst.exists():
-            backup_dir.rename(dst)
-        raise
-    if backup_dir.is_dir():
-        shutil.rmtree(backup_dir)
-    elif backup_dir.exists() or backup_dir.is_symlink():
-        backup_dir.unlink()
 
 
 __all__ = ["strip_umi_ego_dataset_to_umi"]

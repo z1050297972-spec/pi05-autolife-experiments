@@ -1,7 +1,4 @@
-"""安全工作空间盒截断、单步球面投影、双重 SLERP 旋转限幅与防碰净空纯函数。
-
-严格使用 ``se3_math.quaternion.normalize_quat_xyzw``（GPT P0-02 ``max(|q|) < 1e-12`` 拒收规则）。
-"""
+"""安全工作空间盒截断、单步球面交替凸投影、双重 SLERP 旋转限幅与指尖防碰净空检查。"""
 
 from __future__ import annotations
 
@@ -9,6 +6,7 @@ from typing import Mapping
 
 import numpy as np
 
+from embodiment_specs import ArmSide, FACTORY_EEF_MAX_STEP_M, VALID_ARM_SIDES
 from se3_math.quaternion import (
     normalize_quat_xyzw,
     quat_geodesic_angle_deg,
@@ -19,16 +17,13 @@ from se3_math.quaternion import (
 from robot_safety.safety_types import (
     ArmBubbleConstraint,
     ArmCommandTarget,
-    ArmSide,
-    FACTORY_EEF_MAX_STEP_M,
     RobotObservation,
     SafetyConfig,
-    VALID_ARM_SIDES,
 )
 
 
 def project_ball(pt: np.ndarray, center: np.ndarray, radius: float) -> np.ndarray:
-    """将三维点等比例投影到以 ``center`` 为球心、半径 ``radius`` 的闭球内。"""
+    """将三维点等比例投影至以 ``center`` 为球心、半径 ``radius`` 的闭球内。"""
     d = pt - center
     n = float(np.linalg.norm(d))
     return pt if (n <= radius or n == 0.0) else center + d * (radius / n)
@@ -44,7 +39,7 @@ def clamp_pos_constraints(
     prev: np.ndarray | None = None,
     bubble: ArmBubbleConstraint | None = None,
 ) -> tuple[np.ndarray, bool, bool]:
-    """在工作空间盒、当前/上条步长球与会话安全气泡交集内做交替凸投影。"""
+    """在工作空间盒、当前/上一拍步长球与会话安全气泡交集内执行交替凸投影（POCS）。"""
     r = min(max_step, FACTORY_EEF_MAX_STEP_M - 1e-9)
     p = project_ball(des.copy(), cur, r)
     step_c = float(np.linalg.norm(p - des)) > 1e-12
@@ -56,7 +51,10 @@ def clamp_pos_constraints(
             not (np.any(pt < ws_min - 1e-11) or np.any(pt > ws_max + 1e-11))
             and float(np.linalg.norm(pt - cur)) <= r + 1e-11
             and (prev is None or float(np.linalg.norm(pt - prev)) <= r + 1e-11)
-            and (bubble is None or float(np.linalg.norm(pt - bubble.anchor_pos)) <= bubble.max_pos_radius_m + 1e-11)
+            and (
+                bubble is None
+                or float(np.linalg.norm(pt - bubble.anchor_pos)) <= bubble.max_pos_radius_m + 1e-11
+            )
         )
 
     if _ok(p_box):
@@ -86,7 +84,7 @@ def clamp_rot_constraints(
     prev: np.ndarray | None = None,
     bubble: ArmBubbleConstraint | None = None,
 ) -> tuple[np.ndarray, bool, float, float]:
-    """在当前反馈、上条指令与会话气泡旋转上限交集内做无奇异 SLERP 二分限幅。"""
+    """在当前反馈、上一拍指令与会话气泡旋转上限交集内执行无奇异 SLERP 二分限幅。"""
     qc = normalize_quat_xyzw(cur, name="cur_quat")
     qd = normalize_quat_xyzw(des, name="des_quat")
     raw_deg = quat_geodesic_angle_deg(qc, qd)
@@ -95,16 +93,27 @@ def clamp_rot_constraints(
         return (
             quat_geodesic_angle_deg(qc, q) <= max_rot + 1e-9
             and (prev is None or quat_geodesic_angle_deg(prev, q) <= max_rot + 1e-9)
-            and (bubble is None or quat_geodesic_angle_deg(bubble.anchor_quat_xyzw, q) <= bubble.max_rot_deg + 1e-9)
+            and (
+                bubble is None
+                or quat_geodesic_angle_deg(bubble.anchor_quat_xyzw, q) <= bubble.max_rot_deg + 1e-9
+            )
         )
 
     if _ok(qd):
         return qd, False, raw_deg, raw_deg
-    q_cand = quat_slerp_xyzw(qc, qd, max_rot / raw_deg) if (raw_deg > max_rot and raw_deg > 1e-12) else qd
+    q_cand = (
+        quat_slerp_xyzw(qc, qd, max_rot / raw_deg)
+        if (raw_deg > max_rot and raw_deg > 1e-12)
+        else qd
+    )
     if _ok(q_cand):
         return q_cand, True, raw_deg, quat_geodesic_angle_deg(qc, q_cand)
     base_q = next(
-        (a for a in (prev, qc, None if bubble is None else bubble.anchor_quat_xyzw) if a is not None and _ok(a)),
+        (
+            a
+            for a in (prev, qc, None if bubble is None else bubble.anchor_quat_xyzw)
+            if a is not None and _ok(a)
+        ),
         None,
     )
     if base_q is None and prev is not None:
@@ -123,13 +132,18 @@ def clamp_rot_constraints(
     return q_out, True, raw_deg, quat_geodesic_angle_deg(qc, q_out)
 
 
+def lowest_fingertip_z(tip_xyz: np.ndarray, wrist_rotation: np.ndarray) -> float:
+    """指垫中心到远端外沿沿腕部 +X 约 12.5 mm，检查时取 13 mm 包络。"""
+    return float(tip_xyz[2]) + min(0.0, 0.013 * float(wrist_rotation[2, 0]))
+
+
 def check_fingertip_and_bimanual_clearance(
     obs: RobotObservation,
     arm_res: Mapping[ArmSide, ArmCommandTarget],
     cfg: SafetyConfig,
     tip_transforms: Mapping[ArmSide, np.ndarray] | None = None,
 ) -> str | None:
-    """校验活动臂指尖/远端桌面净空以及双臂手腕与指尖防碰最小间距；通过返回 ``None``。"""
+    """校验活动臂指尖/远端外沿桌面净空及双臂手腕与指尖防碰最小间距。"""
     tip_pos: dict[ArmSide, np.ndarray] = {}
     for side in VALID_ARM_SIDES:
         arm_t = arm_res[side]
@@ -138,11 +152,9 @@ def check_fingertip_and_bimanual_clearance(
             R_arm = quat_xyzw_to_rotmat(arm_t.target_quat_xyzw)
             t_re = np.asarray(T_re, dtype=np.float64)[:3, 3]
             tip_pos[side] = arm_t.target_pos + (R_arm @ t_re)
-            # 同步校验远端指尖外沿（沿 +X_wrist 方向超出 pad_bbox_center +13 mm）
-            distal_pos = arm_t.target_pos + (R_arm @ (t_re + np.array([0.013, 0.0, 0.0])))
             if side in cfg.active_arms and cfg.table_height_m is not None:
                 tip_floor = float(cfg.table_height_m) - float(cfg.fingertip_table_margin_m)
-                min_z = min(float(tip_pos[side][2]), float(distal_pos[2]))
+                min_z = lowest_fingertip_z(tip_pos[side], R_arm)
                 if min_z < tip_floor - 1e-9:
                     return (
                         f"Active {side!r} fingertip Z={min_z:.4f}m violates "
@@ -177,5 +189,6 @@ __all__ = [
     "check_fingertip_and_bimanual_clearance",
     "clamp_pos_constraints",
     "clamp_rot_constraints",
+    "lowest_fingertip_z",
     "project_ball",
 ]

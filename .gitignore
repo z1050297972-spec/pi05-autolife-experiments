@@ -1,6 +1,8 @@
 # 训练产物与大文件
-train/outputs/
-inference/rollouts/
+/artifacts/train/
+/artifacts/rollouts/
+/train/outputs
+/inference/rollouts
 *.rrd
 *.safetensors
 *.pt
@@ -11,4 +13,10 @@ inference/rollouts/
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/
 .ipynb_checkpoints/
+
+# Studio 本地依赖与构建产物
+/studio/frontend/node_modules/
+/studio/frontend/dist/
+/studio/src-tauri/target/

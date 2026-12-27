@@ -6,11 +6,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from se3_math import as_finite_float, as_positive_int
 from train.domain_adapt.config import AutolifeDomainAdaptConfig
-from train.domain_adapt.gripper_appearance import (
-    _recolor_head_black_grippers_chw,
-    _recolor_wrist_black_corners_chw,
-)
 
 
 def apply_gaussian_blur_chw(
@@ -20,21 +17,23 @@ def apply_gaussian_blur_chw(
     kernel_size: int = 3,
 ) -> torch.Tensor:
     """对 CHW 图像执行可分离 2D 高斯模糊（支持 ``uint8`` 或 ``float32 [0, 1]``）。"""
-    if kernel_size < 1 or kernel_size % 2 == 0:
-        raise ValueError(f"kernel_size must be a positive odd integer, got {kernel_size}")
-    if sigma <= 0.0:
-        raise ValueError(f"sigma must be > 0, got {sigma}")
+    k_size = as_positive_int(kernel_size, "kernel_size")
+    if k_size % 2 == 0:
+        raise ValueError(f"kernel_size must be a positive odd integer, got {kernel_size!r}.")
+    sigma_f = as_finite_float(sigma, "sigma")
+    if sigma_f <= 0.0:
+        raise ValueError(f"sigma must be > 0, got {sigma!r}.")
+
     was_uint8 = img.dtype == torch.uint8
     x = img.to(dtype=torch.float32) / 255.0 if was_uint8 else img.to(dtype=torch.float32)
-    half = kernel_size // 2
+    half = k_size // 2
     coords = torch.arange(-half, half + 1, dtype=torch.float32, device=x.device)
-    k1d = torch.exp(-0.5 * (coords / float(sigma)) ** 2)
+    k1d = torch.exp(-0.5 * (coords / sigma_f) ** 2)
     k1d = k1d / k1d.sum()
     c = x.shape[0]
-    kh = k1d.view(1, 1, 1, kernel_size).expand(c, 1, 1, kernel_size)
-    kv = k1d.view(1, 1, kernel_size, 1).expand(c, 1, kernel_size, 1)
-    y = x.unsqueeze(0)
-    y = F.pad(y, (half, half, half, half), mode="replicate")
+    kh = k1d.view(1, 1, 1, k_size).expand(c, 1, 1, k_size)
+    kv = k1d.view(1, 1, k_size, 1).expand(c, 1, k_size, 1)
+    y = F.pad(x.unsqueeze(0), (half, half, half, half), mode="replicate")
     y = F.conv2d(y, kh, groups=c)
     y = F.conv2d(y, kv, groups=c).squeeze(0).clamp_(0.0, 1.0)
     if was_uint8:
@@ -65,23 +64,14 @@ def apply_color_jitter_chw(
     return x.clamp_(0.0, 1.0)
 
 
-def _apply_photometric_chw(
+def apply_photometric_chw(
     img: torch.Tensor,
     rng: np.random.Generator,
     cfg: AutolifeDomainAdaptConfig,
-    *,
-    recolor_bottom_black_grippers: bool = False,
-    recolor_wrist_black_corners: bool = False,
 ) -> torch.Tensor:
-    """组合夹爪外观重着色、光度抖动与可选高斯模糊（保持 uint8 / float32 dtype 不变）。"""
+    """按概率施加颜色抖动与可选高斯模糊，保持 uint8 / float32 dtype 不变。"""
     was_uint8 = img.dtype == torch.uint8
     x = img.to(dtype=torch.float32) / 255.0 if was_uint8 else img.clone().to(dtype=torch.float32)
-
-    if recolor_bottom_black_grippers and float(rng.random()) < cfg.gripper_recolor_prob:
-        _recolor_head_black_grippers_chw(x, rng)
-
-    if recolor_wrist_black_corners and float(rng.random()) < cfg.wrist_corner_recolor_prob:
-        _recolor_wrist_black_corners_chw(x, rng)
 
     if float(rng.random()) < cfg.color_jitter_prob:
         x = apply_color_jitter_chw(x, rng, cfg)
@@ -95,10 +85,7 @@ def _apply_photometric_chw(
     return x
 
 
-apply_photometric_chw = _apply_photometric_chw
-
 __all__ = [
-    "_apply_photometric_chw",
     "apply_color_jitter_chw",
     "apply_gaussian_blur_chw",
     "apply_photometric_chw",

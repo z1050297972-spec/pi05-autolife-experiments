@@ -8,12 +8,13 @@ import json
 from pathlib import Path
 import shutil
 
-from relative_pose.contract_20d import (
+from policy_contract import (
     EXPECTED_ACTION_CHUNK_REPRESENTATION,
     EXPECTED_ACTION_SEMANTICS,
 )
+from se3_math import as_finite_int
 from train.domain_adapt import AutolifeDomainAdaptConfig
-from train.scheme_a.metadata import SchemeAMetadataBundle
+from train.scheme_a.metadata import SchemeAMetadataBundle, effective_domain_adapt_config
 
 CHECKPOINT_MODEL_SUBDIRS: tuple[str, str] = ("pretrained_model", "pretrained_model_ema")
 
@@ -23,14 +24,17 @@ def save_scheme_a_checkpoint_metadata(
     bundle: SchemeAMetadataBundle,
     *,
     step: int | None = None,
+    ema_only: bool = False,
     domain_adapt_cfg: AutolifeDomainAdaptConfig | None = None,
 ) -> list[Path]:
     """将 ``autolife_deploy_meta.json`` 与 ``scheme_a_training_meta.json`` 同步写入 ``pretrained_model`` 与 ``pretrained_model_ema``。"""
+    validated_step = None if step is None else as_finite_int(step, "step", min_val=0)
     written: list[Path] = []
+    domain_adapt_cfg = effective_domain_adapt_config(bundle, domain_adapt_cfg)
     train_meta = {
         "wrapper": "train_pi05_scheme_a_v1",
         "saved_at_utc": datetime.now(timezone.utc).isoformat(),
-        "step": step,
+        "step": validated_step,
         "dataset_root": str(bundle.dataset_root),
         "mode": bundle.mode,
         "expected_state_format": bundle.expected_state_format,
@@ -44,10 +48,10 @@ def save_scheme_a_checkpoint_metadata(
         "post_finetune_recheck_required": [
             "verify checkpoint config.json has observation.state=[20], action=[20], use_relative_actions=false",
             "verify policy_preprocessor/postprocessor quantile stats match pi05_chunk_anchored_stats.json",
-            "verify inference/robot/stage5_adapter.py uses expected_state_format and synced to AutoLife 310 before live rollout",
+            "verify inference/robot/safety_adapter.py uses expected_state_format and synced to AutoLife 310 before live rollout",
         ],
     }
-    for sub in CHECKPOINT_MODEL_SUBDIRS:
+    for sub in (CHECKPOINT_MODEL_SUBDIRS[1:] if ema_only else CHECKPOINT_MODEL_SUBDIRS):
         target_dir = Path(checkpoint_dir) / sub
         if not target_dir.is_dir():
             continue

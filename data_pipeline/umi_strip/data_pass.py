@@ -20,10 +20,27 @@ from data_pipeline.umi_strip.parquet_io import (
     write_parquet_atomic,
 )
 from data_pipeline.umi_strip.source_discovery import UmiEgoSource
-from relative_pose.inter_hand_state import transform_state_umi_ego_to_umi
+from policy_contract import (
+    CANONICAL_INTER_HAND_STATE_FORMAT,
+    IDENTITY_POSE9D_F32,
+    transform_state_umi_ego_to_umi,
+)
+from se3_math import rot6d_col_major_to_rotmat_batch
 
-# 每个 Parquet 文件中某 episode 的片段：(frame_index, 全局 index, 新状态, 动作)
 _EpisodePart = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+
+
+def _validate_inter_hand_passthrough(state_in: np.ndarray, pf: Path) -> np.ndarray:
+    """校验已是 ``canonical_inter_hand_e_star_20d`` 的状态并零损耗透传（避免二次浮点舍入）。"""
+    s = np.asarray(state_in, dtype=np.float32)
+    if s.ndim != 2 or s.shape[1] != 20 or s.shape[0] == 0:
+        raise ValueError(f"Expected non-empty (N, 20) states in {pf}, got shape={s.shape}")
+    if not np.all(np.isfinite(s)):
+        raise ValueError(f"Non-finite values in observation.state of {pf}")
+    if float(np.max(np.abs(s[:, 0:9] - IDENTITY_POSE9D_F32[None, :]))) > 0.0:
+        raise ValueError(f"Inter-hand source left pose [0:9] is not exact I_4 in {pf}")
+    rot6d_col_major_to_rotmat_batch(s[:, 13:19])
+    return s
 
 
 @dataclass(frozen=True)
@@ -109,7 +126,10 @@ def _transform_data_parquets(
             )
         order_guard.check(ep_idx_col, pf)
 
-        state_new = transform_state_umi_ego_to_umi(state_in)
+        if source.state_format == CANONICAL_INTER_HAND_STATE_FORMAT:
+            state_new = _validate_inter_hand_passthrough(state_in, pf)
+        else:
+            state_new = transform_state_umi_ego_to_umi(state_in)
         total_rows += n_pf
 
         for ep_val in np.unique(ep_idx_col):

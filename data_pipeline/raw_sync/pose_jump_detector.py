@@ -1,4 +1,4 @@
-"""基于 ``se3_math.rotation_matrix.geodesic_angle_deg_batch`` 的高频 SO(3) 位姿跳变与冻结检测。"""
+"""基于 ``se3_math.geodesic_angle_deg_batch`` 的高频 SO(3) 位姿跳变与冻结检测。"""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from typing import Any
 import numpy as np
 
 from data_pipeline.raw_sync.models import (
-    HEAD_POSE_CHANNEL,
     PoseChannelReport,
     PoseJumpEvent,
     RawChannelStream,
 )
 from data_pipeline.raw_sync.timestamp_cadence import NS_PER_MS, NS_PER_SEC
-from se3_math.rotation_matrix import geodesic_angle_deg_batch
+from embodiment_specs import HEAD_POSE_CHANNEL
+from se3_math import as_positive_int, geodesic_angle_deg_batch, rpy_to_rotmats
 
 # 吸收精确阈值边界（如 5.0 mm / 2.0 deg）处的 float64 减法与反三角舍入噪声
 POSE_BOUNDARY_EPS = 1e-9
@@ -24,27 +24,6 @@ POSE_BOUNDARY_EPS = 1e-9
 def geodesic_angle_deg(rot_a: np.ndarray, rot_b: np.ndarray) -> np.ndarray:
     """兼容关键字参数 ``(rot_a, rot_b)`` 的批量 SO(3) 测地角（度）。"""
     return geodesic_angle_deg_batch(rot_a, rot_b)
-
-
-def rpy_to_rotmats(rpy: np.ndarray) -> np.ndarray:
-    """批量将 ``(N, 3)`` 欧拉角 ``[roll, pitch, yaw]``（弧度，外旋 XYZ / 内旋 ZYX）转为 ``(N, 3, 3)`` SO(3)。"""
-    r = rpy[:, 0]
-    p = rpy[:, 1]
-    y = rpy[:, 2]
-    cr, sr = np.cos(r), np.sin(r)
-    cp, sp = np.cos(p), np.sin(p)
-    cy, sy = np.cos(y), np.sin(y)
-    rot = np.empty((len(rpy), 3, 3), dtype=np.float64)
-    rot[:, 0, 0] = cy * cp
-    rot[:, 0, 1] = cy * sp * sr - sy * cr
-    rot[:, 0, 2] = cy * sp * cr + sy * sr
-    rot[:, 1, 0] = sy * cp
-    rot[:, 1, 1] = sy * sp * sr + cy * cr
-    rot[:, 1, 2] = sy * sp * cr - cy * sr
-    rot[:, 2, 0] = -sp
-    rot[:, 2, 1] = cp * sr
-    rot[:, 2, 2] = cp * cr
-    return rot
 
 
 def position_jump_coherence(events: list[PoseJumpEvent], jump_mm: float) -> float | None:
@@ -73,8 +52,7 @@ def detect_pose_freeze_runs(
     min_run_steps: int = 10,
 ) -> list[tuple[int, int]]:
     """检出相邻帧位移与转角同时冻结（近零变化）的连续区间 ``[(start_idx, end_idx_excl), ...]``。"""
-    if min_run_steps < 1:
-        raise ValueError(f"min_run_steps must be >= 1, got {min_run_steps}")
+    min_steps = as_positive_int(min_run_steps, "min_run_steps")
     frozen = (dp_mm <= max_dp_mm + POSE_BOUNDARY_EPS) & (drot_deg <= max_drot_deg + POSE_BOUNDARY_EPS)
     runs: list[tuple[int, int]] = []
     start: int | None = None
@@ -82,10 +60,10 @@ def detect_pose_freeze_runs(
         if is_frozen and start is None:
             start = idx
         elif not is_frozen and start is not None:
-            if idx - start >= min_run_steps:
+            if idx - start >= min_steps:
                 runs.append((start, idx + 1))
             start = None
-    if start is not None and len(frozen) - start >= min_run_steps:
+    if start is not None and len(frozen) - start >= min_steps:
         runs.append((start, len(frozen) + 1))
     return runs
 
@@ -114,7 +92,7 @@ def detect_raw_pose_jumps(
     drot_deg = geodesic_angle_deg_batch(rotmats[:-1], rotmats[1:])
     dt_ms = np.diff(stream.timestamps_ns).astype(np.float64) / NS_PER_MS
 
-    # 仅诊断统计：证明为何不能对原始欧拉角差分做门限过滤
+    # 仅作审计诊断：证明为何不能对原始欧拉角差分做门限过滤
     euler_wrap_count = int(np.sum(np.degrees(np.abs(np.diff(rpy, axis=0))).max(axis=1) > 180.0))
 
     jump_indices = np.where(
@@ -166,7 +144,6 @@ def map_pose_jumps_to_aligned_frames(
             continue
         m_pose = matched_map[rep.channel]
         raw_jump_indices = [ev.raw_index_from for ev in rep.jump_events]
-        # 原始跳变 j -> j+1 落在有效对齐帧 i-1 与 i 之间当且仅当 m[i-1] <= j < m[i]
         for i in range(1, n_ref):
             if bad_frames[i - 1] or bad_frames[i]:
                 continue

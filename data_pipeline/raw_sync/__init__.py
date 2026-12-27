@@ -1,7 +1,7 @@
 """``data_pipeline.raw_sync`` —— 原始 Pika 多传感器同步体检、精确纳秒对齐与连续切段子包。
 
 单功能模块划分：
-- ``models``：原始通道常量与不可变数据模型
+- ``models``：原始通道常量（引自 ``embodiment_specs``）与不可变数据模型
 - ``timestamp_cadence``：精确 int64 纳秒解析、有理数帧率步长边界与最近邻匹配
 - ``channel_loader``：传感器子目录发现与流加载
 - ``sync_stats``：N 组频率与跨通道对等同步差统计
@@ -17,14 +17,22 @@ from __future__ import annotations
 from data_pipeline.raw_sync.channel_loader import (
     IGNORED_FILENAMES,
     discover_all_raw_channels,
+    discover_episode_dirs,
     load_episode_streams,
+    load_gripper_json_distance_m,
     load_raw_channel,
+    read_episode_instruction,
+)
+from data_pipeline.raw_sync.double_click_trim import (
+    DEFAULT_DOUBLE_CLICK_TRIM_CONFIG,
+    DoubleClickTrimConfig,
+    DoubleClickTrimResult,
+    detect_bimanual_double_click_cutoff_ns,
 )
 from data_pipeline.raw_sync.duplicate_frame_dp import resolve_duplicate_camera_matches
 from data_pipeline.raw_sync.episode_aligner import align_and_filter_episode
 from data_pipeline.raw_sync.filter_cli import (
     build_arg_parser,
-    discover_episode_dirs,
     format_plan_summary,
     main,
 )
@@ -34,9 +42,16 @@ from data_pipeline.raw_sync.models import (
     FilterConfig,
     GRIPPER_CHANNELS,
     HEAD_POSE_CHANNEL,
+    HEAD_RAW_CHANNEL,
+    LEFT_GRIPPER_CHANNEL,
+    LEFT_POSE_CHANNEL,
+    LEFT_RAW_CHANNEL,
     PeerDeltaGroupStat,
     PoseChannelReport,
     PoseJumpEvent,
+    RIGHT_GRIPPER_CHANNEL,
+    RIGHT_POSE_CHANNEL,
+    RIGHT_RAW_CHANNEL,
     RawChannelStream,
     SegmentSlice,
     UMI_CAMERA_CHANNELS,
@@ -65,9 +80,11 @@ from data_pipeline.raw_sync.sync_stats import (
 from data_pipeline.raw_sync.timestamp_cadence import (
     NS_PER_MS,
     NS_PER_SEC,
+    build_causal_zoh_grid,
     cadence_bounds_ns,
     detect_cadence_breaks,
     frame_interval_error_ratio_ns,
+    match_camera_causal_zoh,
     nearest_indices,
     parse_timestamp_ns,
     window_edges_ns,
@@ -75,17 +92,27 @@ from data_pipeline.raw_sync.timestamp_cadence import (
 
 __all__ = [
     "ChannelGroupStat",
+    "DEFAULT_DOUBLE_CLICK_TRIM_CONFIG",
+    "DoubleClickTrimConfig",
+    "DoubleClickTrimResult",
     "EpisodeFilterPlan",
     "FilterConfig",
     "GRIPPER_CHANNELS",
     "HEAD_POSE_CHANNEL",
+    "HEAD_RAW_CHANNEL",
     "IGNORED_FILENAMES",
+    "LEFT_GRIPPER_CHANNEL",
+    "LEFT_POSE_CHANNEL",
+    "LEFT_RAW_CHANNEL",
     "NS_PER_MS",
     "NS_PER_SEC",
     "POSE_BOUNDARY_EPS",
     "PeerDeltaGroupStat",
     "PoseChannelReport",
     "PoseJumpEvent",
+    "RIGHT_GRIPPER_CHANNEL",
+    "RIGHT_POSE_CHANNEL",
+    "RIGHT_RAW_CHANNEL",
     "RawChannelStream",
     "SegmentSlice",
     "UMI_CAMERA_CHANNELS",
@@ -94,10 +121,12 @@ __all__ = [
     "UMI_POSE_CHANNELS",
     "align_and_filter_episode",
     "build_arg_parser",
+    "build_causal_zoh_grid",
     "build_continuous_segments",
     "cadence_bounds_ns",
     "compute_channel_group_stats",
     "compute_peer_delta_group_stats",
+    "detect_bimanual_double_click_cutoff_ns",
     "detect_cadence_breaks",
     "detect_pose_freeze_runs",
     "detect_raw_pose_jumps",
@@ -108,12 +137,15 @@ __all__ = [
     "geodesic_angle_deg",
     "geodesic_angle_deg_batch",
     "load_episode_streams",
+    "load_gripper_json_distance_m",
     "load_raw_channel",
     "main",
     "map_pose_jumps_to_aligned_frames",
+    "match_camera_causal_zoh",
     "nearest_indices",
     "parse_timestamp_ns",
     "position_jump_coherence",
+    "read_episode_instruction",
     "resolve_duplicate_camera_matches",
     "rpy_to_rotmats",
     "trim_static_tail",

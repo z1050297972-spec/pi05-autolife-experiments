@@ -643,6 +643,7 @@ def test_rollout_init_pose_json_validator_and_mapper_variants(tmp_path: Path) ->
         gripper_mapper=DEFAULT_UNIFIED_GRIPPER_MAPPER,
     )
     assert snap_default["node_id"] == "0_310"
+    assert snap_default["initial_gripper_01"] == {"left": 1.0, "right": 1.0}
     assert snap_default["initial_gripper_01"] == snap_range["initial_gripper_01"] == snap_unified["initial_gripper_01"]
     assert snap_default["measured_T_head"].shape == (4, 4)
 

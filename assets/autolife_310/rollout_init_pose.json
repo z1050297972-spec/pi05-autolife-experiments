@@ -1,5 +1,6 @@
 {
   "captured_at_wall_s": 1798192425.7209978,
+  "gripper_position_source": "rollout_preset",
   "node_id": "0_310",
   "stage5_observation": {
     "ts_ns": 1798192425720998000,
@@ -25,8 +26,8 @@
       0.15059213845130331,
       0.6454180304257158
     ],
-    "left_gripper_01": 0.48394321348118247,
-    "right_gripper_01": 0.48540034273814686,
+    "left_gripper_01": 1.0,
+    "right_gripper_01": 1.0,
     "neck_deg": [
       0.5792088796431968,
       -26.304825911343023,
@@ -243,7 +244,7 @@
     },
     "left_gripper_state": {
       "position": [
-        179.81703595564525
+        0.0
       ],
       "speed": [
         -1.2592479013864202
@@ -260,7 +261,7 @@
     },
     "right_gripper_state": {
       "position": [
-        179.37989717855595
+        0.0
       ],
       "speed": [
         -1.2592479013864202

@@ -1,6 +1,6 @@
 // AutoLife 310  ·  身体关节和夹爪的实际读数及控制目标
 // 供阅读。程序使用同目录下的 live_snapshot_joints.json。
-// 这份文件与 rollout_init_pose.json 中的 raw_joints_msg 完全一致。共有 21 个身体关节和 2 个夹爪电机。
+// 这里保留实测读数。rollout_init_pose.json 单独将两爪初始位置设为全开。共有 21 个身体关节和 2 个夹爪电机。
 // 每组数组从 [0] 开始编号。看同一关节时，在角度、速度、力矩、温度和通信状态里找相同的编号。
 // 例如左肘的实测角在 left_arm_joint_state.position[3]，控制器给它的目标在 left_arm_target_joint_state[3]。
 // 角度正负遵循各关节自己的转轴方向，左右肘弯曲时常呈相反符号。

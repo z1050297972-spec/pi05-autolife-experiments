@@ -222,7 +222,11 @@ def test_autolife_ros2_protocol_node_topics_eef_joints_and_command_validators() 
         with pytest.raises(ValueError):
             parse_eef_pose_payload(bad_eef)  # type: ignore[arg-type]
 
-    jnt_raw = init_snap["raw_joints_msg"]
+    preset = parse_joints_status_raw_payload(init_snap["raw_joints_msg"])
+    assert preset["left_gripper_deg"] == preset["right_gripper_deg"] == 0.0
+
+    live_path = REPO_ROOT / "assets" / "autolife_310" / "live_snapshot_joints.json"
+    jnt_raw = json.loads(live_path.read_text(encoding="utf-8"))
     parsed_j = parse_joints_status_raw_payload(jnt_raw)
     assert parsed_j["joint_units"] == "deg"
     assert parsed_j["left_gripper_deg"] == pytest.approx(179.81703595564525)

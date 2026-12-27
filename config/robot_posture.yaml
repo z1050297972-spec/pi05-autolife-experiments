@@ -10,14 +10,14 @@ autolife:
   kinematics:
     model_urdf_path: "assets/autolife_s2_urdf/descriptions/urdfs/robot_v2_2.urdf"
     real_ground_z_offset_m: 0.0
+    # 工位预览只可进一步收紧 URDF 与控制器的交集，不用于裁剪编码器回读。
     joint_limits_deg:
       Joint_Ankle: [-80.0, 80.0]
       Joint_Knee: [0.0, 148.0]
-      Joint_Waist_Pitch: [-75.0, 140.0]
+      Joint_Waist_Pitch: [-75.0, 113.969]
       Joint_Waist_Yaw: [-90.0, 90.0]
-      Joint_Neck_Roll: [-19.0, 19.0]
-      Joint_Neck_Pitch_real: [-46.8, 29.5]
-      Joint_Neck_Pitch_model: [-44.5, 29.5]
+      Joint_Neck_Roll: [-18.0, 18.0]
+      Joint_Neck_Pitch_model: [-43.0, 28.0]
       Joint_Neck_Yaw: [-58.0, 58.0]
     workspace_bounds_m:
       ws_min_m: [0.15, -0.60, 0.45]

@@ -3,7 +3,7 @@
 # 运行位置：仅本地工作站（依赖 torch / lerobot / aiohttp，不要同步到 AutoLife 310）
 # 启动示例：
 #   HF_HUB_OFFLINE=1 /home/shawn/miniconda3/envs/lerobot/bin/python \
-#     inference/workstation/server.py \
+#     policy/inference/workstation/server.py \
 #     --config config/workstation_pi05.yaml \
 #     --checkpoint /path/to/finetuned_pi05/pretrained_model
 # （任意命令行参数均会覆盖本文件中的同名配置项）
@@ -32,9 +32,7 @@ model:
   #   - 12~15：动作更平滑精细，耗时略增
   num_inference_steps: 10
   # 动作语义：null = 自动按 checkpoint 与 autolife_deploy_meta.json 识别
-  # （微调方案 A 权重自动识别为 canonical_e_star_20d；未微调基座为 base_uncalibrated_test）
+  # （微调 20D 块锚定权重自动识别为 canonical_e_star_20d；未微调基座为 base_uncalibrated_test）
   action_semantics: null
   # 可选：显式相机键名映射（null = 自动匹配，且纯 UMI 会自动跳过 empty_camera_*）
   camera_key_map: null
-  # 生产/真机严禁开启；仅离线调试缺失 deploy_meta 的临时权重时设为 true
-  allow_unverified_canonical: false

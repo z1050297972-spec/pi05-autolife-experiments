@@ -68,23 +68,25 @@ pika capture --task batch_02 --init-pose bottle_handover --double-click
 
 - 模板文件记录工位、版本、容差和原始同步样本。位置及开度使用米，姿态使用 xyzw 四元数，另存便于阅读的角度。双手保留驱动发布坐标，避免重复叠加驱动内置偏移。三张 JPEG 为采集端原始视图参考。
 - 批次在首次通过检查准备开录时记录模板名、版本和起始编号。备份或迁移批次时也要保留对应版本目录。程序不改写旧 episode。
-- Studio 负责交互、模板管理和录制进程。首次使用时它将本仓库的 [起手检查](../data_pipeline/capture_gate.py) 与 [几何算子](../se3_math/) 复制到配置的 ROS 工作区 `scripts/init_pose/`，复用 Studio 的话题映射和遥测采集器。两边源码需要同时可用。工作站路径沿用 Studio 的 `DEFAULT_EXP_ROOT`。
+- Studio 负责交互、模板管理和录制进程。首次使用时它将本仓库的 [起手检查](../policy/data_pipeline/capture_gate.py) 与 [几何算子](../core/se3_math/) 复制到配置的 ROS 工作区 `scripts/init_pose/`，复用 Studio 的话题映射和遥测采集器。两边源码需要同时可用。工作站路径沿用 Studio 的 `DEFAULT_EXP_ROOT`。
 - 采集进程约每秒检查 20 次。定位与开度数据龄上限 150 ms，同组时间戳跨度上限 60 ms。示教还要求三路图像同步。采集端接管左手触发，达标后用原厂单条录制模式写盘，停录时发送回车并核对进程结果。右手的可视化同步功能保持独立。
 
-## 部署设计，尚未接入真机
+## 工位坐标与部署边界
 
-1. 标定两个工位的桌面坐标。两端统一桌面前沿中心为原点，X 指向桌面深处，Y 向左，Z 向上。使用标定板时先量实际格长、安装位置和厚度，再通过独立检查点验证。没有合格的工位标定就不生成机器人目标。
+采集端可在[数据管线中标定桌面并导出离桌高度](policy/data_pipeline.md#桌面标定与逐帧离桌高度)。它不修改 Studio 采集模板。基站坐标变更后请重录模板和桌面会话。[机器人端读取独立桌面标定](policy/inference.md#机器人桌面标定)，不把模板转换成自动复位命令。
+
+1. 核验采集工位结果，并单独标定机器人基座到桌面的变换。两端使用桌面前沿约定的同一位置为原点，X 指向桌面深处，Y 向左，Z 向上。使用标定板时先量实际格长、安装位置和厚度，再通过独立检查点验证。没有合格的工位标定就不生成机器人目标。
 2. 标定 Pika 发布原点到夹持参考点 E* 的残余偏移，核对 AutoLife 的腕部到 E* 变换。固定的 E* 是虚拟参考点，开爪后的实体指垫会回缩。触桌标定应另用已标定的实体触点。
-3. 将左右 E* 分别换算到桌面系，再映射至机器人基座，最后换算成腕部法兰目标。检查可达性、桌面净空和双手间距。仅改变采集者头部数据时，左右腕目标都应逐项保持不变。
+3. 让两手分别靠近各自的桌面映射点，核对高度、朝向与开度。机器人按统一起手位读取双腕，再投到桌面系。检查可达性、桌面净空和双手间距。仅改变采集者头部数据时，左右腕目标都应逐项保持不变。
 4. 固定双手和躯干后，按实际训练及推理图像处理流程预览参考画面与 AutoLife 画面，核对瓶子摆放范围、交接区域和放置区域。人工确认并保存头部角度，推理期间锁定。视野不足时提醒操作员，不能靠移动手来补偿构图。
 
-[位姿准备工具](robot_posture.md) 已移除固定的 Pika 示范和两套头手耦合算法。它可以离线核验已有的 AutoLife 基座系双腕目标。头姿用于视角预览和执行期间的漂移监测，不能改写双腕目标。上面第 1–4 步的跨工位标定、任务模板转换与固定视角部署仍待接入，采集端的 `station_only` 模板不能用于机器人复位。
+[位姿准备工具](robot_ops/robot_posture.md) 已移除固定的 Pika 示范和两套头手耦合算法。它可以离线核验已有的 AutoLife 基座系双腕目标。头姿用于视角预览和执行期间的漂移监测，不能改写双腕目标。回放和推理不会按每条示范调整起手。采集端的 `station_only` 模板不能用于机器人复位。
 
 ## 离线验证
 
 在实验仓库运行第一条，在 Pika Studio 仓库使用其虚拟环境运行第二条。测试使用临时目录、合成传感器数据和模拟录制进程。
 
 ```bash
-PYTHONPATH=. bash scripts/run_tests.sh tests/data_pipeline/test_capture_gate.py
+bash scripts/run_tests.sh tests/policy/data_pipeline/test_capture_gate.py
 PYTHON_BIN=.venv/bin/python bash scripts/run_tests.sh tests/test_init_pose.py tests/test_capture_manager.py tests/test_tui_smoke.py tests/test_architecture_dag.py
 ```

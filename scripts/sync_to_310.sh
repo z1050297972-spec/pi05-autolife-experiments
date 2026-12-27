@@ -273,13 +273,60 @@ LEGACY_PATHS=(
   "inference/tests"
 )
 
-# 从同一份传输清单派生所有父目录，连嵌套子目录也必须在写入前排除软链。
-declare -A MANAGED_DIRS=()
-for rel in "${REQUIRED_FILES[@]}"; do
-  if [[ ! -f "$EXP_ROOT/$rel" || -L "$EXP_ROOT/$rel" ]]; then
-    echo "ERROR: Missing or symlinked onboard source: $rel" >&2
+resolve_source_path() {
+  local rel="$1"
+  local top="${rel%%/*}"
+  case "$top" in
+    config)
+      printf '%s/%s' "$EXP_ROOT" "$rel"
+      ;;
+    se3_math|rigid_body|relative_pose)
+      printf '%s/core/%s' "$EXP_ROOT" "$rel"
+      ;;
+    embodiment_specs|virtual_camera|gripper_mapping|device_connect)
+      printf '%s/embodiment/%s' "$EXP_ROOT" "$rel"
+      ;;
+    policy_contract|inference)
+      printf '%s/policy/%s' "$EXP_ROOT" "$rel"
+      ;;
+    robot_safety|robot_posture)
+      printf '%s/robot_ops/%s' "$EXP_ROOT" "$rel"
+      ;;
+    *)
+      echo "ERROR: Unmapped onboard source prefix in REQUIRED_FILES: $rel" >&2
+      return 1
+      ;;
+  esac
+}
+
+for cat_dir in config core embodiment policy robot_ops; do
+  if [[ ! -d "$EXP_ROOT/$cat_dir" || -L "$EXP_ROOT/$cat_dir" ]]; then
+    echo "ERROR: Missing or symlinked workstation category directory: $cat_dir" >&2
     exit 1
   fi
+done
+
+# 从同一份传输清单派生所有父目录，工作站源父目录与目标嵌套子目录均必须在写入前排除软链。
+declare -A MANAGED_DIRS=()
+declare -A SOURCE_PARENTS_CHECKED=()
+for entry in "${REQUIRED_FILES[@]}"; do
+  src_file="$(resolve_source_path "$entry")"
+  if [[ ! -f "$src_file" || -L "$src_file" ]]; then
+    echo "ERROR: Missing or symlinked onboard source: $entry ($src_file)" >&2
+    exit 1
+  fi
+  src_parent="${src_file%/*}"
+  while [[ "$src_parent" != "$EXP_ROOT" && "$src_parent" == "$EXP_ROOT/"* ]]; do
+    if [[ -z "${SOURCE_PARENTS_CHECKED["$src_parent"]:-}" ]]; then
+      if [[ ! -d "$src_parent" || -L "$src_parent" ]]; then
+        echo "ERROR: Missing or symlinked onboard source parent directory: ${src_parent#"$EXP_ROOT/"}" >&2
+        exit 1
+      fi
+      SOURCE_PARENTS_CHECKED["$src_parent"]=1
+    fi
+    src_parent="${src_parent%/*}"
+  done
+  rel="$entry"
   while [[ "$rel" == */* ]]; do
     rel="${rel%/*}"
     MANAGED_DIRS["$rel"]=1
@@ -404,10 +451,27 @@ run_on_target() {
   fi
 }
 
+TMP_SRC=""
+cleanup_tmp_src() {
+  local rc=$?
+  if [[ -n "$TMP_SRC" && -d "$TMP_SRC" ]]; then
+    rm -rf -- "$TMP_SRC"
+  fi
+  return "$rc"
+}
+trap cleanup_tmp_src EXIT
+
 echo "=== AutoLife 310 Onboard Safe Sync ($([[ "$DRY_RUN" -eq 1 ]] && echo DRY-RUN || echo LIVE)) ==="
 echo "Source : $EXP_ROOT"
 echo "Target : $DEST_PREFIX"
 run_on_target preflight
-printf '%s\0' "${REQUIRED_FILES[@]}" | rsync "${RSYNC_ARGS[@]}" -- "$EXP_ROOT/" "$DEST_PREFIX/"
+TMP_SRC="$(mktemp -d)"
+for sub in "${!MANAGED_DIRS[@]}"; do
+  mkdir -p -- "$TMP_SRC/$sub"
+done
+for entry in "${REQUIRED_FILES[@]}"; do
+  cp -p -- "$(resolve_source_path "$entry")" "$TMP_SRC/$entry"
+done
+printf '%s\0' "${REQUIRED_FILES[@]}" | rsync "${RSYNC_ARGS[@]}" -- "$TMP_SRC/" "$DEST_PREFIX/"
 run_on_target finish
 echo "=== Sync complete ($([[ "$DRY_RUN" -eq 1 ]] && echo dry-run || echo applied)) ==="

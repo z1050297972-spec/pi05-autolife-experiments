@@ -1,0 +1,450 @@
+"""无锁链式 OS 信号安装/恢复与 ``SyncInferenceClient`` 20 Hz 同步滚动推理主控循环。
+
+严格零 ``torch`` / ``lerobot`` / ``aiohttp`` / ``pickle`` 依赖；网络传输委托给 ``C2HttpTransport``，
+所有运动经 ``robot_safety`` C1 ``SafeMotionExecutor`` Fail-Closed 执行。
+"""
+
+from __future__ import annotations  # 启用注解延迟求值，支持前向引用与联合类型语法
+
+import logging  # 引入日志模块记录连接、延迟、断连与急停事件
+import signal  # 引入 OS 信号模块处理 SIGINT/SIGTERM 安全停机
+import threading  # 引入线程原语（主线程检查、停止事件与急停互斥锁）
+import time  # 引入时钟模块用于耗时统计、节拍控制与时间戳刷新
+from typing import Any, Callable  # 引入通用对象与回调类型标注
+import uuid  # 引入 UUID 模块生成 8 位会话短标识
+
+import numpy as np  # 引入 NumPy 计算动作值域与延迟均值统计
+
+from inference.robot.camera_image import CameraCaptureError  # 导入相机采集失败异常类型
+from inference.robot.client_config import ClientConfig, SessionSummary  # 导入客户端配置与会话汇总数据结构
+from inference.robot.heartbeat import HeartbeatWatchdog  # 导入后台 HTTP 心跳看门狗线程
+from inference.robot.http_transport import C2HttpTransport, HttpTransportError  # 导入 C2 HTTP 传输客户端与传输异常
+from inference.robot.mock_camera import MockCameraRig  # 导入模拟相机类以阻止实机模式误绑 Mock 相机
+from inference.robot.ood_gates import check_health_contract, check_initial_state, check_response_contract  # 导入健康契约、初态 OOD 与响应契约门禁
+from inference.robot.safety_adapter import SafetyAPI  # 导入安全层接口适配器类型
+from inference.robot.shm_camera import CameraRig, VirtualizingCameraRig  # 导入共享内存相机组协议与虚拟相机包装器
+from inference.robot.state_encoder import observation_to_state_vector  # 导入观测到模型状态向量的编码函数
+from inference.robot.telemetry_logger import RolloutLogger, RolloutStats  # 导入 JSONL 会话与帧遥测记录器
+from inference.shared.frame_header import PROTOCOL_VERSION  # 导入客户端与服务端共享的协议版本号常量
+from inference.shared.request_codec import InferRequest  # 导入推理请求数据契约类
+from inference.shared.response_codec import HealthResponse, InferResponse  # 导入健康检查与推理响应数据契约类
+
+_LOGGER = logging.getLogger("inference.client")  # 获取推理客户端统一日志记录器
+
+
+def install_client_signal_handlers(  # 安装 SIGINT/SIGTERM 无锁链式信号处理器
+    enabled: bool, on_signal: Callable[[str], None]  # 是否启用安装及信号触发时执行的无锁回调
+) -> dict[int, Any]:  # 返回 {signum: 原处理器} 供退出时精确还原
+    """为 SIGINT/SIGTERM 安装严格无锁的链式处理器，返回原处理器以便还原。"""
+    if not enabled or threading.current_thread() is not threading.main_thread():  # 仅在启用且处于主线程时注册信号处理器
+        return {}  # 非主线程或禁用时返回空映射避免 ValueError
+    previous: dict[int, Any] = {}  # 保存被替换前的原始信号处理器映射
+
+    def _make_handler(prev_handler: Any) -> Callable[[int, Any], None]:  # 闭包捕获原处理器以构造链式回调
+        def _handler(signum: int, frame: Any) -> None:  # 实际响应 OS 信号的中断处理函数
+            on_signal(f"signal:{signal.Signals(signum).name}")  # 先以无锁方式标记信号停机原因并通知执行器
+            if callable(prev_handler):  # 若此前存在可调用处理器则按链式语义继续透传
+                prev_handler(signum, frame)  # 调用原信号处理器
+            elif signum == signal.SIGINT and prev_handler is signal.default_int_handler:  # 若原为默认 SIGINT 行为则补抛 KeyboardInterrupt
+                raise KeyboardInterrupt  # 保持 Ctrl-C 的标准 Python 中断语义
+
+        return _handler  # 返回生成的链式处理器闭包
+
+    for sig in (signal.SIGINT, signal.SIGTERM):  # 仅接管中断（SIGINT）与终止（SIGTERM）两类停机信号
+        try:  # 防护受限运行环境或平台差异导致的信号注册异常
+            prev = signal.getsignal(sig)  # 读取当前已安装的信号处理器
+            previous[sig] = prev  # 记录原处理器以便 teardown 阶段还原
+            signal.signal(sig, _make_handler(prev))  # 注册链式处理器
+        except (OSError, ValueError):  # 忽略无法设置信号的环境异常
+            pass  # 跳过该信号而不阻断启动
+    return previous  # 返回已记录的原处理器映射
+
+
+def restore_client_signal_handlers(previous: dict[int, Any]) -> None:  # 恢复此前保存的原始信号处理器
+    """还原 ``install_client_signal_handlers`` 返回的原处理器。"""
+    for sig, handler in previous.items():  # 遍历此前接管的信号及对应原处理器
+        try:  # 忽略退出阶段非主线程或非法信号句柄异常
+            signal.signal(sig, handler)  # 写回原始信号处理器
+        except (OSError, ValueError):  # 捕获系统或线程限制引发的异常
+            pass  # 尽力恢复，避免掩盖主流程退出状态
+
+
+def _validate_executor_binding(config: ClientConfig, executor: Any, camera_rig: CameraRig) -> None:  # 校验客户端配置与执行器/相机绑定安全性
+    """构造边界上强制执行器模式/活动臂一致、虚拟相机绑定一致、dry_run 后端只读、实机禁用 Mock 相机。"""
+    is_vc_rig = isinstance(camera_rig, VirtualizingCameraRig)
+    if bool(config.virtual_camera) != is_vc_rig:
+        raise ValueError(
+            f"ClientConfig.virtual_camera={config.virtual_camera!r} does not match camera_rig={type(camera_rig).__name__}"
+        )
+    exec_cfg = getattr(executor, "config", None)  # 获取执行器内嵌配置以核对契约一致性
+    if exec_cfg is not None:  # 若执行器暴露配置对象则逐项校验模式与活动臂
+        ex_mode = getattr(exec_cfg, "mode", None)  # 读取执行器运行模式字段（可能是枚举或字符串）
+        ex_mode_str = str(ex_mode.value if hasattr(ex_mode, "value") else ex_mode).strip().lower()  # 规范化为小写模式名便于比较
+        if ex_mode_str != str(config.mode).strip().lower():  # 客户端与执行器模式不一致时拒绝启动
+            raise ValueError(f"ClientConfig.mode={config.mode!r} does not match executor.config.mode={ex_mode_str!r}")  # 报告双方模式差异
+        ex_arms = getattr(exec_cfg, "active_arms", None)  # 读取执行器配置的活动臂列表
+        if ex_arms is not None and tuple(ex_arms) != tuple(config.active_arms):  # 活动臂集合必须完全匹配以防误动未授权臂
+            raise ValueError(f"ClientConfig.active_arms={config.active_arms!r} does not match executor.config.active_arms={tuple(ex_arms)!r}")  # 报告活动臂不匹配
+    ex_backend = getattr(executor, "backend", None)  # 读取执行器底层机器人后端对象
+    if ex_backend is not None:  # 若暴露后端属性则核查只读与实机相机安全约束
+        if config.mode == "dry_run" and not bool(getattr(ex_backend, "is_read_only", True)):  # dry_run 模式严禁连接可写实机后端
+            raise ValueError("Refusing dry_run client with writable robot backend")  # 阻断潜在意外实机运动
+        raw_cam: Any = camera_rig
+        while hasattr(raw_cam, "base_rig"):
+            raw_cam = raw_cam.base_rig
+        if config.mode != "dry_run" and not bool(getattr(ex_backend, "is_mock", True)) and isinstance(raw_cam, MockCameraRig):  # 实机非 Mock 后端严禁使用模拟相机闭环
+            raise ValueError("Refusing live real-robot execution with MockCameraRig")  # 阻断盲动风险
+
+
+class SyncInferenceClient:  # 同步停-观测-推理-执行主控客户端类
+    """AutoLife 310 经 Wi-Fi 的同步 停-观测-推理-执行 客户端。"""
+
+    def __init__(  # 初始化同步推理客户端并校验配置与绑定关系
+        self,  # 客户端实例自身
+        config: ClientConfig,  # 推理客户端完整配置
+        *,  # 以下均为关键字专用依赖注入参数
+        camera_rig: CameraRig,  # 同步多视角相机采集组
+        executor: Any,  # C1 安全运动执行器实例
+        safety_api: SafetyAPI | None = None,  # 新命名安全层适配接口
+        stage5_api: SafetyAPI | None = None,  # 向后兼容的旧命名安全层适配接口
+        http_client: Any | None = None,  # 可选外部注入 HTTP 客户端（便于测试替身）
+    ) -> None:  # 构造方法无返回值
+        resolved_api = safety_api if safety_api is not None else stage5_api  # 优先使用 safety_api，兼容回退 stage5_api
+        if resolved_api is None:  # 必须注入安全层适配接口以落实 Fail-Closed
+            raise TypeError("SyncInferenceClient requires safety_api (or stage5_api)")  # 缺失安全 API 时立即报错
+        config.validate()  # 构造期先校验配置参数完整性与范围合法性
+        _validate_executor_binding(config, executor, camera_rig)  # 构造期核对执行器模式、活动臂及后端/相机安全组合
+
+        self.config = config  # 保存已校验的客户端配置
+        self.camera_rig = camera_rig  # 保存相机组句柄
+        self.executor = executor  # 保存安全运动执行器句柄
+        self.safety_api = resolved_api  # 保存规范命名安全接口
+        self.stage5_api = resolved_api  # 保留兼容别名指向同一安全接口
+        self._transport = C2HttpTransport(  # 初始化无 pickle 的 C2 HTTP 推理传输层
+            server_url=config.server_url,  # 工作站推理服务根地址
+            token=config.token,  # 可选 Bearer 鉴权令牌
+            connect_timeout_s=config.connect_timeout_s,  # TCP 连接超时（秒）
+            read_timeout_s=config.read_timeout_s,  # 推理响应读取超时（秒）
+            write_timeout_s=config.write_timeout_s,  # 请求体上传写入超时（秒）
+            health_timeout_s=config.health_timeout_s,  # 健康检查端点超时（秒）
+            http_client=http_client,  # 透传可选自定义 HTTP 客户端
+        )
+        self._session_id = uuid.uuid4().hex[:8]  # 生成 8 位十六进制短会话 ID 供请求追踪
+        self._stop_event = threading.Event()  # 跨线程共享的停机信号事件
+        self._stop_reason: str | None = None  # 锁存的首个停机/急停原因字符串
+        self._signal_stop_reason: str | None = None  # OS 信号处理器无锁写入的停机原因
+        self._estop_lock = threading.Lock()  # 保护停机原因锁存、急停触发与日志落盘的互斥锁
+        self._logger: RolloutLogger | None = None  # 运行期遥测记录器句柄（未配置 log_dir 时为 None）
+
+    def _should_stop(self) -> bool:  # 统一判定控制循环是否应立即停止
+        return self._signal_stop_reason is not None or self._stop_event.is_set() or self.executor.is_estopped  # 任一信号、停机事件或执行器急停均触发退出
+
+    def _trigger_fail_closed(self, reason: str, *, frame_seq: int = 0, error_type: str | None = None, detail: str | None = None) -> None:  # 线程安全地锁存停机原因并触发 Fail-Closed 急停
+        with self._estop_lock:  # 持锁避免心跳线程与主线程并发交错触发急停日志
+            if self._stop_reason is None:  # 仅保留最早出现的根因，避免被后续次生异常覆盖
+                self._stop_reason = reason  # 记录首因字符串
+            self._stop_event.set()  # 置位停止事件通知主循环与辅助逻辑退出
+            try:  # 保护急停下发异常，确保后续日志落盘仍可继续
+                self.executor.trigger_estop(reason)  # 命令安全执行器立即进入急停锁定态
+            except Exception:  # 记录急停回调自身抛出的异常
+                _LOGGER.exception("Exception while invoking executor.trigger_estop(%r)", reason)  # 输出异常堆栈辅助排障
+            if self._logger is not None:  # 若启用会话日志则同步写入急停事件记录
+                try:  # 避免日志 I/O 失败反向打断急停链路
+                    self._logger.log_estop(reason=reason, frame_seq=frame_seq, error_type=error_type, detail=detail)  # 写入结构化 estop 记录
+                except Exception:  # 捕获日志写入异常
+                    _LOGGER.exception("Failed to write estop event to session.jsonl")  # 记录日志落盘失败告警
+
+    def _fail_on_exception(self, prefix: str, exc: BaseException, *, frame_seq: int = 0) -> None:  # 将捕获的异常格式化后转发至急停处理
+        self._trigger_fail_closed(  # 统一执行 Fail-Closed 急停与日志记录
+            f"{prefix}:{type(exc).__name__}:{exc}", frame_seq=frame_seq, error_type=type(exc).__name__, detail=str(exc)  # 组装含阶段前缀、异常类名与消息的停机详情
+        )
+
+    def _on_signal(self, reason: str) -> None:  # 严格无锁的信号回调（严禁获取 _estop_lock 防死锁）
+        if self._signal_stop_reason is None:  # 保留首次 OS 信号停机原因
+            self._signal_stop_reason = reason  # 原子引用赋值标记信号来源
+        req_fn = getattr(self.executor, "request_estop_from_signal", None)  # 获取执行器提供的信号安全急停请求钩子
+        if callable(req_fn):  # 若执行器支持异步信号急停则立即置位
+            req_fn(reason)  # 无锁通知执行器尽快刹车停机
+
+    def _install_signals(self) -> dict[int, Any]:  # 根据配置安装客户端信号处理器
+        return install_client_signal_handlers(self.config.install_signal_handlers, self._on_signal)  # 委托模块级链式信号安装函数
+
+    # 静态辅助封装：退出时还原原始 OS 信号处理器
+    @staticmethod
+    def _restore_signals(previous: dict[int, Any]) -> None:  # 恢复此前保存的信号处理器字典
+        restore_client_signal_handlers(previous)  # 委托模块级信号还原函数
+
+    def check_health(self) -> HealthResponse:  # 查询远端推理服务健康状态与模型契约
+        return self._transport.check_health()  # 委托 C2 HTTP 传输层执行 /health 请求
+
+    def request_inference(self, req: InferRequest) -> tuple[InferResponse, float, int]:  # 向服务端发送单帧推理请求
+        return self._transport.request_inference(req)  # 返回 (推理响应, 往返延迟 ms, 请求载荷字节数)
+
+    def run(self) -> SessionSummary:  # 运行完整推理会话主入口
+        """完整会话：预检 → 同步滚动推理主循环 → 资源释放与汇总。"""
+        prev_signals = self._install_signals()  # 最先接管中断信号并备份原处理器
+        watchdog: HeartbeatWatchdog | None = None  # 初始化后台心跳看门狗引用，便于 finally 安全停止
+        stats = RolloutStats()  # 初始化本次会话统计聚合对象
+        try:
+            if self.config.log_dir is not None:
+                self._logger = RolloutLogger(self.config.log_dir, save_frames=self.config.save_frames, stats=stats)
+            try:
+                health = self.check_health()  # 拉取模型契约、chunk 维度与归一化统计标志
+            except Exception as exc:  # 健康检查失败则立即急停并结束会话
+                self._fail_on_exception("health_check_failed", exc)  # 触发 Fail-Closed 并记录异常来源
+                return self._finish(stats)  # 返回带急停状态的会话汇总
+
+            try:  # 执行启动前相机组健康与时效自检
+                cam_health = self.camera_rig.health_check(  # 传入最大帧龄与多相机时钟偏斜上限（毫秒）
+                    max_frame_age_ms=self.config.max_frame_age_ms, max_skew_ms=self.config.max_camera_skew_ms  # 约束图像新鲜度与同步精度
+                )
+            except TypeError:  # 兼容不接受时效参数的轻量/旧版相机实现
+                cam_health = self.camera_rig.health_check()  # 回退无参健康检查调用
+            except Exception as exc:  # 相机自检失败则立即急停退出
+                self._fail_on_exception("camera_health_failed", exc)  # 触发 Fail-Closed 并记录相机异常
+                return self._finish(stats)  # 返回会话汇总
+
+            _LOGGER.info(  # 打印连接成功后的服务端模型、契约与本地安全后端摘要
+                "Connected to %s | model=%s device=%s dtype=%s chunk=(%d,%d) "  # 第一段日志模板：地址与模型形状信息
+                "has_norm_stats=%s semantics=%s | mode=%s state_format=%s safety=%s",  # 第二段日志模板：语义、模式与安全后端
+                self._transport.base_url, health.model_id, health.device, health.dtype,  # 填充服务地址、模型名、设备与精度
+                health.chunk_size, health.action_dim, health.has_norm_stats, health.action_semantics,  # 填充动作块尺寸、反归一化标志与语义
+                self.config.mode, self.config.state_format, self.safety_api.backend_name,  # 填充运行模式、状态格式与安全后端名
+            )
+
+            failure = check_health_contract(health, self.config)  # 核验服务端契约（协议/维度/标定/状态格式）是否与客户端匹配
+            if failure is not None:  # 契约不匹配时拒绝启动并 Fail-Closed
+                self._trigger_fail_closed(failure.reason, frame_seq=0, error_type=failure.error_type, detail=failure.detail)  # 记录具体门禁失败详情并急停
+                return self._finish(stats)  # 返回中止后的会话汇总
+
+            if self.config.heartbeat_interval_s > 0.0:  # 配置正心跳周期时启动后台断连监控线程
+                watchdog = HeartbeatWatchdog(  # 构造独立心跳看门狗实例
+                    server_url=self._transport.base_url,  # 监控的服务端根地址
+                    token=self.config.token,  # 携带鉴权令牌访问健康端点
+                    interval_s=self.config.heartbeat_interval_s,  # 心跳探活间隔（秒）
+                    timeout_s=self.config.health_timeout_s,  # 单次心跳超时上限（秒）
+                    max_failures=self.config.max_consecutive_timeouts,  # 连续超时多少次判定失联
+                    on_failure=lambda reason: self._trigger_fail_closed(reason, frame_seq=stats.steps_completed, error_type="HeartbeatLost"),  # 失联立即回调触发急停
+                )
+                watchdog.start()  # 启动守护心跳线程
+
+            if self._logger is not None:  # 启用日志时在控制循环前写入 session_start 元数据记录
+                try:  # 防护日志目录满或写入失败异常
+                    self._logger.log_session_start(self._session_start_record(health, cam_health))  # 落盘会话启动快照
+                except Exception as exc:  # 启动日志落盘失败则Fail-Closed中止会话
+                    self._fail_on_exception("logger_start_failed", exc)  # 记录日志启动异常并急停
+                    return self._finish(stats)  # 返回中止会话汇总
+
+            self._control_loop(health, stats)  # 进入 20 Hz 同步观测-推理-执行主控循环
+            if self._signal_stop_reason is not None:  # 若主循环因 OS 信号退出则补齐正式急停锁存与日志
+                self._trigger_fail_closed(  # 持锁写入信号停机原因并同步触发执行器急停
+                    self._signal_stop_reason, frame_seq=stats.steps_completed, error_type="SignalInterrupt", detail="Control loop stopped by OS signal"  # 标记停机帧号与信号中断详情
+                )
+            return self._finish(stats)  # 正常或信号停机后生成最终会话汇总
+        except KeyboardInterrupt:  # 兜底捕获未被内层吞掉的 Ctrl-C 键盘中断
+            reason = self._signal_stop_reason or "signal:SIGINT"  # 优先复用信号处理器锁存原因，否则回退 SIGINT
+            _LOGGER.warning("Interrupted (%s) — triggering immediate E-Stop", reason)  # 打印中断急停告警
+            self._trigger_fail_closed(reason, frame_seq=stats.steps_completed, error_type="KeyboardInterrupt", detail="Operator interrupted control loop")  # 触发急停并记录人工中断
+            return self._finish(stats)  # 返回带中断信息的会话汇总
+        finally:  # 无论成功或异常均严格释放后台资源与信号钩子
+            self._teardown(watchdog, prev_signals)  # 停止心跳、关闭日志/传输/相机/执行器并还原信号
+
+    def _session_start_record(self, health: HealthResponse, cam_health: Any) -> dict[str, Any]:  # 组装写入 session.jsonl 的启动元数据字典
+        return {  # 汇总协议版本、远端模型契约与本地执行配置
+            "session_id": self._session_id,  # 8 位短会话追踪 ID
+            "protocol_version": PROTOCOL_VERSION,  # 前后端通信协议版本号
+            "server_url": self._transport.base_url,  # 推理服务规范化根地址
+            "model_id": health.model_id,  # 服务端加载的模型标识符
+            "checkpoint": health.checkpoint,  # 服务端权重 checkpoint 路径/名
+            "device": health.device,  # 推理计算设备（如 cuda:0）
+            "dtype": health.dtype,  # 模型推理数值精度
+            "chunk_size": health.chunk_size,  # 模型单次输出动作块步数 H
+            "action_dim": health.action_dim,  # 单步动作向量维度
+            "has_norm_stats": health.has_norm_stats,  # 服务端是否加载了反归一化统计量
+            "action_semantics": health.action_semantics,  # 动作坐标系与表示语义
+            "expected_state_format": health.expected_state_format,  # 服务端期望的输入状态格式
+            "calibration_fingerprint": health.calibration_fingerprint,  # 服务端绑定的标定指纹
+            "num_inference_steps": health.num_inference_steps,  # 扩散/流匹配去噪采样步数
+            "mode": self.config.mode,  # 客户端运行模式（dry_run/step_confirm/closed_loop_safe）
+            "image_encoding": self.config.image_encoding,  # 图像上传编码格式
+            "T_base_from_table": (
+                self.config.T_base_from_table.tolist() if self.config.T_base_from_table is not None else None
+            ),
+            "state_format": self.config.state_format,  # 客户端编码发送的状态格式
+            "virtual_camera": self.config.virtual_camera,  # 是否启用统一虚拟相机重投影层
+            "task": self.config.task,  # 自然语言任务指令文本
+            "k_exec": self.config.k_exec,  # 每个动作块实际执行的步数
+            "hz": self.config.hz,  # 动作执行目标控制频率（Hz）
+            "active_arms": list(self.config.active_arms),  # 本次允许运动的活动臂列表
+            "test_scale_m": self.config.test_scale_m,  # 安全测试阶段平移缩放系数（米）
+            "safety_backend": self.safety_api.backend_name,  # 安全执行后端名称
+            "camera_health": cam_health,  # 启动前相机健康检查快照
+        }
+
+    def _control_loop(self, health: HealthResponse, stats: RolloutStats) -> None:  # 执行同步 停-观测-推理-执行 主循环
+        consecutive_timeouts = frame_seq = 0  # 初始化连续网络超时计数与单调递增帧序号
+        while not self._should_stop():  # 持续循环直至停机信号、急停事件或达到步数上限
+            if self.config.steps > 0 and stats.steps_completed >= self.config.steps:  # 配置了有限步数上限且已达标时正常退出
+                break  # 结束滚动推理循环
+            frame_seq += 1  # 递增本轮请求帧序号
+            t_loop0 = time.perf_counter()  # 记录整轮循环开始的单调时钟时间
+
+            try:  # 读取当前机器人锚点观测
+                anchor_obs = self.executor.read_observation(timeout_s=self.config.obs_timeout_s)
+            except Exception as exc:  # 读观测失败立即急停退出
+                self._fail_on_exception("read_observation_failed", exc, frame_seq=frame_seq)  # 触发 Fail-Closed 并记录帧号
+                break  # 终止主循环
+            t_cap0 = time.perf_counter()  # 记录多视角图像采集起点
+            try:  # 采集满足时效与同步偏斜要求的多相机帧
+                bundle = self.camera_rig.capture(  # 拉取同步图像束与时间戳元数据
+                    max_frame_age_ms=self.config.max_frame_age_ms, max_skew_ms=self.config.max_camera_skew_ms  # 强制帧龄与相机间偏斜上限（毫秒）
+                )
+            except CameraCaptureError as exc:  # 相机采集异常立即急停防盲动
+                self._trigger_fail_closed(f"camera_capture_failed:{exc}", frame_seq=frame_seq, error_type=type(exc).__name__, detail=str(exc))  # 锁存相机故障并急停
+                break  # 终止主循环
+            capture_ms = (time.perf_counter() - t_cap0) * 1000.0  # 计算图像采集耗时（毫秒）
+
+            try:  # 执行状态编码、初态门禁、网络推理与响应契约核验
+                state = observation_to_state_vector(  # 将机器人观测编码为策略所需状态向量
+                    anchor_obs,  # 当前锚点观测
+                    state_format=self.config.state_format,
+                    reference=self.config.gripper_reference,  # 夹爪终端参考系名称
+                    T_base_from_table=self.config.T_base_from_table,
+                    embodiment_config_path=self.config.embodiment_config_path,  # 可选具身配置路径
+                )
+                if stats.steps_completed == 0:  # 尚未完成首次有效步前持续检查初态是否处于分布内
+                    check_initial_state(state, health, strict=self.config.strict_init_state, ood_limit=self.config.init_state_ood_limit)  # 防止以严重 OOD 姿态启动模型推理
+                infer_req = InferRequest(  # 构造无 pickle 推理请求数据包
+                    request_id=f"{self._session_id}-{frame_seq:06d}",  # 拼接会话 ID 与 6 位补零帧序号形成唯一请求 ID
+                    frame_seq=frame_seq,  # 当前帧序号
+                    client_ts_ns=bundle.capture_ts_ns,  # 采集完成挂钟时间戳（纳秒）
+                    image_encoding=self.config.image_encoding,  # 指定图像编码方式
+                    task=self.config.task,  # 携带任务文本提示词
+                    state=state,  # 编码后的机器人状态向量
+                    images=bundle.images,  # 多视角同步图像字典
+                    camera_timestamps_ns=bundle.timestamps_ns,  # 各相机原始帧时间戳（纳秒）
+                )
+                infer_resp, rtt_ms, payload_bytes = self.request_inference(infer_req)  # 发起同步 HTTP 推理并获取耗时与字节数
+                check_response_contract(infer_resp, health, frame_seq=frame_seq)  # 核验响应动作块维度、有限值与语义契约
+                consecutive_timeouts = 0  # 成功收到合法响应后清零连续超时计数
+            except HttpTransportError as exc:  # 单独捕获传输层/超时异常以支持有限次数容忍重试
+                consecutive_timeouts += 1  # 累加连续网络失败次数
+                _LOGGER.error("Wi-Fi transport/timeout error (%d/%d) on frame_seq=%d: %s", consecutive_timeouts, self.config.max_consecutive_timeouts, frame_seq, exc)  # 打印当前容忍进度
+                if consecutive_timeouts >= self.config.max_consecutive_timeouts:  # 连续超时达阈值判定链路断开
+                    self._fail_on_exception("network_timeout_or_disconnect", exc, frame_seq=frame_seq)  # 触发 Fail-Closed 急停
+                    break  # 退出主循环
+                continue  # 未达阈值时丢弃本帧并重新观测重试
+            except Exception as exc:  # 非传输错误（编码/门禁/契约违规）零容忍立即急停
+                self._fail_on_exception("infer_failed", exc, frame_seq=frame_seq)  # 锁存推理阶段错误并急停
+                break  # 退出主循环
+
+            if self._should_stop():  # 网络推理返回后再次检查停机态，防止已急停仍继续下发动作
+                break  # 跳过执行直接退出
+
+            t_exec0 = time.perf_counter()  # 记录安全执行动作块耗时起点
+            try:  # 将动作块交由 C1 安全执行器做限幅校验并执行前 k_exec 步
+                chunk_input = self.safety_api.ActionChunkInput(  # 封装动作块输入契约对象
+                    frame_seq=frame_seq,  # 对应请求帧序号
+                    anchor_obs=anchor_obs,  # 严格绑定推理时的锚点观测以保证相对动作一致性
+                    raw_chunk=infer_resp.chunk,  # 远端模型返回的原始动作块数组
+                    action_semantics=infer_resp.action_semantics,  # 动作块语义标签
+                    test_scale_m=self.config.test_scale_m,  # 安全调试缩放上限（米）
+                )
+                report = self.executor.execute_chunk(chunk_input, k_exec=self.config.k_exec, hz=self.config.hz)  # 执行 k_exec 步动作并取回安全报告
+            except Exception as exc:  # 安全执行过程抛出异常则立即急停
+                self._fail_on_exception("safety_execute_chunk_failed", exc, frame_seq=frame_seq)  # 锁存执行阶段异常并急停
+                break  # 退出主循环
+            exec_ms = (time.perf_counter() - t_exec0) * 1000.0  # 计算动作块执行耗时（毫秒）
+            loop_total_ms = (time.perf_counter() - t_loop0) * 1000.0  # 计算整轮滚动推理总耗时（毫秒）
+
+            executed_steps = int(getattr(report, "executed_steps", 0))  # 提取实际执行步数
+            chunk_rejected, chunk_aborted = bool(getattr(report, "chunk_rejected", False)), bool(getattr(report, "aborted", False))  # 提取整块拒绝与中途终止标志
+            stats.record(rtt_ms, infer_resp.infer_ms, executed_steps, chunk_rejected)
+            stats.last_chunk_shape = (int(infer_resp.chunk.shape[0]), int(infer_resp.chunk.shape[1]))  # 更新最新动作块形状 (H, D)
+            stats.last_has_norm_stats = infer_resp.has_norm_stats  # 更新最新反归一化统计标志
+            stats.last_semantics = infer_resp.action_semantics  # 更新最新动作语义标签
+
+            _LOGGER.info(  # 输出单步时延拆解、动作值域与安全执行结果摘要日志
+                "step=%d/%s | rtt=%.1fms infer=%.1fms decode=%.2fms net=%.1fms bytes=%d | chunk=%s range=[%.3f, %.3f] | exec=%s/%s clipped=%s rejected=%s aborted=%s",  # 遥测行格式模板
+                frame_seq, self.config.steps if self.config.steps > 0 else "inf", rtt_ms, infer_resp.infer_ms,  # 帧号/目标步数、RTT 与推理耗时
+                infer_resp.decode_ms, max(0.0, rtt_ms - infer_resp.server_total_ms), payload_bytes, stats.last_chunk_shape,  # 解码耗时、估算纯网络耗时（钳制非负）、载荷字节与块形状
+                float(np.min(infer_resp.chunk)), float(np.max(infer_resp.chunk)), executed_steps, self.config.k_exec,  # 动作块最小/最大值与执行步数/目标步数
+                getattr(report, "clipped_steps", "?"), getattr(report, "rejected_steps", "?"), chunk_aborted,  # 安全限幅裁剪步数、拒绝步数与中止标志
+            )
+
+            if self._logger is not None:  # 启用遥测日志时记录本轮全量指标与可选图像
+                try:  # 防护单步日志写入异常
+                    self._logger.log_step(  # 写入 session.jsonl 的 step 记录
+                        frame_seq=frame_seq, request_id=infer_req.request_id, client_ts_ns=infer_req.client_ts_ns,  # 帧标识与客户端采集时间戳（ns）
+                        server_ts_ns=infer_resp.server_ts_ns, image_encoding=self.config.image_encoding,  # 服务端时间戳（ns）与图像编码
+                        payload_bytes=payload_bytes, capture_ms=capture_ms, rtt_ms=rtt_ms, infer_ms=infer_resp.infer_ms,  # 载荷字节与采图/RTT/推理耗时（ms）
+                        decode_ms=infer_resp.decode_ms, preprocess_ms=infer_resp.preprocess_ms,  # 服务端解码与预处理耗时（ms）
+                        postprocess_ms=infer_resp.postprocess_ms, server_total_ms=infer_resp.server_total_ms,  # 服务端后处理与总耗时（ms）
+                        exec_ms=exec_ms, loop_total_ms=loop_total_ms, camera_timestamps_ns=bundle.timestamps_ns,  # 本地执行/总循环耗时（ms）与相机时间戳
+                        camera_max_age_ms=bundle.max_age_ms, camera_skew_ms=bundle.skew_ms, state=state,  # 帧龄、相机偏斜（ms）与状态向量
+                        chunk=infer_resp.chunk, has_norm_stats=infer_resp.has_norm_stats,  # 原始动作块与归一化统计标志
+                        action_semantics=infer_resp.action_semantics, model_id=infer_resp.model_id,  # 动作语义与模型标识
+                        safety_report=report, images=bundle.images if self.config.save_frames else None,  # 安全执行报告与可选落盘图像帧
+                    )
+                except Exception as exc:  # 遥测落盘失败立即急停以保证实验记录完整
+                    self._fail_on_exception("logger_step_failed", exc, frame_seq=frame_seq)  # 锁存日志写入失败原因并急停
+                    break  # 退出主循环
+
+            if self.executor.is_estopped or bool(getattr(report, "estopped", False)):  # 执行器或安全报告标记已急停时停止循环
+                if self._stop_reason is None:  # 仅在尚无首因时补写安全急停原因
+                    self._stop_reason = getattr(report, "stop_reason", None) or "safety_estopped"  # 优先取报告内原因，否则用默认标识
+                break  # 结束控制循环
+            if chunk_aborted or chunk_rejected:  # 动作块被中止或整块拒绝时停止继续推理
+                if self._stop_reason is None:  # 保留最早停机原因
+                    self._stop_reason = getattr(report, "stop_reason", None) or getattr(report, "abort_reason", None) or "safety_chunk_aborted"  # 按优先级提取中止原因
+                break  # 结束控制循环
+            if self.config.steps <= 0 or stats.steps_completed < self.config.steps:  # 非最后一步时插入块间稳定等待
+                self._settle_after_chunk()  # 闭环模式下等待机械振动衰减后再采下一帧
+
+    def _settle_after_chunk(self) -> None:  # 闭环块间短时分片等待，同时保持对停机请求的低延迟响应
+        if self.config.mode != "closed_loop_safe" or self.config.post_chunk_settle_s <= 0.0:  # 仅闭环模式且配置正等待时长时启用
+            return  # 跳过等待
+        settle_end = time.perf_counter() + float(self.config.post_chunk_settle_s)  # 计算稳定等待结束的单调时间戳
+        while time.perf_counter() < settle_end and not self._should_stop():  # 循环直至超时或收到停机信号
+            time.sleep(min(0.02, max(0.0, settle_end - time.perf_counter())))  # 按最多 20 ms 分片休眠以保证及时响应急停
+
+    def _teardown(self, watchdog: HeartbeatWatchdog | None, prev_signals: dict[int, Any]) -> None:  # 尽力释放全部后台线程、句柄与信号处理器
+        if watchdog is not None:  # 若启动了心跳看门狗则先行停止
+            try: watchdog.stop()  # 请求并等待心跳线程退出
+            except Exception: pass  # 忽略清理期次生异常以免阻断后续资源释放
+        if self._logger is not None:  # 若创建了遥测记录器则刷盘关闭
+            try: self._logger.close()  # 关闭文件句柄并刷新缓冲区
+            except Exception: _LOGGER.exception("Failed closing RolloutLogger")  # 记录日志关闭异常
+            finally: self._logger = None  # 无论成功与否均清空引用防止重复关闭
+        try: self._transport.close()  # 关闭底层 HTTP 连接池
+        except Exception: pass  # 忽略传输层关闭异常
+        try: self.camera_rig.close()  # 释放相机采集资源与共享内存句柄
+        except Exception: pass  # 忽略相机关闭异常
+        try: self._restore_signals(prev_signals)  # 还原进入 run 前的原始信号处理器
+        except Exception: pass  # 忽略信号还原异常
+        if hasattr(self.executor, "close") and callable(self.executor.close):  # 若执行器实现 close 则最后关闭
+            try: self.executor.close()  # 释放执行器底层通信与控制资源
+            except Exception: pass  # 忽略执行器关闭异常
+
+    def _finish(self, stats: RolloutStats) -> SessionSummary:  # 写入 session_end 日志并构建不可变会话汇总
+        estopped = bool(self.executor.is_estopped)  # 读取执行器最终急停锁定状态
+        log_path = self._logger.jsonl_path if self._logger is not None else None  # 获取 session.jsonl 输出路径（未启日志则为 None）
+        if self._logger is not None:  # 若日志记录器仍打开则追加结束事件
+            try:  # 保护结束记录写入异常
+                self._logger.log_session_end(estopped=estopped, stop_reason=self._stop_reason)  # 落盘急停状态与最终停机原因
+            except Exception:  # 捕获日志写入异常以免丢失汇总返回
+                _LOGGER.exception("Failed writing session_end to RolloutLogger")  # 记录 session_end 落盘失败告警
+        return SessionSummary(  # 返回本次推理会话的关键指标汇总对象
+            steps_completed=stats.steps_completed,  # 已完成的有效动作块步数
+            estopped=estopped,  # 结束时是否处于急停态
+            stop_reason=self._stop_reason,  # 首个停机/急停原因（正常完成为 None）
+            log_path=log_path,  # 会话日志文件路径
+            rtt_ms_mean=stats.rtt_ms_mean,  # 平均端到端 RTT（毫秒），无请求时为 None
+            infer_ms_mean=stats.infer_ms_mean,  # 平均模型前向推理耗时（毫秒），无请求时为 None
+            last_chunk_shape=stats.last_chunk_shape,  # 最后一个动作块的形状 (H, D)
+            has_norm_stats=stats.last_has_norm_stats,  # 最后一次响应是否包含归一化统计标志
+            action_semantics=stats.last_semantics,  # 最后一次响应的动作语义标签
+        )
+
+
+__all__ = ["SyncInferenceClient", "install_client_signal_handlers", "restore_client_signal_handlers"]  # 声明本模块对外导出的客户端类与信号辅助函数

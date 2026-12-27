@@ -38,6 +38,43 @@ TOP_LEVEL_PACKAGES: tuple[str, ...] = (
     "studio",
 )
 TOP_LEVEL_PACKAGE_SET: frozenset[str] = frozenset(TOP_LEVEL_PACKAGES)
+OPTIONAL_PACKAGES: frozenset[str] = frozenset({"studio"})
+
+CATEGORY_PACKAGES: dict[str, tuple[str, ...]] = {
+    "core": (
+        "se3_math",
+        "rigid_body",
+        "relative_pose",
+        "robot_kinematics",
+        "spatial_calibration",
+    ),
+    "embodiment": (
+        "embodiment_specs",
+        "virtual_camera",
+        "gripper_mapping",
+        "device_connect",
+    ),
+    "policy": (
+        "policy_contract",
+        "data_pipeline",
+        "train",
+        "inference",
+    ),
+    "robot_ops": (
+        "robot_safety",
+        "robot_posture",
+        "verification",
+    ),
+}
+
+PACKAGE_REL_DIRS: dict[str, str] = {
+    **{
+        pkg: f"{cat}/{pkg}"
+        for cat, pkgs in CATEGORY_PACKAGES.items()
+        for pkg in pkgs
+    },
+    "studio": "studio",
+}
 
 ALLOWED_UPSTREAM_DEPS: dict[str, frozenset[str]] = {
     "se3_math": frozenset(),
@@ -112,6 +149,7 @@ ALLOWED_UPSTREAM_DEPS: dict[str, frozenset[str]] = {
 SKIP_WALK_DIRS: frozenset[str] = frozenset(
     {
         ".git",
+        ".wt",
         "__pycache__",
         ".pytest_cache",
         ".mypy_cache",
@@ -135,9 +173,15 @@ class ImportRef:
     is_top_level: bool
 
 
+def _package_is_present(pkg: str) -> bool:
+    return (REPO_ROOT / PACKAGE_REL_DIRS[pkg]).is_dir()
+
+
 def _iter_package_py_files(pkg: str) -> list[Path]:
-    pkg_dir = REPO_ROOT / pkg
-    assert pkg_dir.is_dir(), f"Missing top-level package directory: {pkg}"
+    pkg_dir = REPO_ROOT / PACKAGE_REL_DIRS[pkg]
+    if pkg in OPTIONAL_PACKAGES and not pkg_dir.is_dir():
+        return []
+    assert pkg_dir.is_dir(), f"Missing package directory for {pkg}: {PACKAGE_REL_DIRS[pkg]}"
     found: list[Path] = []
     for root, dirs, files in os.walk(pkg_dir, followlinks=False):
         root_path = Path(root)
@@ -158,8 +202,11 @@ def _all_production_py_files() -> dict[str, list[Path]]:
     return {pkg: _iter_package_py_files(pkg) for pkg in TOP_LEVEL_PACKAGES}
 
 
-def _resolve_relative_module(file_path: Path, level: int, module: str | None) -> str:
-    rel_parts = list(file_path.relative_to(REPO_ROOT).parts)
+def _resolve_relative_module(
+    file_path: Path, own_pkg: str, level: int, module: str | None
+) -> str:
+    pkg_parent = (REPO_ROOT / PACKAGE_REL_DIRS[own_pkg]).parent
+    rel_parts = list(file_path.relative_to(pkg_parent).parts)
     if rel_parts[-1] == "__init__.py":
         pkg_parts = rel_parts[:-1]
     else:
@@ -202,7 +249,7 @@ def _extract_file_imports(
                     )
         elif isinstance(node, ast.ImportFrom):
             if node.level > 0:
-                base_mod = _resolve_relative_module(file_path, node.level, node.module)
+                base_mod = _resolve_relative_module(file_path, own_pkg, node.level, node.module)
                 candidates = [base_mod] if base_mod else []
             else:
                 candidates = [node.module] if node.module else []
@@ -283,6 +330,8 @@ def test_gate1_all_17_packages_exist_and_have_whitelist() -> None:
     assert len(TOP_LEVEL_PACKAGES) == 17
     assert set(ALLOWED_UPSTREAM_DEPS) == TOP_LEVEL_PACKAGE_SET
     for pkg, files in _all_production_py_files().items():
+        if pkg in OPTIONAL_PACKAGES and not _package_is_present(pkg):
+            continue
         assert files, f"Package {pkg!r} contains zero production .py files"
 
 
@@ -315,8 +364,10 @@ def test_gate1_package_upstream_whitelist_and_existing_submodules(pkg: str) -> N
                 )
             parts = ref.full_module.split(".")
             if len(parts) >= 2:
-                mod_file = REPO_ROOT.joinpath(*parts[:-1], f"{parts[-1]}.py")
-                pkg_init = REPO_ROOT.joinpath(*parts, "__init__.py")
+                target_pkg_dir = REPO_ROOT / PACKAGE_REL_DIRS[parts[0]]
+                sub_parts = parts[1:]
+                mod_file = target_pkg_dir.joinpath(*sub_parts[:-1], f"{sub_parts[-1]}.py")
+                pkg_init = target_pkg_dir.joinpath(*sub_parts, "__init__.py")
                 if not (mod_file.is_file() or pkg_init.is_file()):
                     missing_submodules.append(
                         f"{ref.rel_file}:{ref.lineno} imports non-existent submodule {ref.full_module!r}"
@@ -331,9 +382,10 @@ def test_gate1_package_upstream_whitelist_and_existing_submodules(pkg: str) -> N
 def test_gate1_fine_grained_subpackage_boundaries() -> None:
     # 1. gripper_mapping core 3 files: strictly {"se3_math", "embodiment_specs"}, zero device_connect
     gm_core_allowed = {"se3_math", "embodiment_specs"}
+    gm_dir = REPO_ROOT / PACKAGE_REL_DIRS["gripper_mapping"]
     for name in ("__init__.py", "config_loader.py", "mapper.py"):
-        fpath = REPO_ROOT / "gripper_mapping" / name
-        assert fpath.is_file(), f"Missing gripper_mapping/{name}"
+        fpath = gm_dir / name
+        assert fpath.is_file(), f"Missing {PACKAGE_REL_DIRS['gripper_mapping']}/{name}"
         bad = [
             f"{r.rel_file}:{r.lineno} -> {r.full_module}"
             for r in _extract_file_imports(fpath, "gripper_mapping")
@@ -343,9 +395,10 @@ def test_gate1_fine_grained_subpackage_boundaries() -> None:
 
     # 2. spatial_calibration core 4 files: strictly {"se3_math"}
     sc_core_allowed = {"se3_math"}
+    sc_dir = REPO_ROOT / PACKAGE_REL_DIRS["spatial_calibration"]
     for name in ("__init__.py", "pivot_solver.py", "handeye_axxb.py", "pose_capture_io.py"):
-        fpath = REPO_ROOT / "spatial_calibration" / name
-        assert fpath.is_file(), f"Missing spatial_calibration/{name}"
+        fpath = sc_dir / name
+        assert fpath.is_file(), f"Missing {PACKAGE_REL_DIRS['spatial_calibration']}/{name}"
         bad = [
             f"{r.rel_file}:{r.lineno} -> {r.full_module}"
             for r in _extract_file_imports(fpath, "spatial_calibration")
@@ -363,10 +416,11 @@ def test_gate1_fine_grained_subpackage_boundaries() -> None:
         "verification",
         "studio",
     }
-    inf_onboard_files = [REPO_ROOT / "inference" / "__init__.py"]
+    inf_dir = REPO_ROOT / PACKAGE_REL_DIRS["inference"]
+    inf_onboard_files = [inf_dir / "__init__.py"]
     for sub in ("configs", "shared", "robot"):
-        sub_dir = REPO_ROOT / "inference" / sub
-        assert sub_dir.is_dir(), f"Missing inference/{sub}"
+        sub_dir = inf_dir / sub
+        assert sub_dir.is_dir(), f"Missing {PACKAGE_REL_DIRS['inference']}/{sub}"
         inf_onboard_files.extend(sorted(sub_dir.rglob("*.py")))
     inf_bad: list[str] = []
     for fpath in inf_onboard_files:
@@ -450,9 +504,10 @@ def test_gate2_l0_pure_operator_zero_hardware_pollution() -> None:
     l0_files: list[Path] = []
     for pkg in ("se3_math", "rigid_body", "relative_pose", "robot_kinematics"):
         l0_files.extend(_iter_package_py_files(pkg))
+    sc_dir = REPO_ROOT / PACKAGE_REL_DIRS["spatial_calibration"]
     for name in ("__init__.py", "pivot_solver.py", "handeye_axxb.py", "pose_capture_io.py"):
-        fpath = REPO_ROOT / "spatial_calibration" / name
-        assert fpath.is_file(), f"Missing L0 solver file spatial_calibration/{name}"
+        fpath = sc_dir / name
+        assert fpath.is_file(), f"Missing L0 solver file {PACKAGE_REL_DIRS['spatial_calibration']}/{name}"
         l0_files.append(fpath)
 
     violations: list[str] = []
@@ -524,7 +579,7 @@ def test_gate3_no_reinvented_validator_or_so3_functions() -> None:
             for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     if node.name in VALIDATOR_ONLY_FUNCTIONS:
-                        if rel == "se3_math/validators.py":
+                        if rel == "core/se3_math/validators.py":
                             validator_defs_found.add(node.name)
                         else:
                             violations.append(
@@ -532,7 +587,7 @@ def test_gate3_no_reinvented_validator_or_so3_functions() -> None:
                                 "(must reuse se3_math.validators)"
                             )
                     if node.name in ROTMAT_ONLY_FUNCTIONS:
-                        if rel == "se3_math/rotation_matrix.py":
+                        if rel == "core/se3_math/rotation_matrix.py":
                             rotmat_defs_found.add(node.name)
                         else:
                             violations.append(
@@ -576,8 +631,8 @@ def test_gate3_single_source_fingertip_translation() -> None:
         for fpath in _iter_production_py_and_config_yaml()
         if "0.229074" in fpath.read_text(encoding="utf-8")
     }
-    assert fingertip_hits == {"embodiment_specs/autolife.py"}, (
-        f"0.229074 must appear exclusively in embodiment_specs/autolife.py, got {sorted(fingertip_hits)}"
+    assert fingertip_hits == {"embodiment/embodiment_specs/autolife.py"}, (
+        f"0.229074 must appear exclusively in embodiment/embodiment_specs/autolife.py, got {sorted(fingertip_hits)}"
     )
 
 
@@ -587,8 +642,8 @@ def test_gate3_single_source_head_fk_root_joint() -> None:
         for fpath in _iter_production_py_and_config_yaml()
         if "Joint_Ground_Vehicle_Base" in fpath.read_text(encoding="utf-8")
     }
-    assert head_fk_root_hits == {"embodiment_specs/autolife.py"}, (
-        "Joint_Ground_Vehicle_Base must appear exclusively in embodiment_specs/autolife.py, "
+    assert head_fk_root_hits == {"embodiment/embodiment_specs/autolife.py"}, (
+        "Joint_Ground_Vehicle_Base must appear exclusively in embodiment/embodiment_specs/autolife.py, "
         f"got {sorted(head_fk_root_hits)}"
     )
 
@@ -609,9 +664,9 @@ def test_gate3_single_source_autolife_gripper_calibration_knots() -> None:
             if yaml_150_re.search(text) and yaml_525_re.search(text):
                 gripper_knot_hits.add(rel)
 
-    assert gripper_knot_hits == {"config/gripper_mapping.yaml", "gripper_mapping/mapper.py"}, (
+    assert gripper_knot_hits == {"config/gripper_mapping.yaml", "embodiment/gripper_mapping/mapper.py"}, (
         "AutoLife 4-point gripper calibration (150 paired with 0.0525/5.25) must appear exclusively in "
-        f"config/gripper_mapping.yaml and gripper_mapping/mapper.py, got {sorted(gripper_knot_hits)}"
+        f"config/gripper_mapping.yaml and embodiment/gripper_mapping/mapper.py, got {sorted(gripper_knot_hits)}"
     )
 
 
@@ -798,6 +853,109 @@ print(json.dumps({"ok": True, "loaded": loaded_files}))
     assert payload["ok"] is True
     assert set(ONBOARD_IMPORT_TARGETS) <= set(payload["loaded"])
     assert len(payload["loaded"]) >= 75
+
+
+# ---------------------------------------------------------------------------
+# Gate 6: 4-Category Pure Directory Layout (zero namespace pollution)
+# ---------------------------------------------------------------------------
+
+
+def test_gate6_four_category_directory_layout() -> None:
+    categorized_pkgs = {pkg for pkgs in CATEGORY_PACKAGES.values() for pkg in pkgs}
+    assert len(categorized_pkgs) == 16
+    assert categorized_pkgs | {"studio"} == TOP_LEVEL_PACKAGE_SET
+    assert set(PACKAGE_REL_DIRS) == TOP_LEVEL_PACKAGE_SET
+
+    for cat, expected_pkgs in CATEGORY_PACKAGES.items():
+        cat_dir = REPO_ROOT / cat
+        assert cat_dir.is_dir() and not cat_dir.is_symlink(), f"Missing category directory: {cat}"
+        assert not (cat_dir / "__init__.py").exists(), (
+            f"Category directory {cat}/ must NOT contain __init__.py"
+        )
+        stray_py = sorted(p.name for p in cat_dir.glob("*.py"))
+        assert stray_py == [], f"Stray .py files directly inside {cat}/: {stray_py}"
+
+        actual_pkg_dirs = {
+            p.name
+            for p in cat_dir.iterdir()
+            if p.is_dir() and p.name not in SKIP_WALK_DIRS
+        }
+        assert actual_pkg_dirs == set(expected_pkgs), (
+            f"Package subdirectories in {cat}/ mismatch: expected={sorted(expected_pkgs)}, got={sorted(actual_pkg_dirs)}"
+        )
+        for pkg in expected_pkgs:
+            assert (cat_dir / pkg / "__init__.py").is_file(), f"Missing {cat}/{pkg}/__init__.py"
+
+    stale_root_pkgs = sorted(
+        pkg for pkg in categorized_pkgs if (REPO_ROOT / pkg).exists() or (REPO_ROOT / pkg).is_symlink()
+    )
+    assert stale_root_pkgs == [], f"Categorized packages must not exist at REPO_ROOT: {stale_root_pkgs}"
+
+    top_init_dirs = {
+        p.name
+        for p in REPO_ROOT.iterdir()
+        if p.is_dir() and not p.name.startswith(".") and (p / "__init__.py").exists()
+    }
+    assert top_init_dirs <= {"studio", "tests"}, (
+        f"No top-level directory besides studio/ and tests/ may have __init__.py at REPO_ROOT, got {sorted(top_init_dirs)}"
+    )
+
+    tests_root = REPO_ROOT / "tests"
+    docs_root = REPO_ROOT / "docs"
+    for cat, expected_pkgs in CATEGORY_PACKAGES.items():
+        test_cat_dir = tests_root / cat
+        assert test_cat_dir.is_dir() and not test_cat_dir.is_symlink(), (
+            f"Missing mirrored test category directory: tests/{cat}"
+        )
+        assert not (test_cat_dir / "__init__.py").exists(), (
+            f"Mirrored test category directory tests/{cat}/ must NOT contain __init__.py"
+        )
+        stray_test_py = sorted(p.name for p in test_cat_dir.glob("*.py"))
+        assert stray_test_py == [], f"Stray .py files directly inside tests/{cat}/: {stray_test_py}"
+
+        actual_test_pkgs = {
+            p.name
+            for p in test_cat_dir.iterdir()
+            if p.is_dir() and p.name not in SKIP_WALK_DIRS
+        }
+        assert actual_test_pkgs == set(expected_pkgs), (
+            f"Test subdirectories in tests/{cat}/ mismatch: "
+            f"expected={sorted(expected_pkgs)}, got={sorted(actual_test_pkgs)}"
+        )
+        for pkg in expected_pkgs:
+            assert not (test_cat_dir / pkg / "__init__.py").exists(), (
+                f"Test directory tests/{cat}/{pkg}/ must NOT contain __init__.py "
+                f"(would shadow production package {pkg!r} under --import-mode=importlib)"
+            )
+            assert any((test_cat_dir / pkg).glob("test_*.py")), (
+                f"Expected at least one test_*.py in tests/{cat}/{pkg}/"
+            )
+
+        doc_cat_dir = docs_root / cat
+        assert doc_cat_dir.is_dir() and not doc_cat_dir.is_symlink(), (
+            f"Missing mirrored docs category directory: docs/{cat}"
+        )
+        actual_doc_pkgs = {p.stem for p in doc_cat_dir.glob("*.md") if p.is_file()}
+        assert actual_doc_pkgs == set(expected_pkgs), (
+            f"Module docs in docs/{cat}/ mismatch: "
+            f"expected={sorted(expected_pkgs)}, got={sorted(actual_doc_pkgs)}"
+        )
+
+    stale_root_tests = sorted(
+        pkg for pkg in categorized_pkgs if (tests_root / pkg).exists() or (tests_root / pkg).is_symlink()
+    )
+    assert stale_root_tests == [], f"Categorized test directories must not exist at tests/: {stale_root_tests}"
+    assert (tests_root / "architecture").is_dir()
+
+    stale_root_docs = sorted(
+        f"{pkg}.md"
+        for pkg in categorized_pkgs
+        if (docs_root / f"{pkg}.md").exists() or (docs_root / f"{pkg}.md").is_symlink()
+    )
+    assert stale_root_docs == [], f"Categorized module docs must not exist at docs/: {stale_root_docs}"
+    if _package_is_present("studio"):
+        assert (tests_root / "studio").is_dir()
+        assert (docs_root / "studio.md").is_file()
 
 
 # ---------------------------------------------------------------------------

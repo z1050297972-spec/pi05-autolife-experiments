@@ -7,9 +7,9 @@
 工作站使用系统 Python 3、NumPy、PyYAML、Tk、Docker、SSH 和 rsync。Pika Studio 中启动双手的定位器和编码器，保持传感器运行，无需录制。使用当前 Studio 配置中的容器和 ROS 域。机器人端沿用 `robot_env`、ROS 2 Jazzy 及原厂服务。
 
 ```bash
-/usr/bin/python3 -m robot_posture.umi_teleop
-/usr/bin/python3 -m robot_posture.umi_teleop --mode check
-/usr/bin/python3 -m robot_posture.umi_teleop --mode preview
+PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop
+PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop --mode check
+PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop --mode preview
 ```
 
 | 模式 | 输入与反馈 | 效果 |
@@ -34,13 +34,13 @@
 确认工位桌高与 [robot_posture.yaml](../config/robot_posture.yaml) 一致。通过原厂流程使机器人在安全工作区内静止就绪，退出 VR 同步、动作播放和其他控制任务。不要绕过原厂保护。可用 `--host 用户名@地址` 指定已配置密钥和主机指纹的 310。
 
 ```bash
-/usr/bin/python3 -m robot_posture.umi_teleop --mode dry-run
+PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop --mode dry-run
 ```
 
 先空手、低幅度检查两侧移动方向、腕位、夹持点和开度。只读预演时机器人保持原位，手柄大幅移动会触发跟踪偏差保护。只有 `check` 返回 `ready: true`、预演正常且现场具备急停条件，才进入带动力验收。
 
 ```bash
-/usr/bin/python3 -m robot_posture.umi_teleop --mode live
+PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop --mode live
 ```
 
 工作站按 [同步白名单](../scripts/sync_to_310.sh) 在本地打包，通过 SSH 传入 310 的临时目录并在正常退出时清理。无需覆盖 `pi05_rollout` 或重启服务。机载代理在每次发令前要求工作站确认同一轮按下仍有效，不缓存待执行动作。
@@ -59,8 +59,8 @@
 
 ## 映射和安全边界
 
-每侧取按下时和当前的 Pika 规范夹持点姿态，计算局部相对运动。把它施加到按下时机器人实际夹持点，再用 [腕部外参](../embodiment_specs/autolife.py) 换回法兰目标。平移和旋转都相对于各自起始工具系，未建立两个工位的绝对桌面坐标对应。夹爪用 [开度标定](../config/gripper_mapping.yaml) 做物理开度映射。
+每侧取按下时和当前的 Pika 规范夹持点姿态，计算局部相对运动。把它施加到按下时机器人实际夹持点，再用 [腕部外参](../embodiment/embodiment_specs/autolife.py) 换回法兰目标。平移和旋转都相对于各自起始工具系，未建立两个工位的绝对桌面坐标对应。夹爪用 [开度标定](../config/gripper_mapping.yaml) 做物理开度映射。
 
 目标频率 20 Hz。输入数据龄上限 150 ms，四路时间戳最大跨度 60 ms。跟随中任一手单帧跳变超过 60 mm 或 20°、目标相对反馈超过 80 mm 或 25°，都停止会话。双腕每步上限 8 mm 和 2°，夹爪每步上限为量程的 6%。执行器同时检查末端超速、关节跳变、跟踪停滞、桌面净空和双手间距。原厂状态和竞争指令监听不能替代硬件控制权互锁。
 
-离线回归使用 `PYTHONPATH=. bash scripts/run_tests.sh`。实机验收先验证松开、切出窗口和 Esc 停发，再逐侧做小幅空载测试。任何一项表现异常都停止试验。
+离线回归使用 `bash scripts/run_tests.sh`。实机验收先验证松开、切出窗口和 Esc 停发，再逐侧做小幅空载测试。任何一项表现异常都停止试验。

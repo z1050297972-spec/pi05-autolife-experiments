@@ -1,0 +1,71 @@
+# `verification`（[`robot_ops/verification/`](../../robot_ops/verification/)）
+
+L2 工作站离线分阶段验收门禁、7-DOF URDF 端到端闭环仿真与多步交互验算探针包（位于 `robot_ops/verification/`）。
+
+全仓其余 16 个功能包对 `verification` 保持 **100% 零反向依赖**；本包仅单向组装上游 L0/L1/L2 模块（`se3_math`、`rigid_body`、`relative_pose`、`robot_kinematics`、`spatial_calibration`、`embodiment_specs`、`virtual_camera`、`gripper_mapping`、`device_connect`、`policy_contract`、`robot_safety`、`robot_posture`、`data_pipeline`、`train`、`inference`），严禁双写底层标定表或运动学实现。
+
+---
+
+## 目录结构与单功能模块分工
+
+### 1. 公共支撑模块
+- `dataset_checks.py` 供动作、状态验收与闭环回放共享数据读取。Stage 3 和 Stage 4 共用 Parquet 段序检查、统计复算与双臂闭合误差计算。
+- `paths.py`：实验根目录、`assets/`、`artifacts/verification/<stage>` 与外部依赖路径单一真源。
+- `ascii_json.py`：Rerun / OpenCV 纯 ASCII UI 文本断言与严格有限 JSON 清洗。
+- `external_isolation.py`：机载安全包（仓内 `robot_ops/robot_safety/*.py` 与仓外扁平 `robot_safety/*.py`）防假绿隔离加载器。
+- `interactive_probe.py`：离线多阶段交互验算探针。
+
+### 2. 分阶段离线验收门禁（`stage_audits/`）
+- **朝向与手眼（Stage 2.1）**：`handeye_pika_audit.py`（复用 `spatial_calibration.handeye_axxb`）、`orientation_audit.py`（复用 `robot_kinematics` 与 `embodiment_specs`）、`orientation_viz.py`、`orientation_cli.py`、`flat_pose_check.py`。
+- **杠杆臂平移（Stage 2.2）**：`translation_audit.py`（复用 `robot_kinematics.four_bar_contact` 与 `embodiment_specs`）、`translation_viz.py`、`translation_cli.py`。
+- **指尖原地圆弧 `SE(3)` 闭环（Stage 2.3）**：`se3_arc_audit.py`、`se3_arc_viz.py`、`se3_arc_cli.py`。
+- **20D 相对动作编解码（Stage 3）**：`action_roundtrip_audit.py`、`action_parquet_checks.py`、`action_dataset_audit.py`、`action_delta_viz.py`、`action_delta_cli.py`（复用 `policy_contract` 与 `relative_pose`）。
+- **桌面系双手状态（Stage 4）** 由 `state_cli.py` 调用 `state_dataset_audit.py` 和 `state_parquet_checks.py`，核对桌面旁表、双手各自的单步闭合、手间关系、夹爪开度、统计量和原始片段。两路和三路图像使用相同的几何检查。独立的 `head_calibration_audit.py` 核验光轴、头部正运动学和反馈快照。
+
+### 3. 端到端闭环仿真回放（`e2e_sim/`）
+- `sim_clock.py`：确定性虚拟时钟 `VirtualClock`。
+- `urdf_sim_backend.py`：基于 `robot_kinematics.Bimanual7DofArmIK` 与 `ParallelFourBarGripperKinematics` 实现 `robot_safety.RobotBackend` 的 `AutolifeUrdfSimBackend`。
+- `dataset_episode_loader.py` + `video_frame_decoder.py`：原始/LeRobot v3.0 episode 对齐与三路视频帧解码。
+- `upstream_gates.py` + `curve_builder.py`：前置门禁、四组对照曲线量化与四元数连续性审计。
+- `closed_loop_gates.py` + `preroll_executor.py` + `pipeline.py`：从统一的 `rollout_init_pose.json` 展开局部动作，默认无起手偏移和预过渡。报告分别给出基座系跟踪误差、相对示范的双爪偏差及每手桌面偏差。
+- `rerun_blueprint.py` + `rerun_viz.py` + `svg_report.py` + `playback.py`：Rerun 3D `.rrd`、6 面板 SVG 报告与 CLI 入口。
+
+## 回放已录制的示范
+
+`RAW_EPISODE` 为该段对应的原始采集目录，`DATASET` 为桌面系导出，`EPISODE_INDEX` 为导出编号，`ROBOT_TABLE` 为工作站上的 [AutoLife 实测桌面标定](../policy/inference.md#机器人桌面标定)。原始编号与导出编号的对应可查 `meta/pi05_export_report.json`。
+
+```bash
+python robot_ops/verification/e2e_sim/playback.py \
+  --raw-episode "$RAW_EPISODE" --lerobot-dataset "$DATASET" \
+  --episode-index "$EPISODE_INDEX" --table-calibration "$ROBOT_TABLE"
+```
+
+`table_pose_error` 按左右手列出起手偏差和动作块边界（含末帧）的最大偏差。它只用于描述差异，不新增起手约束。原有安全、跟踪和手间闭合检查照常执行。即使机器人准确执行了局部动作，起手偏差仍可能使它偏离示范的桌面位置。合成回放使用明确标记的虚构桌面，不能据此认定真机对准了桌面。
+
+## 在离线回放中核对 310 控制器
+
+默认采用采集时的 `ASYNC` 限速，双臂每轴 120°/s。使用 `--controller-mode SYNC` 可按同步模式的七轴限速表重算。此选项只影响工作站回放。原厂 URDF、更严格的控制器限速以及已有安全熔断分别检查。
+
+```bash
+PYTHONPATH=.:core:embodiment:policy:robot_ops python -m verification.e2e_sim.playback \
+  --offline-synthetic --controller-mode ASYNC --init-pose-json assets/autolife_310/rollout_init_pose.json \
+  --out-json /tmp/310-replay.json --skip-svg --skip-rrd
+```
+
+- Stage 5 的 `urdf_velocity_limits_ok` 报告 URDF 速度检查，`effective_velocity_limits_ok` 还要求符合所选控制器的逐轴限速。二者均须通过。
+- `gripper_motor_range_deg` 包含初始状态，`gripper_command_range_deg` 只统计已发目标。`gripper_command_saturation_max_mm` 给出标定开度与可执行目标之间的最大差值。轨迹的执行误差仍按可执行目标逐帧核对。
+- [控制器参数](../../assets/autolife_310/arm_controller.json) 记录了来源版本、速度、加速度、加加速度及伺服设置。[SDK 摩擦文件](../../assets/autolife_s2_urdf/descriptions/dynamics/robot_v2_2.json) 与机载版本逐字节一致，双臂共 14 组系数。腿腰条目为零，颈部和夹爪未提供系数。当前后端只做运动学回放，不模拟力矩、摩擦、接触或伺服时延。
+
+## 常用命令与验证
+
+```bash
+PY=/home/shawn/miniconda3/envs/lerobot/bin/python
+$PY robot_ops/verification/stage_audits/orientation_cli.py --help
+$PY robot_ops/verification/stage_audits/translation_cli.py --help
+$PY robot_ops/verification/stage_audits/se3_arc_cli.py --help
+$PY robot_ops/verification/stage_audits/action_delta_cli.py --help
+$PY robot_ops/verification/stage_audits/state_cli.py --help
+$PY robot_ops/verification/e2e_sim/playback.py --help
+
+bash scripts/run_tests.sh verification
+```

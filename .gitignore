@@ -3,6 +3,8 @@
 /artifacts/rollouts/
 /train/outputs
 /inference/rollouts
+/policy/train/outputs
+/policy/inference/rollouts
 *.rrd
 *.safetensors
 *.pt
@@ -16,7 +18,7 @@ __pycache__/
 .ruff_cache/
 .ipynb_checkpoints/
 
-# Studio 本地依赖与构建产物
-/studio/frontend/node_modules/
-/studio/frontend/dist/
-/studio/src-tauri/target/
+# Studio 本地工作台（仅本地保留，不同步远端）
+/studio/
+/docs/studio.md
+/tests/studio/

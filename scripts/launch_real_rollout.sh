@@ -21,7 +21,7 @@ WORKSTATION_IP="${WORKSTATION_IP:-10.1.179.3}"
 HOST="${PI05_HOST:-0.0.0.0}"
 PORT="${PI05_PORT:-18080}"
 DEVICE="${PI05_DEVICE:-cuda:1}"
-CHECKPOINT="${PI05_CHECKPOINT:-${EXP_ROOT}/artifacts/train/pi05_b3_rec_30ep_scheme_b_vc_3k/checkpoints/003000/pretrained_model}"
+CHECKPOINT="${PI05_CHECKPOINT:-${EXP_ROOT}/artifacts/train/pi05_b3_rec_30ep_vc_3k/checkpoints/003000/pretrained_model}"
 WORKSTATION_CONFIG="${PI05_SERVER_CONFIG:-${EXP_ROOT}/config/workstation_pi05.yaml}"
 
 ROBOT_HOST="${ROBOT_HOST:-ubuntu@10.1.244.50}"
@@ -33,6 +33,7 @@ STEPS=""
 K_EXEC=""
 HZ=""
 LOG_DIR=""
+ROBOT_TABLE=""
 TOKEN_FILE="${PI05_TOKEN_FILE:-${HOME}/.config/pi05_rollout/token}"
 TOKEN_OVERRIDE="${PI05_INFER_TOKEN:-}"
 ASSUME_YES=0
@@ -62,6 +63,7 @@ Options:
   --k-exec N              覆盖每 chunk 执行步数（run 默认 8）
   --hz FLOAT              覆盖控制频率 Hz（step:0.5 / run:10.0）
   --image-encoding ENC    raw_rgb224 或 jpeg_q90（默认 ${IMAGE_ENCODING}）
+  --table-calibration PATH  310 上实测的机器人桌面标定文件（省略则使用机器人配置）
   --log-dir DIR           指定 310 侧日志目录（默认自动带时间戳落盘）
   --token STR             显式指定 Bearer Token（默认复用 ${TOKEN_FILE}）
   --sync                  执行客户端前先同步代码到 310
@@ -69,19 +71,11 @@ Options:
   -h, --help              显示此帮助信息
 
 Examples:
-  # 1. 启动 003000 权重服务（默认 cuda:1 / 18080）
-  bash scripts/launch_real_rollout.sh server
-
-  # 2. 换 002000 权重启动服务
-  bash scripts/launch_real_rollout.sh server --checkpoint artifacts/train/pi05_b3_rec_30ep_scheme_b_vc_3k/checkpoints/002000/pretrained_model
-
-  # 3. 依次在 310 跑干跑 -> 单步确认 -> 闭环
-  bash scripts/launch_real_rollout.sh dry
-  bash scripts/launch_real_rollout.sh step
-  bash scripts/launch_real_rollout.sh run
-
-  # 4. 透传额外参数给 client.py（如跑旧版非虚拟相机权重）
-  bash scripts/launch_real_rollout.sh dry -- --no-virtual-camera
+  # 指定桌面系训练产生的权重和 310 上已测量的桌面文件
+  bash scripts/launch_real_rollout.sh server --checkpoint "\$TABLE_CHECKPOINT"
+  bash scripts/launch_real_rollout.sh dry --table-calibration "\$ROBOT_TABLE"
+  bash scripts/launch_real_rollout.sh step --table-calibration "\$ROBOT_TABLE"
+  bash scripts/launch_real_rollout.sh run --table-calibration "\$ROBOT_TABLE"
 EOF
 }
 
@@ -118,6 +112,7 @@ while [[ $# -gt 0 ]]; do
     --k-exec) K_EXEC="$2"; shift 2 ;;
     --hz) HZ="$2"; shift 2 ;;
     --image-encoding) IMAGE_ENCODING="$2"; shift 2 ;;
+    --table-calibration) ROBOT_TABLE="$2"; shift 2 ;;
     --log-dir) LOG_DIR="$2"; shift 2 ;;
     --token) TOKEN_OVERRIDE="$2"; shift 2 ;;
     --sync) DO_SYNC=1; shift ;;
@@ -207,6 +202,9 @@ run_robot_client() {
     [[ -n "${HZ}" ]] && client_args+=(--hz "${HZ}")
   fi
 
+  if [[ -n "${ROBOT_TABLE}" ]]; then
+    client_args+=(--table-calibration "${ROBOT_TABLE}")
+  fi
   if [[ -n "${LOG_DIR}" ]]; then
     client_args+=(--log-dir "${LOG_DIR}")
   fi
@@ -247,7 +245,7 @@ case "${CMD}" in
     exec env -u PYTHONPATH HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 \
       PI05_INFER_TOKEN="${TOKEN}" \
       "${LOCAL_PYTHON}" \
-      "${EXP_ROOT}/inference/workstation/server.py" \
+      "${EXP_ROOT}/policy/inference/workstation/server.py" \
       --config "${WORKSTATION_CONFIG}" \
       --host "${HOST}" \
       --port "${PORT}" \

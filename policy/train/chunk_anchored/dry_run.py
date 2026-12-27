@@ -1,0 +1,233 @@
+"""20D 块锚定零 GPU 端到端预检：元数据、独立 4x4 SE(3) 连乘验证、尾帧保持与 20D processor 往返。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from policy_contract import ARM_OFFSETS, validate_chunk_anchored_sample
+from se3_math import as_positive_int, as_real_numeric_array
+from train import DEFAULT_PI05_BASE_SNAPSHOT
+from train.domain_adapt import AutolifeDomainAdaptConfig
+from train.chunk_anchored.dataset import ChunkAnchoredDataset
+from train.chunk_anchored.feature_reset import reset_stale_pretrained_input_features_if_needed
+from train.chunk_anchored.metadata import (
+    ChunkAnchoredMetadataBundle,
+    load_and_validate_chunk_anchored_metadata,
+)
+
+
+def _independent_se3_chain_reference(step_chunk: np.ndarray) -> np.ndarray:
+    """独立 4x4 齐次矩阵逐帧右乘参考实现（不调用 policy_contract / relative_pose 连乘，消除同源假绿）。"""
+    arr = as_real_numeric_array(step_chunk, "step_chunk", ndim=2, dtype=np.float64, copy=True)
+    if arr.shape[0] < 1 or arr.shape[1] != 20:
+        raise ValueError(f"Expected 2D (K>=1, 20) step_chunk, got shape={arr.shape}")
+
+    out = np.empty_like(arr, dtype=np.float64)
+    for offset in ARM_OFFSETS:
+        T_cum = np.eye(4, dtype=np.float64)
+        for k in range(arr.shape[0]):
+            row = arr[k]
+            c0_raw = row[offset + 3 : offset + 6]
+            c1_raw = row[offset + 6 : offset + 9]
+            n0 = float(np.linalg.norm(c0_raw))
+            n1_raw = float(np.linalg.norm(c1_raw))
+            if n0 < 1e-8 or n1_raw < 1e-8:
+                raise ValueError(f"Degenerate rot6d column norm at step {k}, offset {offset}.")
+            b0 = c0_raw / n0
+            c1_unit = c1_raw / n1_raw
+            u1 = c1_unit - float(np.dot(b0, c1_unit)) * b0
+            n1 = float(np.linalg.norm(u1))
+            if n1 < 1e-8:
+                raise ValueError(f"Collinear rot6d columns at step {k}, offset {offset}.")
+            b1 = u1 / n1
+            u1_re = b1 - float(np.dot(b0, b1)) * b0
+            b1 = u1_re / float(np.linalg.norm(u1_re))
+            b2 = np.cross(b0, b1)
+
+            T_step = np.eye(4, dtype=np.float64)
+            T_step[:3, 0] = b0
+            T_step[:3, 1] = b1
+            T_step[:3, 2] = b2
+            T_step[:3, 3] = row[offset : offset + 3]
+
+            T_cum = T_cum @ T_step
+            out[k, offset : offset + 3] = T_cum[:3, 3]
+            out[k, offset + 3 : offset + 6] = T_cum[:3, 0]
+            out[k, offset + 6 : offset + 9] = T_cum[:3, 1]
+            out[k, offset + 9] = row[offset + 9]
+    return out.astype(np.float32)
+
+
+def _verify_dataset_samples(
+    base_ds: Any,
+    wrapped: ChunkAnchoredDataset,
+    bundle: ChunkAnchoredMetadataBundle,
+    *,
+    action_key: str,
+) -> list[dict[str, Any]]:
+    """抽样核对首末帧的在线 SE(3) 连乘一致性、尾帧 pad 保持不变性与 rot6d 正交性。"""
+    sample_indices = [0]
+    if len(wrapped) > 1:
+        sample_indices.append(len(wrapped) - 1)
+
+    sample_reports: list[dict[str, Any]] = []
+    for idx in sample_indices:
+        raw_item = base_ds[idx]
+        comp_item = wrapped[idx]
+        comp_np = comp_item[action_key].detach().cpu().numpy()
+        ref_np = _independent_se3_chain_reference(raw_item[action_key].detach().cpu().numpy())
+        pad_mask = comp_item.get("action_is_pad")
+        sample_reports.append(validate_chunk_anchored_sample(
+            comp_np, ref_np, index=idx, chunk_size=bundle.chunk_size,
+            pad_mask=None if pad_mask is None else pad_mask.detach().cpu().numpy(),
+        ))
+    return sample_reports
+
+
+def _build_dry_run_pi05_config(
+    wrapped: ChunkAnchoredDataset,
+    bundle: ChunkAnchoredMetadataBundle,
+    *,
+    pretrained_path: Path | str | None,
+) -> tuple[Any, str | None]:
+    from lerobot.configs import FeatureType
+    from lerobot.policies.pi05.configuration_pi05 import PI05Config
+    from lerobot.utils.feature_utils import dataset_to_policy_features
+
+    feats = dataset_to_policy_features(wrapped.meta.features)
+    resolved_pre = None
+    if pretrained_path is not None:
+        resolved_pre = str(Path(pretrained_path).resolve())
+        pi_cfg = PI05Config.from_pretrained(resolved_pre)
+    elif DEFAULT_PI05_BASE_SNAPSHOT.is_dir():
+        resolved_pre = str(DEFAULT_PI05_BASE_SNAPSHOT)
+        pi_cfg = PI05Config.from_pretrained(resolved_pre)
+    else:
+        pi_cfg = PI05Config()
+
+    pi_cfg.device = "cpu"
+    pi_cfg.dtype = "bfloat16"
+    pi_cfg.use_relative_actions = False
+    pi_cfg.push_to_hub = False
+    pi_cfg.chunk_size = bundle.chunk_size
+    pi_cfg.n_action_steps = bundle.chunk_size
+    pi_cfg.empty_cameras = bundle.expected_empty_cameras
+    reset_stale_pretrained_input_features_if_needed(pi_cfg, wrapped.meta, is_resume=False)
+    pi_cfg.output_features = {k: v for k, v in feats.items() if v.type is FeatureType.ACTION}
+    if not pi_cfg.input_features:
+        pi_cfg.input_features = {k: v for k, v in feats.items() if k not in pi_cfg.output_features}
+    pi_cfg.validate_features()
+    return pi_cfg, resolved_pre
+
+
+def _verify_processor_roundtrip(
+    wrapped: ChunkAnchoredDataset,
+    pi_cfg: Any,
+    resolved_pre: str | None,
+    *,
+    obs_state_key: str,
+    action_key: str,
+) -> tuple[dict[str, Any], float]:
+    import torch
+    from lerobot.policies.factory import make_pre_post_processors
+
+    pre_overrides = None if resolved_pre is None else {
+        "device_processor": {"device": "cpu"},
+        "normalizer_processor": {
+            "features": {**pi_cfg.input_features, **pi_cfg.output_features},
+            "norm_map": pi_cfg.normalization_mapping,
+            "stats": wrapped.meta.stats,
+        },
+        "rename_observations_processor": {"rename_map": {}},
+    }
+    post_overrides = None if resolved_pre is None else {
+        "unnormalizer_processor": {
+            "features": pi_cfg.output_features,
+            "norm_map": pi_cfg.normalization_mapping,
+            "stats": wrapped.meta.stats,
+        },
+    }
+    pre, post = make_pre_post_processors(
+        policy_cfg=pi_cfg,
+        pretrained_path=resolved_pre,
+        dataset_stats=wrapped.meta.stats,
+        preprocessor_overrides=pre_overrides,
+        postprocessor_overrides=post_overrides,
+    )
+
+    sample0 = wrapped[0]
+    batch: dict[str, Any] = {
+        obs_state_key: sample0[obs_state_key].unsqueeze(0),
+        action_key: sample0[action_key].unsqueeze(0),
+        "task": [sample0["task"]],
+    }
+    for cam_key in wrapped.meta.camera_keys:
+        batch[cam_key] = sample0[cam_key].unsqueeze(0).to(dtype=torch.float32) / 255.0
+
+    proc = pre(batch)
+    unnorm = post(proc[action_key])
+    roundtrip_err = float((unnorm - batch[action_key]).abs().max().item())
+    if roundtrip_err > 1e-4:
+        raise AssertionError(f"Processor normalize/unnormalize roundtrip error {roundtrip_err} > 1e-4")
+    return proc, roundtrip_err
+
+
+def run_dry_run_check(
+    dataset_root: Path | str,
+    *,
+    pretrained_path: Path | str | None = None,
+    chunk_size: int = 50,
+    repo_id: str | None = None,
+    domain_adapt_cfg: AutolifeDomainAdaptConfig | None = None,
+) -> dict[str, Any]:
+    """零 GPU 端到端预检：校验元数据、块锚定实时连乘、尾帧补齐不变性与 20D pre/post processor 往返。"""
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+    from lerobot.utils.constants import ACTION, OBS_STATE
+
+    valid_chunk_size = as_positive_int(chunk_size, "chunk_size")
+    bundle = load_and_validate_chunk_anchored_metadata(
+        dataset_root, expected_chunk_size=valid_chunk_size
+    )
+    base_ds = LeRobotDataset(
+        repo_id or f"local/{bundle.dataset_root.name}",
+        root=bundle.dataset_root,
+        delta_timestamps={"action": [i / bundle.fps for i in range(bundle.chunk_size)]},
+        return_uint8=True,
+    )
+    wrapped = ChunkAnchoredDataset(
+        base_ds, bundle, domain_adapt_cfg=domain_adapt_cfg, deterministic_eval=False
+    )
+    sample_reports = _verify_dataset_samples(base_ds, wrapped, bundle, action_key=ACTION)
+    pi_cfg, resolved_pre = _build_dry_run_pi05_config(wrapped, bundle, pretrained_path=pretrained_path)
+    proc, roundtrip_err = _verify_processor_roundtrip(
+        wrapped, pi_cfg, resolved_pre, obs_state_key=OBS_STATE, action_key=ACTION
+    )
+    return {
+        "status": "PASS",
+        "dataset_root": str(bundle.dataset_root),
+        "mode": bundle.mode,
+        "expected_state_format": bundle.expected_state_format,
+        "expected_empty_cameras": bundle.expected_empty_cameras,
+        "chunk_size": bundle.chunk_size,
+        "num_episodes": int(wrapped.num_episodes),
+        "num_frames": int(wrapped.num_frames),
+        "pretrained_processor_source": resolved_pre or "from_config",
+        "policy_input_state_shape": list(pi_cfg.input_features[OBS_STATE].shape),
+        "policy_output_action_shape": list(pi_cfg.output_features[ACTION].shape),
+        "norm_state_range": [
+            round(float(proc[OBS_STATE].min().item()), 4),
+            round(float(proc[OBS_STATE].max().item()), 4),
+        ],
+        "norm_action_range": [
+            round(float(proc[ACTION].min().item()), 4),
+            round(float(proc[ACTION].max().item()), 4),
+        ],
+        "unnormalize_max_abs_err": roundtrip_err,
+        "samples": sample_reports,
+    }
+
+
+__all__ = ["DEFAULT_PI05_BASE_SNAPSHOT", "run_dry_run_check"]

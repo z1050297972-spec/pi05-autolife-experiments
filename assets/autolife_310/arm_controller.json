@@ -1,0 +1,91 @@
+{
+  "source": {
+    "robot": "0_310",
+    "robot_version": "robot_v2_2",
+    "arm_version": "2.2.4+build1",
+    "sdk_version": "2.2.7+build2",
+    "captured_at": "2026-12-28T02:26:43.684304+08:00",
+    "controller_config_sha256": "9ea6162a65917599379fae3c058d8e78350e94bfc601da1d2c8fdb0d739adf74",
+    "settings_sha256": "dd6e8604931b1d4bdbc0505940582522fccbd5533cf2b0bf5b7b1400b981c4bb",
+    "friction_sha256": "0e69e9f39dc7f7766d3af4131ff105a19c902ce39d9f0173d6a138c595436d99"
+  },
+  "controller": {
+    "LEFT_GRIPPER_MOTOR_PID": {
+      "Kp": [2],
+      "Ki": [0],
+      "Kd": [0.02]
+    },
+    "RIGHT_GRIPPER_MOTOR_PID": {
+      "Kp": [2],
+      "Ki": [0],
+      "Kd": [0.02]
+    },
+    "NECK_MAX_ACCEL": [1500, 1500, 1500],
+    "ARM_MAX_ACCEL": [3000, 3000, 3000, 3000, 3000, 3000, 3000],
+    "LEG_WAIST_MAX_ACCEL": [1000, 1000, 1000, 1000],
+    "NECK_MAX_ACCEL_SYNC": [6000, 6000, 6000],
+    "ARM_MAX_ACCEL_SYNC": [12000, 12000, 12000, 12000, 12000, 12000, 12000],
+    "LEG_WAIST_MAX_ACCEL_SYNC": [2000, 2000, 2000, 2000],
+    "NECK_SYNC_SPEED_LIMIT": [90, 90, 90],
+    "LEG_WAIST_SYNC_SPEED_LIMIT": [30, 60, 30, 60],
+    "ARM_SYNC_SPEED_LIMIT": [90, 90, 120, 150, 180, 180, 180],
+    "NECK_ASYNC_SPEED_LIMIT": [80, 80, 80],
+    "LEG_WAIST_ASYNC_SPEED_LIMIT": [30, 60, 30, 60],
+    "ARM_ASYNC_SPEED_LIMIT": [120, 120, 120, 120, 120, 120, 120],
+    "NECK_OMEGA": [3, 3, 3],
+    "LEG_WAIST_OMEGA": [3, 3, 3, 3],
+    "ARM_OMEGA_ASYNC": [3, 3, 3, 3, 3, 3, 3],
+    "ARM_OMEGA_SYNC": [6, 6, 8, 8, 8, 10, 10],
+    "NECK_JERK_LIMIT_ASYNC": [5000, 5000, 5000],
+    "NECK_JERK_LIMIT_SYNC": [30000, 30000, 30000],
+    "ARM_JERK_LIMIT_ASYNC": [5000, 5000, 5000, 5000, 5000, 5000, 5000],
+    "ARM_JERK_LIMIT_SYNC": [30000, 30000, 30000, 30000, 30000, 30000, 30000],
+    "LEG_WAIST_JERK_LIMIT_ASYNC": [5000, 5000, 5000, 5000],
+    "LEG_WAIST_JERK_LIMIT_SYNC": [5000, 5000, 5000, 5000],
+    "ARM_TORQUE_LIMIT": [50, 30, 30, 30, 10, 10, 10],
+    "MOTOR_DEAD_ZONE": {
+      "NECK_LOWER_DEAD_ZONE": [2, 2, 2],
+      "NECK_UPPER_DEAD_ZONE": [2, 2, 2],
+      "LEG_WAIST_LOWER_DEAD_ZONE": [0, 0, 0, 0],
+      "LEG_WAIST_UPPER_DEAD_ZONE": [0, 0, 35, 0],
+      "LEFT_ARM_LOWER_DEAD_ZONE": [1, 1, 1, 1, 1, 1, 1],
+      "LEFT_ARM_UPPER_DEAD_ZONE": [1, 1, 1, 1, 1, 1, 1],
+      "RIGHT_ARM_LOWER_DEAD_ZONE": [1, 1, 1, 1, 1, 1, 1],
+      "RIGHT_ARM_UPPER_DEAD_ZONE": [1, 1, 1, 1, 1, 1, 1]
+    },
+    "NECK_CHANGE_LIMIT": {
+      "IK": [45, 45, 45],
+      "MOVEMENT": [45, 45, 45]
+    },
+    "ARM_CHANGE_LIMIT": {
+      "IK": [45, 45, 45, 60, 60, 60, 60],
+      "MOVEMENT": [60, 60, 60, 90, 90, 90, 90]
+    },
+    "LEG_WAIST_CHANGE_LIMIT": {
+      "IK": [30, 30, 30, 30],
+      "MOVEMENT": [30, 30, 30, 30]
+    },
+    "ASYNC_MODE_WAIST_JOINT_IK_LIMIT": {
+      "LOWER": [0, -25],
+      "UPPER": [80, 25]
+    }
+  },
+  "settings": {
+    "default_gripper_speed": 40,
+    "dynamics": {
+      "collision_warning_limit": [15, 15, 20],
+      "collision_warning_velocity_gain": 0.5,
+      "collision_error_limit": 50,
+      "K_o": 40,
+      "fc_filter": 2
+    },
+    "effector": {
+      "gripper_reset_interval": 2,
+      "gripper_control_fps": 120,
+      "dexteroushand_control_fps": 10
+    },
+    "robot_eef_pose_interval": 0.01,
+    "robot_external_force_momentum_interval": 0.005,
+    "robot_state_publish_interval": 0.01
+  }
+}

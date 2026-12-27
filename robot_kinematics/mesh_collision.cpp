@@ -114,16 +114,20 @@ struct Slice {
 
     Slice(const Face& f, const Face& plane, double eps) {
         double d[3];
-        for (int i=0; i<3; ++i) {
-            d[i] = (f.p[i]-plane.p[0]).dot(plane.normal);
-            if (std::abs(d[i]) <= eps) points[count++] = f.p[i];
-        }
+        for (int i=0; i<3; ++i) d[i] = (f.p[i]-plane.p[0]).dot(plane.normal);
+        const auto [low, high] = std::minmax({d[0],d[1],d[2]});
+        if (low > eps || high < -eps) return;
+        // Snapping a vertex to a nearly parallel plane can move the section by eps/sin(angle).
+        const double rounding = std::min(eps, 32*std::numeric_limits<double>::epsilon()*
+            (1 + f.center.norm() + plane.center.norm()));
+        straddles = low < -rounding && high > rounding && (low < -eps || high > eps);
         for (int i=0; i<3; ++i) {
             const int j = (i+1)%3;
-            if ((d[i] > eps && d[j] < -eps) || (d[j] > eps && d[i] < -eps)) {
-                points[count++] = f.p[i] + (f.p[j]-f.p[i])*(d[i]/(d[i]-d[j]));
-                straddles = true;
-            }
+            if (straddles) {
+                if (d[i] == 0) points[count++] = f.p[i];
+                if ((d[i] > 0 && d[j] < 0) || (d[j] > 0 && d[i] < 0))
+                    points[count++] = f.p[i] + (f.p[j]-f.p[i])*(d[i]/(d[i]-d[j]));
+            } else if (std::abs(d[i]) <= eps) points[count++] = f.p[i];
         }
     }
 };
@@ -185,30 +189,46 @@ Kind intersect(const Face& a, const Face& b, double eps, V& point) {
         point = sa.points[0] + axis*((lo+hi)/2);
         return hi-lo > eps ? crossing : touching;
     }
-    if (sa.count < 3)
-        return clip_edge(sa.points[0],sa.points[sa.count-1],b,eps,point) ? touching : separate;
-    if (sb.count < 3)
-        return clip_edge(sb.points[0],sb.points[sb.count-1],a,eps,point) ? touching : separate;
+    if (sa.count < 3 && clip_edge(sa.points[0],sa.points[sa.count-1],b,eps,point)) return touching;
+    if (sb.count < 3 && clip_edge(sb.points[0],sb.points[sb.count-1],a,eps,point)) return touching;
     for (int i=0; i<3; ++i) {
-        if (clip_edge(a.p[i],a.p[(i+1)%3],b,eps,point) ||
-            clip_edge(b.p[i],b.p[(i+1)%3],a,eps,point)) return touching;
+        if ((sa.count == 3 && clip_edge(a.p[i],a.p[(i+1)%3],b,eps,point)) ||
+            (sb.count == 3 && clip_edge(b.p[i],b.p[(i+1)%3],a,eps,point))) return touching;
     }
     return separate;
 }
 
-// Ray parity is independent of winding. A ray meeting an edge is retried in a different direction.
-enum RayResult { outside, inside, boundary, ambiguous };
+// A half-open XY projection assigns a shared edge to just one adjacent triangle
+// for a transverse +Z ray, or zero/two for a tangent, regardless of winding.
+bool ray_hits(const Face& f, const V& p) {
+    long double height = 0;
+    int side = 0;
+    for (int i=0; i<3; ++i) {
+        const auto& a = f.p[i];
+        const auto& b = f.p[(i+1)%3];
+        const long double ax = a.x()-p.x(), ay = a.y()-p.y(), bx = b.x()-p.x(), by = b.y()-p.y();
+        const long double w = ax*by-ay*bx;
+        const bool forward = a.y() < b.y() || (a.y() == b.y() && a.x() < b.x());
+        const int sign = (w > 0 || (w == 0 && forward)) ? 1 : -1;
+        if (side && side != sign) return false;
+        side = sign;
+        height += w*(f.p[(i+2)%3].z()-p.z());
+    }
+    return side*height > 0;
+}
 
-RayResult parity(const Mesh& mesh, int id, const V& p, const V& dir, const V& inv, double eps) {
+enum RayResult { outside, inside, boundary };
+
+RayResult parity(const Mesh& mesh, int id, const V& p, double eps) {
     const auto& node = mesh.nodes[id];
-    const V t = (node.center-p).cwiseProduct(inv);
-    const V r = (node.half.array()+eps).matrix().cwiseProduct(inv.cwiseAbs());
-    if ((t+r).minCoeff() < std::max(0.,(t-r).maxCoeff())) return outside;
+    const V d = p-node.center;
+    if (std::abs(d.x()) > node.half.x()+eps || std::abs(d.y()) > node.half.y()+eps ||
+        d.z() > node.half.z()+eps) return outside;
     if (!node.leaf()) {
-        const auto l = parity(mesh,node.left,p,dir,inv,eps);
-        if (l >= boundary) return l;
-        const auto r = parity(mesh,node.right,p,dir,inv,eps);
-        return r >= boundary ? r : (r == l ? outside : inside);
+        const auto l = parity(mesh,node.left,p,eps);
+        if (l == boundary) return boundary;
+        const auto r = parity(mesh,node.right,p,eps);
+        return r == boundary ? boundary : (r == l ? outside : inside);
     }
     bool odd = false;
     for (int i=node.begin; i<node.end; ++i) {
@@ -216,23 +236,7 @@ RayResult parity(const Mesh& mesh, int id, const V& p, const V& dir, const V& in
         const double dist = f.normal.dot(f.p[0]-p);
         V tmp;
         if (std::abs(dist) <= eps && clip_edge(p,p,f,eps,tmp)) return boundary;
-        const double denom = f.normal.dot(dir);
-        if (std::abs(denom) < 1e-14) {
-            if (std::abs(dist) <= eps) return ambiguous;
-            continue;
-        }
-        const double depth = dist/denom;
-        if (depth <= 0) continue;
-        const V q = p + dir*depth;
-        double side = std::numeric_limits<double>::infinity();
-        for (int j=0; j<3; ++j) {
-            V inward = f.normal.cross(f.p[(j+1)%3]-f.p[j]).normalized();
-            side = std::min(side,inward.dot(q-f.p[j]));
-        }
-        const double roundoff = 1e-14*(1+depth);
-        if (side < -roundoff) continue;
-        if (side <= roundoff) return ambiguous;
-        odd = !odd;
+        if (ray_hits(f,p)) odd = !odd;
     }
     return odd ? inside : outside;
 }
@@ -240,11 +244,7 @@ RayResult parity(const Mesh& mesh, int id, const V& p, const V& dir, const V& in
 bool strictly_inside(const Mesh& mesh, const V& p, double eps) {
     const auto& box = mesh.nodes.front();
     if (!mesh.closed || ((p-box.center).cwiseAbs()-box.half).maxCoeff() >= -eps) return false;
-    for (const V& d : {V{1,.3729,.8217}, V{-.3057,1,.4583}, V{.7901,-.6749,1}, V{-1,-.1437,-.6893}}) {
-        const auto result = parity(mesh,0,p,d,d.cwiseInverse(),eps);
-        if (result != ambiguous) return result == inside;
-    }
-    return false;
+    return parity(mesh,0,p,eps) == inside;
 }
 
 struct Query {
@@ -264,6 +264,27 @@ struct Query {
         if (!(from_a ? strictly_inside(b,ba*p,eps) : strictly_inside(a,p,eps))) return false;
         hit = {containment,from_a ? f.index : -1,from_a ? -1 : f.index,{p.x(),p.y(),p.z()}};
         return true;
+    }
+
+    bool through_edge(const Face& guest, const Face& host, const V& point, bool from_a) {
+        const Mesh& shell = from_a ? b : a;
+        if (!shell.closed) return false;
+        // A cut along a shared diagonal straddles neither incident host triangle.
+        // Probe on the guest plane and require a real sample inside the closed shell.
+        const V tangent = host.normal - guest.normal.dot(host.normal)*guest.normal;
+        const double denom = tangent.squaredNorm();
+        if (denom < 1e-20) return false;
+        const V on_face = point - guest.normal.dot(point-guest.p[0])*guest.normal;
+        const double step = std::max(2*eps, 1e-13*(1+on_face.norm())) / denom;
+        for (double d : {step,-step}) {
+            const V p = on_face + d*tangent;
+            V tmp;
+            if (clip_edge(p,p,guest,0,tmp) && strictly_inside(shell,from_a ? ba*p : p,eps)) {
+                hit = {containment,from_a ? guest.index : -1,from_a ? -1 : guest.index,{p.x(),p.y(),p.z()}};
+                return true;
+            }
+        }
+        return false;
     }
 
     bool same_interior(const Face& f, const Face& g) {
@@ -302,7 +323,8 @@ struct Query {
                 auto kind = intersect(f,g,eps,point);
                 // Aligned faces can overlap volumes without any pair strictly straddling.
                 if (kind == touching && hit.kind != containment &&
-                    (enclosed(f,true) || enclosed(b.faces[k],false) || same_interior(f,g))) continue;
+                    (enclosed(f,true) || enclosed(b.faces[k],false) || same_interior(f,g) ||
+                     through_edge(f,g,point,true) || through_edge(g,f,point,false))) continue;
                 if (kind == crossing || (kind == touching && hit.kind == separate)) {
                     hit = {kind,f.index,g.index,{point.x(),point.y(),point.z()}};
                     if (kind == crossing) return true;

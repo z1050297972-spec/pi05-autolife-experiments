@@ -100,10 +100,10 @@ class MeshBVH:
 def _poses(value: Any, name: str) -> np.ndarray:
     poses = as_real_numeric_array(value, name)
     if poses.ndim == 2:
-        return validate_se3(poses)[None]
-    if poses.ndim != 3 or poses.shape[1:] != (4, 4):
+        poses = validate_se3(poses)[None]
+    elif poses.ndim != 3 or poses.shape[1:] != (4, 4):
         raise ValueError(f"{name} must have shape (4, 4) or (F, 4, 4), got {poses.shape}.")
-    if len(poses):
+    elif len(poses):
         # 对每项 SE(3) 约束只需把误差最大的一帧送入统一校验器，避免逐帧解释器开销。
         R = poses[:, :3, :3]
         for errors in (

@@ -167,3 +167,60 @@ def test_world_bounds_return_conservative_min_max_for_single_or_batched_poses():
     vertices = FLAT[0] @ tilted[:3, :3].T + tilted[:3, 3]
     lower, upper = mesh.world_bounds(tilted)
     assert np.all(vertices >= lower) and np.all(vertices <= upper)
+
+
+def test_shallow_crossing_survives_near_plane_vertices_in_both_orders():
+    a = MeshBVH([[[-5e-6, -0.1, 0], [-5e-6, 0.1, 0], [0.1, 0, 0]]])
+    b = MeshBVH([[[-2e-6, -0.1, -2e-10], [-2e-6, 0.1, -2e-10], [0.1, 0, 1e-5]]])
+    for first, second in ((a, b), (b, a)):
+        for tolerance in (1e-9, 1e-11):
+            hit = mesh_collision(first, I, second, I, tolerance_m=tolerance)
+            assert hit is not None and hit.kind == "crossing"
+            np.testing.assert_allclose(hit.point_world_m, [0, 0, 0], atol=1e-14)
+
+
+def test_single_and_broadcast_poses_accept_fortran_memory_layout():
+    a, b = MeshBVH(FLAT), MeshBVH(BLADE)
+    pose = np.asfortranarray(I)
+    ref = mesh_collision(a, I, b, I)
+    assert mesh_collision(a, pose, b, pose) == ref
+    assert mesh_collisions(a, pose, b, np.stack([I, shift(4)])) == [ref, None]
+
+
+def test_containment_with_all_rays_through_vertices_and_inconsistent_winding():
+    box = cube(2) - 1
+    new_vertices = {6: [1, .3729, .8217], 8: [-.3057, 1, .4583],
+                    2: [.7901, -.6749, 1], 10: [-1, -.1437, -.6893]}
+    faces = []
+    for i in range(0, len(box), 2):
+        if i not in new_vertices:
+            faces.extend(box[i:i+2])
+            continue
+        corners = [box[i, 0], box[i+1, 1], box[i, 1], box[i, 2]]
+        faces.extend([[corners[j], corners[(j+1) % 4], new_vertices[i]] for j in range(4)])
+    vertices = np.array(faces)
+    vertices[::2] = vertices[::2, ::-1]
+    shell = MeshBVH(vertices)
+    inner = MeshBVH([[[-.01, -.01, 0], [.01, -.01, 0], [0, .02, 0]]])
+    assert shell.is_closed and shell.triangle_count == 20
+    for first, second in ((shell, inner), (inner, shell)):
+        hit = mesh_collision(first, I, second, I)
+        assert hit is not None and hit.kind == "containment"
+
+
+def test_near_plane_vertex_does_not_move_the_slice_across_a_real_gap():
+    a = MeshBVH([[[-5e-6, 0, 0], [-.1, 1, 0], [.1, 1, 0]]])
+    b = MeshBVH([[[0, 1e-6, 0], [-.1, -1, -1e-5], [.1, -1, 1e-5]]])
+    for first, second in ((a, b), (b, a)):
+        for tolerance in (1e-9, 1e-11):
+            assert mesh_collision(first, I, second, I, tolerance_m=tolerance) is None
+
+
+def test_crossing_through_two_face_diagonals_has_an_interior_witness():
+    box = MeshBVH(cube(2) - 1)
+    blade = MeshBVH([[[-1, -1, -2], [1, 1, -2], [0, 0, 20]]])
+    for first, second in ((box, blade), (blade, box)):
+        hit = mesh_collision(first, I, second, I)
+        assert hit is not None and hit.penetrating
+        assert abs(hit.point_world_m[0] - hit.point_world_m[1]) <= 1e-9
+        assert all(-1 <= x <= 1 for x in hit.point_world_m)

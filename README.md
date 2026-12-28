@@ -109,7 +109,7 @@
 | [`robot_ops/verification/`](robot_ops/verification/) [说明](docs/robot_ops/verification.md) | **L2 离线验收**（工作站离线） | 原始采集或 LeRobot v3.0 数据集、AutoLife URDF 与实机快照资产、各阶段标定与配置参数 | Stage 2–4 几何/状态/动作量化审计 JSON 与可视化图、7-DOF URDF 闭环仿真回放报告（JSON + 6 面板 SVG + Rerun `.rrd`，输出至 `artifacts/verification/`） |
 | [`config/`](config/) | **集中配置**（机载 4-YAML 白名单） | 标定与部署超参（人工维护或标定产物回填） | 全仓唯一受管 YAML 配置：`virtual_camera.yaml`、`gripper_mapping.yaml`、`robot_posture.yaml`、`robot_autolife_umi_ego.yaml`、`workstation_pi05.yaml` |
 | [`tests/`](tests/) | **自动化护栏**（工作站离线） | 全仓 16 模块源码、受管配置、合成与快照测试夹具 | 16 模块单元回归结果与 [`tests/architecture/`](tests/architecture/) 6 道解耦/机载隔离/镜像布局门禁报告 |
-| [`docs/`](docs/) / [`assets/`](assets/) / `artifacts/` / [`scripts/`](scripts/) | 文档、静态资产、产物与脚本 | 模块说明、URDF/STL 与实机快照、测试与同步参数 | [文档中心](docs/README.md)与[调研笔记](docs/record.ipynb)、[静态资产](assets/)、训练/验收/回放产物、[测试与 310 同步脚本](scripts/) |
+| [`docs/`](docs/) / [`assets/`](assets/) / `artifacts/` / [`scripts/`](scripts/) | 文档、静态资产、产物与脚本 | 模块说明、URDF/STL 与实机快照、测试与同步参数 | [文档中心](docs/README.md)与[调研笔记](docs/record.ipynb)、[静态资产](assets/)、训练/验收/回放产物、[聚合交互入口 `cli.py`、测试与 310 同步脚本](scripts/) |
 
 为兼容历史检查点和日志读取工具，当前工作站的 `policy/train/outputs` 和 `policy/inference/rollouts` 分别链接到 `../../artifacts/train` 和 `../../artifacts/rollouts`。这两个链接仅在本地保留。AutoLife 310 机载端保持扁平目录结构，机载日志路径仍为 `inference/rollouts/`。
 
@@ -119,6 +119,14 @@
 
 ```bash
 cd "/home/shawn/Desktop/pi0.5微调实验记录"
+
+# 0. 按四大分类聚合的统一交互终端（打开总菜单 / 直达某分类 / 一键离线自检）
+/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py
+/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py embodiment
+/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py --self-check
+
+# 直接回放一条录制轨迹（总菜单 4 → 3）。输入数据集目录，再选一条导出编号。
+/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py trajectory_replay
 
 # 1. 全仓回归测试 + 六道架构解耦门禁，或按模块选择（run_tests.sh 自动配置 5 项 PYTHONPATH）
 bash scripts/run_tests.sh

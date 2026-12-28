@@ -27,7 +27,9 @@ L2 π0.5 20D 块锚定微调包装与跨本体域适应包（位于 `policy/trai
 ## 常用命令与验证
 
 ```bash
-# 1. 启动微调准备交互向导（或 --self-check 离线契约自检）
+# 1. 启动微调准备交互向导（可通过统一工具箱 policy 分类入口，或直接运行脚本 / --self-check）
+/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py policy
+/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py train --self-check
 /home/shawn/miniconda3/envs/lerobot/bin/python policy/train/interactive_cli.py
 
 # 2. 开训前零 GPU 端到端预检

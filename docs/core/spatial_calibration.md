@@ -15,7 +15,9 @@
 ## 常用命令与验证
 
 ```bash
-bash scripts/run_tests.sh spatial_calibration
+python scripts/cli.py core                              # 通过 core 分类聚合菜单启动（或直达 spatial_calibration）
+python scripts/cli.py spatial_calibration --self-check  # 等价于直接运行下方单模块脚本
 python core/spatial_calibration/pivot_cli.py --self-test
 python core/spatial_calibration/interactive_cli.py --self-check
+bash scripts/run_tests.sh spatial_calibration
 ```

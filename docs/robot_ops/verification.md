@@ -30,7 +30,11 @@ L2 工作站离线分阶段验收门禁、7-DOF URDF 端到端闭环仿真与多
 - `closed_loop_gates.py` + `preroll_executor.py` + `pipeline.py`：从统一的 `rollout_init_pose.json` 展开局部动作，默认无起手偏移和预过渡。报告分别给出基座系跟踪误差、相对示范的双爪偏差及每手桌面偏差。
 - `rerun_blueprint.py` + `rerun_viz.py` + `svg_report.py` + `playback.py`：Rerun 3D `.rrd`、6 面板 SVG 报告与 CLI 入口。
 
-## 回放已录制的示范
+## 单条录制轨迹回放
+
+从 `python scripts/cli.py` 的第 4 类选择第 3 项，或者运行 `python scripts/cli.py trajectory_replay`。选定数据集后会列出总条数、编号和帧数。输入一条导出编号，按录制动作和固定全开起手生成 MP4 与误差报告。无需模型权重，不连接真机。详见[回放参数与工位配置](../../robot_ops/verification/trajectory_replay/README.md)。
+
+## 原始采集与导出数据的端到端验收
 
 `RAW_EPISODE` 为该段对应的原始采集目录，`DATASET` 为桌面系导出，`EPISODE_INDEX` 为导出编号，`ROBOT_TABLE` 为工作站上的 [AutoLife 实测桌面标定](../policy/inference.md#机器人桌面标定)。原始编号与导出编号的对应可查 `meta/pi05_export_report.json`。
 
@@ -60,6 +64,10 @@ PYTHONPATH=.:core:embodiment:policy:robot_ops python -m verification.e2e_sim.pla
 
 ```bash
 PY=/home/shawn/miniconda3/envs/lerobot/bin/python
+$PY scripts/cli.py robot_ops                                         # 通过 robot_ops 分类聚合菜单启动离线试算
+$PY scripts/cli.py verification --preset default_3step               # 透传参数直达交互验算探针
+$PY scripts/cli.py trajectory_replay --dataset "$DATASET" --list     # 只列出轨迹
+$PY scripts/cli.py robot_ops trajectory_replay --dataset "$DATASET" --episode 0
 $PY robot_ops/verification/stage_audits/orientation_cli.py --help
 $PY robot_ops/verification/stage_audits/translation_cli.py --help
 $PY robot_ops/verification/stage_audits/se3_arc_cli.py --help

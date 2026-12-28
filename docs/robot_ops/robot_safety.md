@@ -27,7 +27,9 @@ L2 AutoLife 310 机载安全围栏、三道物理熔断、动作语义适配器�
 ## 离线验收与回归测试
 
 ```bash
-bash scripts/run_tests.sh robot_safety
+python scripts/cli.py robot_ops                      # 通过 robot_ops 分类聚合菜单启动安全演练沙盒
+python scripts/cli.py robot_safety --self-check      # 透传参数直达离线安全自检
 python robot_ops/robot_safety/dry_run_cli.py --mode mock --steps 20
 python robot_ops/robot_safety/interactive_cli.py --self-check
+bash scripts/run_tests.sh robot_safety
 ```

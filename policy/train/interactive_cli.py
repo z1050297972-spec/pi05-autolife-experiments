@@ -88,10 +88,10 @@ def format_banner() -> str:
     return "\n".join(
         [
             "=" * 86,
-            "  Train π0.5 块锚定微调契约校验、域适应与零 GPU 预检交互终端",
-            f"  冻结动作契约   : {EXPECTED_ACTION_SEMANTICS} | {EXPECTED_ACTION_CHUNK_REPRESENTATION} | 单位={EXPECTED_GRIPPER_UNIT}",
+            "  模型训练准备工具（检查数据集、看增强方案、零显卡预检、生成训练命令）",
+            f"  动作格式约定   : {EXPECTED_ACTION_SEMANTICS} | {EXPECTED_ACTION_CHUNK_REPRESENTATION} | 夹爪单位={EXPECTED_GRIPPER_UNIT}",
             f"  默认数据集目录 : {_DEFAULT_DATASETS_ROOT}",
-            f"  本地基座权重   : {DEFAULT_PI05_BASE_SNAPSHOT.name} ({base_tag}) | 域适应预设: {list(VALID_DA_PRESETS)}",
+            f"  本地基础模型   : {DEFAULT_PI05_BASE_SNAPSHOT.name} ({base_tag}) | 增强预设: {list(VALID_DA_PRESETS)}",
             "=" * 86,
         ]
     )
@@ -349,13 +349,13 @@ def run_interactive_session(
 
     while True:
         output_fn(
-            "\n请选择微调准备操作:\n"
-            "  1) 扫描目录并核验所有 20D 块锚定 LeRobot v3 数据集元数据契约\n"
-            "  2) 查看单个数据集的 20D 状态/块锚定动作分位数统计详情\n"
-            "  3) 对比跨本体域适应 (domain_adapt) 三档预设超参\n"
-            "  4) 运行零 GPU 端到端预检 (run_dry_run_check: 连乘 + 20D Processor 往返)\n"
-            "  5) 交互式生成标准 train_pi05.py 微调启动命令\n"
-            "  6) 运行离线确定性自检\n"
+            "\n请选择训练准备操作:\n"
+            "  1) 扫描目录，检查有哪些可用的训练集\n"
+            "  2) 查看单个训练集的数据范围和统计详情\n"
+            "  3) 对比 3 套跨设备图像/状态增强方案\n"
+            "  4) 开训前零显卡预检（检查数据读取和 50 步动作拼接是否正确）\n"
+            "  5) 按步骤生成标准训练启动命令\n"
+            "  6) 运行离线自检\n"
             "  0) 退出 (0 / q)"
         )
         try:

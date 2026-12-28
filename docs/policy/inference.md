@@ -68,6 +68,10 @@ y_point_m: [Yx, Yy, Yz]
 `ROBOT_TABLE` 应指向客户端所在机器的实测文件。用工作站启动脚本时，`bash scripts/launch_real_rollout.sh dry --table-calibration "$ROBOT_TABLE"` 中的路径在 310 端读取。
 
 ```bash
+# 0. 工作站离线交互联调与配置/通信自检（可通过统一工具箱 policy 分类入口直达）
+/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py policy
+/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py inference --self-check
+
 # 1. 机载最小运行时同步（12 类白名单模块 + 退役路径定点清理 + 部署清单核验）
 bash scripts/sync_to_310.sh --dry-run
 bash scripts/sync_to_310.sh

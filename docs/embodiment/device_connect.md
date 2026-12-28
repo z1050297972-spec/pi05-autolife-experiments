@@ -16,6 +16,8 @@ L1 设备通信与原厂消息线缆协议独立模块（工作站位于 `embodi
 ## 验证
 
 ```bash
-bash scripts/run_tests.sh device_connect
+python scripts/cli.py embodiment                         # 通过 embodiment 分类聚合菜单启动
+python scripts/cli.py device_connect --self-check        # 透传参数直达本模块交互诊断工具
 python embodiment/device_connect/interactive_cli.py --self-check
+bash scripts/run_tests.sh device_connect
 ```

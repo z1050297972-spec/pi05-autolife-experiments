@@ -73,11 +73,11 @@ def format_banner(cfg: VirtualCameraConfig) -> str:
     return "\n".join(
         [
             "=" * 86,
-            "  Virtual Camera 三路统一虚拟相机层交互式验算与重投影工具",
+            "  三路相机对齐与投影换算工具（检查画面视野和坐标对应关系）",
             f"  当前配置文件   : {cfg.source_path}",
-            f"  激活外参预设   : pika={cfg.pika_extrinsic_preset} | autolife_real={cfg.autolife_real_extrinsic_preset} | model={cfg.autolife_model_extrinsic_preset}",
-            f"  指尖参考点 E*  : {cfg.gripper_reference} | 虚拟画幅: {vc.width}x{vc.height} | 头摄模式: {vc.head_rectify_mode}",
-            f"  腕摄工作平面   : depth={vc.wrist_working_depth_m:.3f} m | C* 掌心偏移={vc.canonical_palm_camera_in_e_star_m.tolist()} m",
+            f"  当前外参方案   : pika={cfg.pika_extrinsic_preset} | 真机={cfg.autolife_real_extrinsic_preset} | 仿真={cfg.autolife_model_extrinsic_preset}",
+            f"  指尖参考点     : {cfg.gripper_reference} | 输出画幅: {vc.width}x{vc.height} | 头摄校正: {vc.head_rectify_mode}",
+            f"  腕摄对焦距离   : depth={vc.wrist_working_depth_m:.3f} m | 掌心偏移={vc.canonical_palm_camera_in_e_star_m.tolist()} m",
             "=" * 86,
         ]
     )
@@ -216,13 +216,13 @@ def run_interactive_session(
 
     while True:
         output_fn(
-            "\n请选择虚拟相机操作:\n"
-            "  1) 查看三端 (pika / autolife_real / autolife_model) 9 路 K* 与有效视野覆盖率表\n"
-            "  2) 虚拟像素 (u*, v*) -> 原始物理畸变图像坐标 (u_raw, v_raw) 逆映射验算\n"
-            "  3) 3D 点 (C* 或腕摄 E* 坐标系) -> 虚拟针孔像素重投影验算\n"
-            "  4) 光学系 (elevation, yaw, roll) <-> FLU 旋转换算 & Pika 头摄重力横滚模拟\n"
-            "  5) 切换 / 热重载 virtual_camera 配置文件\n"
-            "  6) 运行离线确定性自检\n"
+            "\n请选择相机检查操作:\n"
+            "  1) 查看三套配置（Pika / 真机 / 仿真）各路相机的视野覆盖情况\n"
+            "  2) 已知对齐后画面上的像素点，反查它在原始画面里的位置\n"
+            "  3) 输入空间三维坐标，计算它落在相机画面里的像素位置\n"
+            "  4) 相机视角角度换算，以及头摄画面水平校正模拟\n"
+            "  5) 切换或重新加载相机配置文件\n"
+            "  6) 运行离线自检\n"
             "  0) 退出 (0 / q)"
         )
         try:
@@ -241,7 +241,7 @@ def run_interactive_session(
                 prof, slot = _select_profile_and_slot(input_fn)
                 view = build_virtual_camera_view(cfg, prof, slot)
                 default_uv = f"{view.width / 2.0:.1f} {view.height / 2.0:.1f}"
-                raw_uv_in = input_fn(f"输入虚拟像素 u* v* [默认中心 {default_uv}]: ").strip() or default_uv
+                raw_uv_in = input_fn(f"输入对齐后画面像素坐标 u v [默认画面中心 {default_uv}]: ").strip() or default_uv
                 u_v, v_v = _parse_floats(raw_uv_in, 2)
                 mapped = view.virtual_uv_to_raw_uv(np.array([[u_v, v_v]], dtype=np.float64))[0]
                 in_b = (
@@ -259,7 +259,7 @@ def run_interactive_session(
                 frame_sel = "c"
                 if slot != "head":
                     frame_sel = (
-                        input_fn("输入点所属坐标系 (c=C*虚拟光心系, e=E*规范指尖系) [默认 c]: ").strip().lower() or "c"
+                        input_fn("输入点使用哪个坐标系 (c=相机光心系, e=夹爪指尖系) [默认 c]: ").strip().lower() or "c"
                     )
                     if frame_sel not in ("c", "e"):
                         raise ValueError(f"不支持的坐标系 {frame_sel!r}，请输入 'c' 或 'e'。")
@@ -279,7 +279,7 @@ def run_interactive_session(
                     f"  [{prof}/{slot}] 虚拟像素=({uv[0]:.2f}, {uv[1]:.2f}) | 对应原始畸变像素=({raw[0]:.2f}, {raw[1]:.2f})"
                 )
             elif choice == "4":
-                ang_in = input_fn("输入光学角 elevation yaw roll (deg) [默认 20.0 0.0 -8.0]: ").strip() or "20.0 0.0 -8.0"
+                ang_in = input_fn("输入相机视角 俯仰 偏航 横滚（度）[默认 20.0 0.0 -8.0]: ").strip() or "20.0 0.0 -8.0"
                 el, yw, rl = _parse_floats(ang_in, 3)
                 R = optical_angles_to_rotmat(el, yw, rl)
                 rec = rotmat_to_optical_angles_deg(R)

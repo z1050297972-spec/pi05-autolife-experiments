@@ -72,9 +72,9 @@ def format_banner() -> str:
     return "\n".join(
         [
             "=" * 84,
-            "  Spatial Calibration 三维球窝 Pivot 与 Park-Martin AX=XB 交互标定终端",
+            "  空间与手眼标定工具（测夹爪指尖偏移 / 核对相机与定位器方向）",
             f"  Pika 实时位姿话题 : {dict(PIKA_LIVE_POSE_TOPICS)}",
-            f"  E* 参考点回退表   : {refs_desc}",
+            f"  指尖参考点距离    : {refs_desc}",
             "=" * 84,
         ]
     )
@@ -229,13 +229,13 @@ def _solve_offline_pivot_flow(input_fn: InputFn, output_fn: OutputFn) -> None:
 
 
 def _solve_axxb_flow(input_fn: InputFn, output_fn: OutputFn) -> None:
-    mode = input_fn("数据源: 1=两组同步位姿目录 (mount / optical), 2=带噪双轴合成基准 [默认 2]: ").strip() or "2"
+    mode = input_fn("选择数据来源：1=两组已录好的位姿文件夹，2=离线模拟数据 [默认 2]: ").strip() or "2"
     if mode == "2":
         rep, err = run_synthetic_axxb_benchmark()
         output_fn(format_axxb_summary(rep, err))
         return
-    dir_a = _clean_path(input_fn("请输入安装座系 A 位姿目录路径: "))
-    dir_b = _clean_path(input_fn("请输入光学相机系 B 位姿目录路径: "))
+    dir_a = _clean_path(input_fn("请输入定位器位姿文件夹路径: "))
+    dir_b = _clean_path(input_fn("请输入相机位姿文件夹路径: "))
     if not dir_a or not dir_b:
         output_fn("目录路径不完整，已取消。")
         return
@@ -254,12 +254,12 @@ def run_interactive_session(
     output_fn(format_banner())
     while True:
         output_fn(
-            "\n请选择标定操作:\n"
-            "  1) 查看 Pika 标称固件外参与 E* 三参考点回退参数表\n"
-            "  2) 离线 3D 球窝 Pivot 定点旋转标定 (支持时间戳位姿目录 / 捕捉 JSON)\n"
-            "  3) 实时 ROS 2 订阅 Pika 位姿流并执行 Pivot 标定\n"
-            "  4) Park-Martin AX=XB 手眼旋转标定与 24 轴置换唯一性审计\n"
-            "  5) 运行 Pivot + AX=XB 离线合成抗噪自检\n"
+            "\n请选择要做的标定检查:\n"
+            "  1) 查看 Pika 出厂默认外参和指尖参考点距离表\n"
+            "  2) 用已录好的位姿文件测指尖偏移（支持位姿文件夹或标定 JSON）\n"
+            "  3) 实时连 Pika 手柄采集位姿并测指尖偏移（通过 ROS 2）\n"
+            "  4) 核对相机与定位器的朝向是否一致（AX=XB 旋转标定）\n"
+            "  5) 运行离线模拟自检（验证标定算法精度）\n"
             "  0) 退出 (0 / q)"
         )
         try:
@@ -279,9 +279,9 @@ def run_interactive_session(
             elif choice == "3":
                 from device_connect import capture_live_pika_poses
 
-                side = validate_side(input_fn("标定手臂 (left / right) [默认 left]: ").strip().lower() or "left")
-                dur = as_finite_float(float(input_fn("采集时长 (秒) [默认 15.0]: ").strip() or "15.0"), "duration")
-                cd = as_finite_int(int(input_fn("准备倒计时 (秒) [默认 3]: ").strip() or "3"), "countdown", min_val=0)
+                side = validate_side(input_fn("选择要标定的手臂 (left=左 / right=右) [默认 left]: ").strip().lower() or "left")
+                dur = as_finite_float(float(input_fn("录制采集时长（秒）[默认 15.0]: ").strip() or "15.0"), "duration")
+                cd = as_finite_int(int(input_fn("开始前倒计时（秒）[默认 3]: ").strip() or "3"), "countdown", min_val=0)
                 ts, pos, rot, _ = capture_live_pika_poses(duration_sec=dur, side=side, countdown_sec=cd)
                 res = solve_pika_pivot(ts, pos, rot, side=side, pivot_point="distal_tip", target_reference="pad_bbox_center")
                 output_fn(format_pivot_summary(res))

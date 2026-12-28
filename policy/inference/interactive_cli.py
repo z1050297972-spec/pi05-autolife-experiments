@@ -99,11 +99,11 @@ def format_banner() -> str:
     return "\n".join(
         [
             "=" * 86,
-            "  Inference C2 双端推理协议、配置对账与连通性交互诊断工具 (工作站离线)",
-            f"  协议版本 / 图像规格 : {PROTOCOL_VERSION} | 3x({IMAGE_HEIGHT}x{IMAGE_WIDTH}x{IMAGE_CHANNELS}) uint8 | 编码={list(VALID_IMAGE_ENCODINGS)}",
-            f"  工作站默认配置      : {DEFAULT_WORKSTATION_CONFIG_PATH}",
-            f"  AutoLife 310 配置   : {DEFAULT_ROBOT_CONFIG_PATH}",
-            f"  鉴权环境变量        : {DEFAULT_TOKEN_ENV} (已设置={bool(os.environ.get(DEFAULT_TOKEN_ENV))})",
+            "  双端推理联调工具（离线，检查配置、测通信、生成启动命令）",
+            f"  通信协议与画面    : {PROTOCOL_VERSION} | 3路 {IMAGE_HEIGHT}x{IMAGE_WIDTH} RGB | 编码={list(VALID_IMAGE_ENCODINGS)}",
+            f"  工作站配置文件    : {DEFAULT_WORKSTATION_CONFIG_PATH}",
+            f"  机器人配置文件    : {DEFAULT_ROBOT_CONFIG_PATH}",
+            f"  通信令牌环境变量  : {DEFAULT_TOKEN_ENV} (已设置={bool(os.environ.get(DEFAULT_TOKEN_ENV))})",
             "=" * 86,
         ]
     )
@@ -299,13 +299,13 @@ def run_interactive_session(
     output_fn(format_banner())
     while True:
         output_fn(
-            "\n请选择双端推理诊断操作:\n"
-            "  1) 核验工作站与 AutoLife 310 双端 YAML 超参配置契约\n"
-            "  2) 静态审计本地 Checkpoint 权重、处理器与 autolife_deploy_meta.json\n"
-            "  3) 运行 C2 二进制协议帧编解码 + MockPI05Engine 本地零网络往返压测\n"
-            "  4) 在线探测工作站推理服务端 (/health 健康检查与可选单帧 /infer RTT 测量)\n"
-            "  5) 生成双端启动命令 (工作站 Server + 310 Client dry_run / step_confirm / closed_loop_safe)\n"
-            "  6) 运行离线确定性自检\n"
+            "\n请选择推理联调操作:\n"
+            "  1) 检查工作站和机器人两端的配置文件有没有问题\n"
+            "  2) 检查本地模型权重目录是否完整、配置是否匹配\n"
+            "  3) 离线测试通信打包和模拟推理速度（无需连网或显卡）\n"
+            "  4) 测试连接已启动的工作站推理服务（查状态并可测一次延迟）\n"
+            "  5) 生成工作站服务端和机器人客户端的启动命令\n"
+            "  6) 运行离线自检\n"
             "  0) 退出 (0 / q)"
         )
         try:
@@ -327,7 +327,7 @@ def run_interactive_session(
                 target = Path(ckpt_in) if ckpt_in else Path(DEFAULT_PI05_BASE_CHECKPOINT)
                 output_fn(inspect_checkpoint_dir(target))
             elif choice == "3":
-                enc_in = input_fn("选择图像编码 (1=raw_rgb224, 2=jpeg_q90) [默认 1]: ").strip() or "1"
+                enc_in = input_fn("选择图片传输方式：1=原图无压缩 (raw_rgb224)，2=JPEG 压缩 (jpeg_q90) [默认 1]: ").strip() or "1"
                 enc: ImageEncoding = "jpeg_q90" if enc_in in ("2", "jpeg_q90") else "raw_rgb224"
                 res = run_c2_mock_roundtrip_benchmark(enc)
                 output_fn(
@@ -350,7 +350,7 @@ def run_interactive_session(
                         f"chunk=({h.chunk_size}, {h.action_dim}) | semantics={h.action_semantics} | "
                         f"norm_stats={h.has_norm_stats} | state_fmt={h.expected_state_format}"
                     )
-                    do_inf = input_fn("是否发送 1 帧合成观测测量 /infer 端到端 RTT？[y/N]: ").strip().lower()
+                    do_inf = input_fn("是否发一帧测试图片，测一下推理往返延迟？[y/N]: ").strip().lower()
                     if do_inf in ("y", "yes"):
                         imgs = {
                             cam: np.zeros((IMAGE_HEIGHT, IMAGE_WIDTH, IMAGE_CHANNELS), dtype=np.uint8)
@@ -378,7 +378,7 @@ def run_interactive_session(
             elif choice == "5":
                 ckpt_in = _clean_path(input_fn("工作站 Checkpoint 路径 [回车使用 config/workstation_pi05.yaml 默认值]: "))
                 mode_raw = (
-                    input_fn("310 客户端安全模式 (1/dry_run, 2/step_confirm, 3/closed_loop_safe) [默认 dry_run]: ")
+                    input_fn("机器人运行模式：1=干跑不动真机 (dry_run)，2=单步确认 (step_confirm)，3=闭环安全运行 (closed_loop_safe) [默认 dry_run]: ")
                     .strip()
                     .lower()
                     or "dry_run"

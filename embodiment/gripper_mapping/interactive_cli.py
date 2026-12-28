@@ -104,9 +104,9 @@ def format_banner(cfg: GripperMappingConfig, gm: UnifiedGripperMapper) -> str:
     return "\n".join(
         [
             "=" * 86,
-            "  Gripper Mapping 1:1 物理开度交互式验算与离线自检工具",
+            "  夹爪宽度核对与换算工具（Pika 与机器人按真实毫米 1:1 对齐）",
             f"  当前标定文件 : {cfg.source_path}",
-            "  映射策略     : 1:1 真实物理距离对齐 (单位: m, 跨本体零 [0, 1] 比例缩放)",
+            "  对齐原则     : 全程按真实开口距离（米/毫米）直接对应，不做比例拉伸",
             f"  Pika 量程    : {pika.min_open_m:.4f} ~ {pika.max_open_m:.4f} m ({pika.min_open_mm:.1f} ~ {pika.max_open_mm:.1f} mm)",
             (
                 f"  AutoLife 310 : {al.min_open_m:.4f} ~ {al.max_open_m:.4f} m ({al.min_open_mm:.1f} ~ {al.max_open_mm:.1f} mm) | "
@@ -1138,13 +1138,13 @@ def run_interactive_session(
     while True:
         out_fn(
             "\n请选择操作:\n"
-            "  [1] 查看 4 点标定分段斜率、5 个可心算黄金锚点表（含旧比例映射偏差对比）& 全量程速查表\n"
-            "  [2] 交互式双向换算器（Pika/Policy 开度 mm/m ↔ AutoLife 电机角 deg ↔ C1 gripper_01）\n"
-            "  [3] 三段式全链路流转模拟（Pika 落盘 -> AutoLife 观测编码 -> C1 步长限幅多步下发）\n"
-            "  [4] 一键运行离线 7 项确定性自检（单调性 / 黄金锚点 / float32 ULP / 过冲容差 / C1 & 310 真机快照）\n"
-            "  [5] 本地数据集夹爪通道抽检（支持 Pika 原始数据 / LeRobot v3 Parquet / 自动识别旧 [0,1] 产物）\n"
-            "  [6] 重新加载或切换夹爪标定配置文件（YAML / JSON）\n"
-            "  [7] 实机联动随动对账测试（工作站 Pika 传感器 -> SSH -> AutoLife 310 + 10s 快捷键锁存 + 卡尺误差）\n"
+            "  [1] 查看夹爪标定对照表和 5 个常用核对点（对比新旧换算差异）\n"
+            "  [2] 手动换算夹爪宽度（开口毫米 ↔ 机器人电机角度 ↔ 内部开合比）\n"
+            "  [3] 模拟夹爪从示教到真机执行的完整过程（查看步长限速效果）\n"
+            "  [4] 一键运行 7 项离线自检\n"
+            "  [5] 抽检本地数据集里的夹爪数值（自动识别新旧格式）\n"
+            "  [6] 切换或重新加载夹爪标定配置文件\n"
+            "  [7] 真机联动对账测试（用 Pika 实测控制机器人夹爪，核对卡尺误差）\n"
             "  [0] 退出"
         )
         act = in_fn("请输入选项编号: ").strip().lower()

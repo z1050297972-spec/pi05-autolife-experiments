@@ -91,11 +91,11 @@ def format_banner(cfg: SafetyConfig, estopped: bool, estop_reason: str | None) -
     return "\n".join(
         [
             "=" * 86,
-            "  Robot Safety 四重安全围栏与三道运动熔断交互式沙盒 (工作站离线)",
-            f"  执行模式 / 激活臂 : mode={cfg.mode.value} | active_arms={cfg.active_arms} | E-Stop={estop_tag}",
-            f"  单步限幅阈值      : 平移 <= {cfg.max_step_m * 1000.0:.1f} mm | 旋转 <= {cfg.max_rot_deg:.1f}° | 夹爪步长 <= {cfg.max_gripper_step_01:.2f}",
-            f"  安全工作空间 (m)  : min={list(cfg.ws_min_m)} .. max={list(cfg.ws_max_m)} (指尖间距 >= {cfg.min_bimanual_tip_sep_m * 1000.0:.0f} mm)",
-            f"  三道实测物理熔断  : 线速 <= {cfg.max_measured_eef_vel_mps:.2f} m/s | 角速 <= {cfg.max_measured_eef_rot_vel_dps:.0f}°/s | 关节跳变 <= {cfg.max_measured_joint_step_deg:.1f}°",
+            "  安全保护离线演练沙盒（只做模拟计算，不会驱动真机）",
+            f"  当前模式与手臂    : mode={cfg.mode.value} | active_arms={cfg.active_arms} | 急停状态={estop_tag}",
+            f"  单步移动上限      : 平移 <= {cfg.max_step_m * 1000.0:.1f} mm | 旋转 <= {cfg.max_rot_deg:.1f}° | 夹爪步长 <= {cfg.max_gripper_step_01:.2f}",
+            f"  活动空间范围 (m)  : min={list(cfg.ws_min_m)} .. max={list(cfg.ws_max_m)} (双指尖间距 >= {cfg.min_bimanual_tip_sep_m * 1000.0:.0f} mm)",
+            f"  实测异常急停阈值  : 线速 <= {cfg.max_measured_eef_vel_mps:.2f} m/s | 角速 <= {cfg.max_measured_eef_rot_vel_dps:.0f}°/s | 关节跳变 <= {cfg.max_measured_joint_step_deg:.1f}°",
             "=" * 86,
         ]
     )
@@ -232,13 +232,13 @@ def run_interactive_session(
         output_fn(format_banner(cfg, executor.is_estopped, executor.estop_reason))
         while True:
             output_fn(
-                "\n请选择安全围栏调试操作:\n"
-                "  1) 查看当前 SafetyConfig 四重硬性边界与三道熔断阈值详情\n"
-                "  2) 单步手腕 delta_poses 注入试算 (测试超步长等比缩步 / SLERP / 工作空间钳制)\n"
-                "  3) canonical_e_star_20d 单步指尖增量试算 (测试杠杆臂耦合与夹爪物理米映射)\n"
-                "  4) 故障注入与急停复位演练 (NaN 拒收 / 触发 E-Stop / 口令复位)\n"
-                "  5) 切换激活手臂 (right / left / both) 或加载 310 实机快照重置初姿\n"
-                "  6) 运行 7 项离线安全与运动熔断全量自检\n"
+                "\n请选择安全演练操作:\n"
+                "  1) 查看当前全部安全限制和急停熔断阈值\n"
+                "  2) 模拟发一步手腕移动，测试超速限幅和活动范围保护\n"
+                "  3) 模拟发一步指尖动作，测试手腕联动和夹爪宽度换算\n"
+                "  4) 演练异常拦截与急停复位（喂入非法值 / 手动触发急停 / 口令解除）\n"
+                "  5) 切换测试手臂（右臂 / 左臂 / 双臂）或改用真机快照当初始姿势\n"
+                "  6) 运行 7 项离线安全自检\n"
                 "  0) 退出 (0 / q)"
             )
             try:
@@ -257,7 +257,7 @@ def run_interactive_session(
                     side = active_arms[0]
                     raw_in = (
                         input_fn(
-                            f"输入 {side} 腕部增量 dx dy dz(m) rx ry rz(deg) target_g01 [默认超限测试 0.04 0.0 0.0 0 0 15 0.2]: "
+                            f"输入 {side} 手腕单步移动 dx dy dz(米) rx ry rz(度) 夹爪开合比(0~1) [默认超限测试 0.04 0.0 0.0 0 0 15 0.2]: "
                         ).strip()
                         or "0.04 0.0 0.0 0 0 15 0.2"
                     )
@@ -272,7 +272,7 @@ def run_interactive_session(
                 elif choice == "3":
                     raw_in = (
                         input_fn(
-                            "输入指尖局部 E* 增量 dx dy dz(m) roll pitch yaw(deg) gripper_m [默认 0.010 0.0 0.0 0 0 2 0.045]: "
+                            "输入指尖单步动作 dx dy dz(米) roll pitch yaw(度) 夹爪宽度(米) [默认 0.010 0.0 0.0 0 0 2 0.045]: "
                         ).strip()
                         or "0.010 0.0 0.0 0 0 2 0.045"
                     )
@@ -300,7 +300,7 @@ def run_interactive_session(
                     _advance_obs_on_accept(cur_obs, active_arms, res)
                 elif choice == "4":
                     sub = (
-                        input_fn("选择演练: 1=注入 NaN 位移, 2=手动触发 E-Stop, 3=输入口令复位 E-Stop [默认 1]: ").strip()
+                        input_fn("选择演练：1=输入异常数值(NaN)测拦截，2=手动触发急停，3=输入口令解除急停 [默认 1]: ").strip()
                         or "1"
                     )
                     cur_obs = _refresh_obs(cur_obs)

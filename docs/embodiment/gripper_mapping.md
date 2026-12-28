@@ -61,6 +61,8 @@ c1_g01 = gm.opening_m_to_autolife_c1_01(0.045)           # -> 0.5
 ```
 
 ```bash
-bash scripts/run_tests.sh gripper_mapping
+python scripts/cli.py embodiment                                    # 通过 embodiment 分类聚合菜单启动
+python scripts/cli.py gripper_mapping --self-check --show-table     # 透传参数直达本模块
 python embodiment/gripper_mapping/interactive_cli.py --self-check --show-table
+bash scripts/run_tests.sh gripper_mapping
 ```

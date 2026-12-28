@@ -95,10 +95,10 @@ def format_banner() -> str:
     return "\n".join(
         [
             "=" * 84,
-            "  Device Connect 硬件链路与原厂协议交互式诊断工具 (工作站离线)",
-            f"  Pika 串口规格 : {PIKA_SERIAL_BAUD} 8N1 | 编码器量程 0.00 ~ {PIKA_MAX_ENCODER_RAD:.2f} rad | 话题 {dict(PIKA_LIVE_POSE_TOPICS)}",
-            f"  AutoLife 310  : 默认主机 {DEFAULT_ROBOT_HOST} | 远端目录 {DEFAULT_ROBOT_DIR}",
-            f"  ROS 2 节点后缀: 默认 {DEFAULT_NODE_ID} | 夹爪电机量程 {FACTORY_GRIPPER_MIN_MOTOR_DEG:.0f}° ~ {FACTORY_GRIPPER_MAX_MOTOR_DEG:.0f}°",
+            "  设备连接检查工具（离线，排查 Pika 手柄与机器人通信）",
+            f"  Pika 手柄参数  : 串口 {PIKA_SERIAL_BAUD} | 编码器范围 0.00 ~ {PIKA_MAX_ENCODER_RAD:.2f} rad",
+            f"  机器人默认地址 : {DEFAULT_ROBOT_HOST} | 机载目录 {DEFAULT_ROBOT_DIR}",
+            f"  ROS 2 节点后缀 : 默认 {DEFAULT_NODE_ID} | 夹爪电机范围 {FACTORY_GRIPPER_MIN_MOTOR_DEG:.0f}° ~ {FACTORY_GRIPPER_MAX_MOTOR_DEG:.0f}°",
             "=" * 84,
         ]
     )
@@ -310,13 +310,13 @@ def run_interactive_session(
     output_fn(format_banner())
     while True:
         output_fn(
-            "\n请选择诊断操作:\n"
-            "  1) 探测本地 Pika Studio 软链绑定与串口/容器占口状态\n"
-            "  2) Pika 编码器弧度 / 串口 JSON 帧 -> 四连杆物理开度换算\n"
-            "  3) AutoLife 310 ROS 2 话题命名与实机 EEF/Joints 快照解析\n"
-            "  4) AutoLife 310 远端 SSH 三步连接预检 (支持真机 / Mock 演练)\n"
-            "  5) Pika 双爪实时读数单次采样 (自动串口 / Docker ROS / Mock)\n"
-            "  6) 运行 5 项离线确定性自检\n"
+            "\n请选择要检查的项目:\n"
+            "  1) 检查本机 Pika 手柄串口是否插好、有没有被程序占用\n"
+            "  2) 把 Pika 夹爪编码器读数（或串口 JSON）换算成开口宽度\n"
+            "  3) 查看机器人 ROS 2 话题名称，并读取本地保存的真机快照\n"
+            "  4) 测试能否连上 AutoLife 310 机器人（支持真机检查或离线模拟）\n"
+            "  5) 读取一次 Pika 左右夹爪当前开口（支持真机或离线模拟）\n"
+            "  6) 运行 5 项离线自检\n"
             "  0) 退出 (0 / q)"
         )
         try:
@@ -330,10 +330,10 @@ def run_interactive_session(
             return 0
         try:
             if choice == "1":
-                ans = input_fn("是否执行 docker/fuser 实时占口进程检测？[Y/n]: ").strip().lower()
+                ans = input_fn("是否顺便检查串口有没有被 Docker 或其他程序占用？[Y/n]: ").strip().lower()
                 output_fn(format_pika_binding_report(check_holders=(ans not in ("n", "no"))))
             elif choice == "2":
-                raw = input_fn(f"请输入编码器弧度 (0~{PIKA_MAX_ENCODER_RAD:.2f}) 或串口 JSON 帧: ").strip()
+                raw = input_fn(f"请输入编码器弧度 (0~{PIKA_MAX_ENCODER_RAD:.2f}) 或粘贴串口 JSON: ").strip()
                 if not raw:
                     output_fn("输入为空，已跳过。")
                     continue
@@ -372,8 +372,8 @@ def run_interactive_session(
                 except Exception as exc:
                     output_fn(f"  快照解析失败: {exc}")
             elif choice == "4":
-                host_in = input_fn(f"目标机器人 user@host [回车默认 {DEFAULT_ROBOT_HOST}]: ").strip() or DEFAULT_ROBOT_HOST
-                mode_in = input_fn("执行模式: 1=真机 Ping/SSH/ROS 探测, 2=离线 Mock 预演 [默认 2]: ").strip() or "2"
+                host_in = input_fn(f"机器人 SSH 地址 [回车默认 {DEFAULT_ROBOT_HOST}]: ").strip() or DEFAULT_ROBOT_HOST
+                mode_in = input_fn("测试方式：1=连接真机实测，2=离线模拟演练 [默认 2]: ").strip() or "2"
                 try:
                     runner = subprocess.run if mode_in == "1" else _mock_preflight_runner
                     ok, steps, _ = run_autolife_preflight(
@@ -386,7 +386,7 @@ def run_interactive_session(
                 except Exception as exc:
                     output_fn(f"  预检失败: {exc}")
             elif choice == "5":
-                use_mock = input_fn("采样源: 1=真实硬件自动选择(串口/容器ROS), 2=离线 Mock [默认 2]: ").strip() or "2"
+                use_mock = input_fn("读取来源：1=真实 Pika 硬件，2=离线模拟数据 [默认 2]: ").strip() or "2"
                 try:
                     if use_mock == "1":
                         reader, mode, note = open_best_pika_reader(("left", "right"))

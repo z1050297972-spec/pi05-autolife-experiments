@@ -143,10 +143,27 @@
 
 ---
 
-## 五、推荐阅读路线与顶层专题文档
+## 五、统一交互终端、推荐阅读路线与顶层专题文档
+
+### 统一交互工具箱（[`scripts/cli.py`](../scripts/cli.py)）
+
+工具箱按四大分类提供 10 个交互工具，自动注入 `PYTHONPATH` 并默认开启离线保护。总菜单依次选择 4、3，可进入[单条录制轨迹回放](../robot_ops/verification/trajectory_replay/README.md)。
+
+```bash
+python scripts/cli.py                          # 打开四大分类总菜单
+python scripts/cli.py core                     # 进入「空间标定与方向校准」菜单
+python scripts/cli.py embodiment               # 进入「硬件连接与设备校准」菜单
+python scripts/cli.py policy                   # 进入「数据整理、训练与推理」菜单
+python scripts/cli.py robot_ops                # 进入「真机安全与离线验算」菜单
+python scripts/cli.py trajectory_replay        # 输入数据集目录，列出并回放一个 episode
+python scripts/cli.py --list                   # 查看全部分类和工具说明
+python scripts/cli.py --self-check             # 一键运行全仓离线自检并输出汇总表
+python scripts/cli.py <工具名> [原模块参数...]   # 直达单个工具并透传参数（如 gripper_mapping --show-table）
+```
 
 ### 按角色推荐阅读顺序
 
+- **新手先上手工具箱**：直接运行 `python scripts/cli.py`（或按分类运行 `python scripts/cli.py embodiment` / `policy` / `robot_ops` / `core`）
 - **快速理解整体链路**：根目录 [`README.md`](../README.md) → 本文档 → [`policy/policy_contract.md`](policy/policy_contract.md) → [`robot_ops/verification.md`](robot_ops/verification.md)
 - **数据采集与微调训练**：[`init_pose_capture.md`](init_pose_capture.md) → [`policy/data_pipeline.md`](policy/data_pipeline.md) → [`policy/train.md`](policy/train.md)
 - **硬件标定与跨本体对齐**：[`embodiment/embodiment_specs.md`](embodiment/embodiment_specs.md) → [`core/spatial_calibration.md`](core/spatial_calibration.md) → [`embodiment/virtual_camera.md`](embodiment/virtual_camera.md) → [`embodiment/gripper_mapping.md`](embodiment/gripper_mapping.md)

@@ -1,0 +1,50 @@
+# AutoLife 单条轨迹回放
+
+从桌面系 LeRobot v3 数据集中选一条，按帧回放录制动作。只运行工作站 CPU 上的 URDF 仿真和安全检查。无需训练统计、策略权重或 GPU，不连接真机。
+
+## 使用
+
+在仓库根目录运行 `python scripts/cli.py`，依次选 **4 真机安全与离线验算 → 3 单条轨迹回放（离线）**。也可用下面的短命令。输入数据集目录后，程序会核对 episode 总数，列出导出编号、帧数和录制来源。输入一个从 0 开始的编号即可回放，输入 `q` 返回。
+
+```bash
+python scripts/cli.py trajectory_replay
+```
+
+统一入口会在显示总菜单、`robot_ops` 菜单或启动回放前检查 Python 依赖。当前环境缺少 `pyarrow` 或视频所需的 `av` 时，会尝试用 `~/miniconda3/envs/lerobot/bin/python` 重新启动一次。可用 `PYTHON_BIN` 指定其他解释器路径。不会安装包或更改终端的 Conda 环境。
+
+也可先列目录，再直接选择一条。下例中的 71 是第 72 条。
+
+```bash
+python scripts/cli.py trajectory_replay --dataset "$DATASET" --list
+python scripts/cli.py robot_ops trajectory_replay \
+  --dataset "$DATASET" --episode 71 \
+  --init-pose-json "$INIT" --table-calibration "$TABLE"
+```
+
+- `--init-pose-json` 指向双爪全开的固定起手文件。没有对应的本机配置时使用仓库默认快照。起手不随选中的片段改变。
+- `--table-calibration` 指向 AutoLife 的桌面标定。与起手内嵌变换或采集布局指纹冲突时拒绝回放。起手缺内嵌变换时标记 `unverified`。未提供标定时不绘制桌面，不计算相对于采集的绝对误差。
+- `--hz` 设定仿真和输出视频的频率，默认读取机器人配置。每步对应一帧，不重新采样。30 Hz 录制按 10 Hz 回放时，播放时长是录制时长的三倍。
+- `--no-video` 只保存数值结果，不解码相机视频。渲染需要 C++17 编译器、Pillow、Noto Sans CJK 字体及支持 libx264 的 PyAV。
+- `--out-dir` 指定新目录。默认写入 `artifacts/verification/trajectory_replay/ep编号_时间戳/`，不覆盖已有文件。
+
+## 本机工位（可选）
+
+本机可在 `~/.config/pi05_rollout/trajectory_replay.json` 中填写 `dataset`、`init_pose_json`、`table_calibration` 三个绝对路径，并可用 `output_root` 指定回放输出父目录。已有本机配置时，交互界面在数据集提示处按回车即可使用该目录，也可以直接运行 `python scripts/cli.py trajectory_replay --episode 71`。
+
+只有选中配置对应的数据集时才会自动使用配套的起手、标定和输出目录。显式指定起手或标定任一参数时，程序会跳过本机的整组起手与标定，建议两项一起传入。生成视频后，若当前终端已连接 VS Code 且具备 `code` 命令，程序会尝试打开 MP4。原入口 `python robot_ops/verification/trajectory_replay` 使用相同参数。
+
+## 轨迹含义
+
+桌面系 `observation.state` 是录制的双手 E* 位姿和开度。`action` 是各手局部位姿增量及下一帧的绝对开度。N 帧有 N−1 次转移，最后一行为静止保持。调用 `policy_contract` 将实际转移按顺序组合成安全执行器需要的块内累计增量，最后一块只执行剩余步数。
+
+| 输出 | 内容 |
+| --- | --- |
+| `replay.mp4` | 左侧为 AutoLife 仿真反馈，右侧为同步录制画面，下方为原始桌面系轨迹、高度和开度。 |
+| `report.json` | 回放步数、保护原因、限幅和关节速度。`executed_vs_goal` 对照固定起手展开的理想目标，`executed_vs_recorded` 对照标定后录制的绝对位置。统计范围仅包含有仿真反馈的帧。 |
+| `frames.csv` | 每帧每手一行。录制坐标在桌面系，目标和反馈在基座系，长度单位见列名。 |
+| `trajectory.npz` | 选中片段的原始 20D 状态、动作（含末帧保持行），以及左右 E* 目标和反馈的 4×4 变换序列。 |
+| `init_pose.json` 和可选的 `table_calibration.*` | 本次回放读取的固定起手及桌面标定副本。 |
+
+正常完成返回 0。安全保护触发时报告为 `STOPPED` 并返回 2。视频保留停止时的机器人姿态，录制画面和轨迹继续显示，表格不补写停止后的反馈。仿真使用七轴机械臂运动学、四连杆夹爪和项目安全限制，不模拟真实受力、摩擦或物体接触。
+
+改变 `--hz` 会改变仿真速度和安全检查的时间间隔。极低的仿真频率可能使同一动作块的锚点超过配置的有效期。仅需慢放画面时请调整播放器速度。

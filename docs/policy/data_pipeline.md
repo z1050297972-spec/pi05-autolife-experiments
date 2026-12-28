@@ -52,6 +52,7 @@ L2 工作站离线 Pika 原始多传感器同步体检、π0.5 LeRobot v3.0 导�
 ## 常用命令行
 
 ```bash
+python scripts/cli.py policy          # 通过 policy 分类聚合菜单启动（或 python scripts/cli.py data_pipeline）
 python policy/data_pipeline/interactive_cli.py
 python policy/data_pipeline/raw_sync/filter_cli.py /home/shawn/pika_datasets/test/episode0 --output-plan ./plan.json
 python policy/data_pipeline/umi_strip/strip_cli.py --src <umi_ego_dir> --dst <umi_dir> --video-mode copy --verify

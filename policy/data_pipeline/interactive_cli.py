@@ -642,10 +642,10 @@ def run_interactive_session(
     cfg = load_launcher_config(config_path)
     saved_root = cfg.get("output_root")
     output_fn("=" * 78)
-    output_fn("  Pika Data Pipeline 交互式终端启动工具")
-    output_fn("  支持能力: 原始数据读取展示 | raw_sync 同步体检 | pika raw -> lerobot V3 (π0.5) | umi_strip")
-    output_fn(f"  转换口径: {CONVERSION_FORMAT_LABEL} ({DEFAULT_TARGET_STATE_FORMAT} + {DEFAULT_VIRTUAL_CAMERA_MODE})")
-    output_fn(f"  已保存输出根目录: {saved_root or '未设置（首次转换时由用户手动填写）'}")
+    output_fn("  数据整理与格式转换工具")
+    output_fn("  支持功能: 查看原始录制 | 检查传感器同步 | 导出训练集 | 去掉头摄转纯双腕数据")
+    output_fn(f"  导出格式: {CONVERSION_FORMAT_LABEL} ({DEFAULT_TARGET_STATE_FORMAT} + {DEFAULT_VIRTUAL_CAMERA_MODE})")
+    output_fn(f"  默认导出保存目录: {saved_root or '未设置（首次导出时会提示填写）'}")
     output_fn("=" * 78)
 
     next_initial = initial_input
@@ -672,12 +672,12 @@ def run_interactive_session(
             while True:
                 output_fn(
                     "\n请选择后续操作:\n"
-                    f"  [1] 数据格式转换: {CONVERSION_FORMAT_LABEL} (桌面系 + 虚拟相机，转换后可续接 umi_strip)\n"
-                    "  [2] 运行 raw_sync 原始多传感器同步体检\n"
-                    "  [3] 先运行 raw_sync 体检，再决定是否进行格式转换\n"
-                    "  [4] 查看 / 更改已保存的输出根目录\n"
-                    "  [5] 切换其他数据路径\n"
-                    f"  [6] 设置本批次桌面标定（当前 {table_calibration or '未启用，导出前必填'}）\n"
+                    f"  [1] 导出成训练集（{CONVERSION_FORMAT_LABEL}，导出后可选继续去掉头摄）\n"
+                    "  [2] 检查原始录制质量（帧率、同步、跳变和起止裁剪）\n"
+                    "  [3] 先检查录制质量，再决定是否导出训练集\n"
+                    "  [4] 查看或修改默认的导出保存目录\n"
+                    "  [5] 换一个数据目录\n"
+                    f"  [6] 设置桌面标定文件（当前 {table_calibration or '未启用，导出前必填'}）\n"
                     "  [0] 退出"
                 )
                 act = input_fn("请输入选项编号: ").strip()
@@ -722,9 +722,9 @@ def run_interactive_session(
                 strip_hint = "可无损剥离" if v3_summary.can_umi_strip else f"不可用: {v3_summary.strip_block_reason}"
                 output_fn(
                     "\n请选择后续操作:\n"
-                    f"  [1] 运行 umi_strip: 3 路 umi_ego -> 2 路纯 UMI 无损剥离 ({strip_hint})\n"
-                    "  [2] 查看 / 更改已保存的输出根目录\n"
-                    "  [3] 切换其他数据路径\n"
+                    f"  [1] 去掉头摄画面，无损转成纯双腕训练集 ({strip_hint})\n"
+                    "  [2] 查看或修改默认的导出保存目录\n"
+                    "  [3] 换一个数据目录\n"
                     "  [0] 退出"
                 )
                 act = input_fn("请输入选项编号: ").strip()

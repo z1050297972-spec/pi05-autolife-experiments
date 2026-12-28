@@ -1,0 +1,181 @@
+"""``scripts/cli.py`` 四分类聚合交互终端路由、延迟导入与一键自检测试。"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CLI_PATH = REPO_ROOT / "scripts" / "cli.py"
+
+
+def _load_cli_module():
+    spec = importlib.util.spec_from_file_location("repo_unified_cli", CLI_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["repo_unified_cli"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_registry_covers_four_categories_and_ten_tools() -> None:
+    cli = _load_cli_module()
+    assert tuple(c.key for c in cli.CATEGORIES) == ("core", "embodiment", "policy", "robot_ops")
+    assert len(cli.TOOL_BY_NAME) == 10
+    assert set(cli.TOOL_BY_NAME) == {
+        "spatial_calibration", "device_connect", "virtual_camera", "gripper_mapping",
+        "data_pipeline", "train", "inference", "robot_safety", "verification", "trajectory_replay",
+    }
+    for tool in cli.TOOL_BY_NAME.values():
+        target_py = REPO_ROOT.joinpath(tool.category, *tool.module_path.split(".")).with_suffix(".py")
+        assert target_py.is_file(), f"Missing target CLI file: {target_py}"
+
+
+def test_cli_import_is_lazy_with_zero_heavy_deps() -> None:
+    code = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('hub', {str(CLI_PATH)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['hub'] = mod\n"
+        "spec.loader.exec_module(mod)\n"
+        "heavy = [m for m in ('torch', 'lerobot', 'cv2', 'rerun', 'rclpy') if m in sys.modules]\n"
+        "assert not heavy, f'Unexpected heavy top-level imports: {heavy}'\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+def test_help_list_and_invalid_arguments() -> None:
+    cli = _load_cli_module()
+
+    logs: list[str] = []
+    assert cli.main(["--help"], output_fn=logs.append) == 0
+    assert "python scripts/cli.py" in "\n".join(logs)
+
+    logs.clear()
+    assert cli.main(["--list"], output_fn=logs.append) == 0
+    catalog = "\n".join(logs)
+    for key in ("core", "embodiment", "policy", "robot_ops", "spatial_calibration", "verification"):
+        assert key in catalog
+
+    logs.clear()
+    assert cli.main(["embodiment", "--list"], output_fn=logs.append) == 0
+    emb_text = "\n".join(logs)
+    assert "gripper_mapping" in emb_text and "train" not in emb_text
+
+    logs.clear()
+    assert cli.main(["unknown_category"], output_fn=logs.append) == 2
+
+    logs.clear()
+    assert cli.main(["core", "train"], output_fn=logs.append) == 2
+
+
+def test_root_and_category_interactive_menu_roundtrip() -> None:
+    cli = _load_cli_module()
+    # 总菜单: 输无效项 -> 选 1 (core) -> 选 1 (spatial_calibration) -> 选 5 (离线自检) -> 0 退回 core 菜单 -> b 回总菜单 -> 0 退出
+    answers = iter(["invalid", "1", "1", "5", "0", "b", "0"])
+    logs: list[str] = []
+    rc = cli.main([], input_fn=lambda _prompt: next(answers), output_fn=logs.append)
+    assert rc == 0
+    joined = "\n".join(logs)
+    assert "输入无效" in joined
+    assert "空间与手眼标定" in joined
+    assert "[PASS]" in joined
+
+    # 直接进 robot_ops 分类菜单 -> 选 1 (robot_safety) -> 0 退出子工具 -> 0 退出分类菜单
+    answers2 = iter(["1", "0", "0"])
+    logs2: list[str] = []
+    rc2 = cli.main(["robot_ops"], input_fn=lambda _prompt: next(answers2), output_fn=logs2.append)
+    assert rc2 == 0
+    assert "安全保护离线演练沙盒" in "\n".join(logs2)
+
+
+def test_trajectory_replay_menu_and_command_routes(tmp_path, monkeypatch, capsys) -> None:
+    import json
+
+    from tests.policy.data_pipeline.test_umi_strip import (
+        _make_synthetic_umi_ego_dataset,
+    )
+
+    cli = _load_cli_module()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    data = tmp_path / "dataset"
+    _make_synthetic_umi_ego_dataset(data, ep_lengths=(3, 12))
+    answers = iter(["4", "3", str(data), "q", "b", "0"])
+    logs: list[str] = []
+    assert cli.main([], input_fn=lambda _: next(answers), output_fn=logs.append) == 0
+    assert "共 2 条 episode" in "\n".join(logs)
+    assert "出错" not in "\n".join(logs)
+
+    assert cli.main(["trajectory_replay", "--dataset", str(data), "--list"]) == 0
+    assert "共 2 条 episode" in capsys.readouterr().out
+    local = tmp_path / ".config" / "pi05_rollout" / "trajectory_replay.json"
+    local.parent.mkdir(parents=True)
+    local.write_text(json.dumps({
+        "dataset": str(data), "init_pose_json": "unused.json", "table_calibration": "unused.json",
+    }))
+    assert cli.main(["robot_ops", "trajectory_replay", "--list"]) == 0
+    assert "共 2 条 episode" in capsys.readouterr().out
+    local.write_text(json.dumps({
+        "dataset": str(tmp_path / "other"), "init_pose_json": "unused.json", "table_calibration": "unused.json",
+    }))
+    out = tmp_path / "out"
+    rc = cli.main(["robot_ops", "trajectory_replay", "--dataset", str(data), "--episode", "0",
+                   "--no-video", "--out-dir", str(out)])
+    assert rc == 0
+    assert (out / "trajectory.npz").is_file()
+    assert not (out / "replay.mp4").exists()
+
+
+def test_replay_from_python_without_parquet_dependencies(tmp_path) -> None:
+    import os
+    import venv
+
+    from tests.policy.data_pipeline.test_umi_strip import (
+        _make_synthetic_umi_ego_dataset,
+    )
+
+    data = tmp_path / "dataset"
+    _make_synthetic_umi_ego_dataset(data, ep_lengths=(3, 12))
+    bare = tmp_path / "bare"
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(bare)
+    env = dict(os.environ, HOME=str(tmp_path), PYTHON_BIN=sys.executable, PYTHONPATH="")
+    for args, answers in (
+        ([], f"4\n3\n{data}\nq\nb\n0\n"),
+        (["trajectory_replay", "--dataset", str(data), "--list"], ""),
+        (["robot_ops", "trajectory_replay", "--dataset", str(data), "--list"], ""),
+    ):
+        proc = subprocess.run(
+            [str(bare / "bin/python"), str(CLI_PATH), *args], cwd=tmp_path, env=env,
+            input=answers, capture_output=True, text=True, timeout=20, check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "共 2 条 episode" in proc.stdout, proc.stdout
+        assert "出错" not in proc.stdout
+
+
+def test_category_self_check_and_direct_tool_passthrough() -> None:
+    cli = _load_cli_module()
+
+    logs: list[str] = []
+    assert cli.main(["policy", "--self-check"], output_fn=logs.append) == 0
+    joined = "\n".join(logs)
+    assert "[SKIP]" in joined and "data_pipeline" in joined
+    assert "[PASS]" in joined and "train" in joined and "inference" in joined
+
+    # 支持直接通过工具短名透传参数给子模块 main()
+    assert cli.main(["core", "spatial_calibration", "--self-check"]) == 0
+    assert cli.main(["virtual_camera", "--self-check"]) == 0
+
+
+def test_eof_exits_cleanly() -> None:
+    cli = _load_cli_module()
+
+    def _raise_eof(_prompt: str) -> str:
+        raise EOFError
+
+    logs: list[str] = []
+    assert cli.main([], input_fn=_raise_eof, output_fn=logs.append) == 0
+    assert cli.main(["embodiment"], input_fn=_raise_eof, output_fn=logs.append) == 0

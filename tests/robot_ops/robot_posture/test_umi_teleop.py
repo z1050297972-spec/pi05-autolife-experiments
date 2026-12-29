@@ -126,6 +126,42 @@ def test_live_uses_existing_executor_and_final_release_veto():
         assert len(robot.published_eef_commands) == 2
 
 
+@pytest.mark.parametrize("motion", ["translation", "rotation"])
+def test_live_tolerates_350ms_servo_delay_but_stops_a_blocked_arm(motion):
+    from se3_math import rotvec_to_quat_xyzw
+
+    robot = MockRobotBackend()
+    with UmiSession(robot, live=True) as session:
+        session.tick(hands(), clutch=0)
+        anchor = session.tick(hands(), clutch=1).observation
+        stamp = time.time_ns()
+
+        def follow():
+            nonlocal stamp
+            stamp += 50_000_000
+            packet = hands(stamp=stamp)
+            if motion == "translation":
+                packet["left"]["pos"][0] += 0.014
+            else:
+                packet["left"]["quat"] = rotvec_to_quat_xyzw([np.deg2rad(2), 0, 0])
+            return session.tick(packet, sampled_ns=stamp, clutch=1, permit=lambda: True).step
+
+        assert follow().published
+        for _ in range(7):
+            robot.set_state(anchor)
+            assert follow().published
+
+        # 伺服恢复后清零计数，随后在相同的限幅指令下持续卡死。
+        assert follow().published
+        for _ in range(9):
+            robot.set_state(anchor)
+            assert follow().published
+        robot.set_state(anchor)
+        with pytest.raises(RuntimeError, match=r"Tracking Stall E-Stop \(left\)"):
+            follow()
+        assert len(robot.published_eef_commands) == len(robot.published_gripper_commands) == 18
+
+
 def test_live_requires_fresh_per_frame_permission_and_latches_backend_faults():
     robot = MockRobotBackend()
     with UmiSession(robot, live=True) as session:
@@ -189,6 +225,32 @@ def test_session_rejects_unbounded_catch_up_and_follows_firmware_window():
         session.tick(hands(gap=0.0967), clutch=1)
         step = session.tick(hands(gap=0.0967), clutch=1).step
         assert step.gripper_payload["left_gripper_target_joints_position"] == pytest.approx([10.0])
+
+
+@pytest.mark.parametrize("during_permit", [False, True])
+def test_firmware_clamp_cannot_hide_a_5mm_gripper_pickup_gap(during_permit):
+    robot = MockRobotBackend()
+    windows = {"left": (10.0, 360.0), "right": (10.0, 360.0)}
+    with UmiSession(robot, live=True, motor_windows=windows) as session:
+        obs = robot.read_observation()
+        obs.left_gripper_01 = session.mapper.opening_m_to_autolife_c1_01(0.087 if during_permit else 0.084)
+        robot.set_state(obs)
+        session.tick(hands(), clutch=0)
+        session.tick(hands(), clutch=1)
+
+        def permit():
+            obs.left_gripper_01 = session.mapper.opening_m_to_autolife_c1_01(0.084)
+            robot.set_state(obs)
+            return True
+
+        if during_permit:
+            with pytest.raises(RuntimeError, match="left gripper moved during pickup"):
+                session.tick(hands(gap=0.089), clutch=1, permit=permit)
+            assert not robot.published_eef_commands
+        else:
+            tick = session.tick(hands(gap=0.089), clutch=1, permit=permit)
+            assert tick.step.published and not tick.gripping
+        assert not robot.published_gripper_commands
 
 
 def test_ready_only_after_half_second_of_continuously_steady_hands():

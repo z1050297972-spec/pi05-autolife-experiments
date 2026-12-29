@@ -418,6 +418,7 @@ class SafeMotionExecutor:
         obs_timeout_s: float = 1.0,
         publish_permit: Callable[[RobotObservation], bool] | None = None,
         command_deadline_mono_ns: int | None = None,
+        feedback_deadline_mono_ns: int | None = None,
     ) -> SafeStepResult:
         entry_epoch = self._guard.epoch
         with self._txn_lock:
@@ -436,8 +437,9 @@ class SafeMotionExecutor:
                 confirm_fn,
                 obs_timeout_s,
                 True,
-                publish_permit,
-                command_deadline_mono_ns,
+                publish_permit=publish_permit,
+                command_deadline_mono_ns=command_deadline_mono_ns,
+                feedback_deadline_mono_ns=feedback_deadline_mono_ns,
             )
 
     def _step_locked(
@@ -456,9 +458,10 @@ class SafeMotionExecutor:
         confirm_fn: Any,
         obs_timeout_s: float,
         arm_wd: bool,
+        *,
         publish_permit: Callable[[RobotObservation], bool] | None = None,
         command_deadline_mono_ns: int | None = None,
-        *,
+        feedback_deadline_mono_ns: int | None = None,
         hz: float | None = None,
         adaptive_substeps: bool = False,
     ) -> SafeStepResult:
@@ -501,6 +504,11 @@ class SafeMotionExecutor:
                     # UMI 许可已返回。原厂双路时间戳使用机载 Unix 时钟，接收时间使用单调时钟。
                     min_recv = int(self._mono_fn())
                     min_source = int(self._wall_fn()) / 1e9
+                    if feedback_deadline_mono_ns is not None:
+                        feedback_dl = as_finite_int(feedback_deadline_mono_ns, "feedback_deadline_mono_ns", min_val=1)
+                        if min_recv >= feedback_dl:
+                            return rej("Post-permit feedback timeout.")
+                        obs_timeout_s = min(obs_timeout_s, (feedback_dl - min_recv) / 1e9)
                     if command_deadline_mono_ns is not None:
                         remaining = (command_deadline_mono_ns - min_recv) / 1e9
                         if remaining <= 0:
@@ -686,6 +694,18 @@ class SafeMotionExecutor:
             except BaseException:
                 self._guard.trigger_estop("Motion permit check failed")
                 raise
+
+        def check_publish() -> None:
+            self._guard.assert_publish_allowed(
+                entry_epoch,
+                check_watchdog=(cfg.mode == ExecutionMode.CLOSED_LOOP_SAFE),
+                obs_deadline_mono_ns=obs_dl,
+            )
+
+        # ROS 消息构造与原厂互锁也占用本帧预算，在实际 publish 前再过同一道门禁。
+        ros_checks = {}
+        if command_deadline_mono_ns is not None and isinstance(self._backend, Ros2RobotBackend):
+            ros_checks["before_publish"] = check_publish
         eef_pub = grip_pub = False
         try:
             with self._guard.publish_slot(
@@ -694,16 +714,12 @@ class SafeMotionExecutor:
                 obs_deadline_mono_ns=obs_dl,
             ):
                 assert eval_res.eef_payload is not None
-                self._backend.publish_eef_pose(eval_res.eef_payload)
+                self._backend.publish_eef_pose(eval_res.eef_payload, **ros_checks)
                 eef_pub = True
                 self._last_pub_ns = int(self._mono_fn())
                 if eval_res.gripper_payload is not None:
-                    self._guard.assert_publish_allowed(
-                        entry_epoch,
-                        check_watchdog=(cfg.mode == ExecutionMode.CLOSED_LOOP_SAFE),
-                        obs_deadline_mono_ns=obs_dl,
-                    )
-                    self._backend.publish_gripper(eval_res.gripper_payload)
+                    check_publish()
+                    self._backend.publish_gripper(eval_res.gripper_payload, **ros_checks)
                     grip_pub = True
                     self._last_pub_ns = int(self._mono_fn())
         except PublishAbortedError as exc:

@@ -113,12 +113,12 @@ class UmiBackend(Ros2RobotBackend):
     def _command_message(self, topic, msg) -> None:
         self.gate.received(topic, msg.data)
 
-    def _publish_string(self, publisher, data: str) -> None:
+    def _publish_string(self, publisher, data: str, before_publish: Callable[[], None] | None) -> None:
         issues = self.gate.reasons()
         if issues:
             raise RuntimeError(" | ".join(issues))
         self.gate.sending(publisher.topic_name, data)
-        super()._publish_string(publisher, data)
+        super()._publish_string(publisher, data, before_publish)
 
     def reasons(self) -> list[str]:
         for _ in range(12):
@@ -196,7 +196,6 @@ def serve(session: UmiSession, *, rx: int, tx: int, check: Callable[[], None]) -
                 raise ValueError("UMI out-of-order permit")
             if as_finite_int(ack["clutch"], min_val=0) != clutch:
                 return False
-            check()
             if time.monotonic_ns() > deadline:
                 raise TimeoutError("UMI motion permit expired")
             return True
@@ -204,7 +203,9 @@ def serve(session: UmiSession, *, rx: int, tx: int, check: Callable[[], None]) -
         if time.monotonic_ns() > deadline:
             raise TimeoutError("UMI input expired in transit")
         check()
-        tick = session.tick(hands, clutch=clutch, sampled_ns=now_ns, permit=permit, requested_ns=start)
+        tick = session.tick(
+            hands, clutch=clutch, sampled_ns=now_ns, permit=permit, requested_ns=start, post_permit_check=check
+        )
         last = feedback(session, tick)
         last["age_ms"] = round((time.monotonic_ns() - start + max(0, now_ns - oldest)) / 1e6, 1)
         time.sleep(max(0.0, PERIOD_S - (time.monotonic_ns() - start) / 1e9))

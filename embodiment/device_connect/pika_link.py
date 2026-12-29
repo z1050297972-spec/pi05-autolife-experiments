@@ -157,6 +157,8 @@ def discover_pika_studio_binding(config_dir: Path | None = None) -> PikaStudioBi
                             symlinks[dev["role"]] = p if p.is_absolute() else (Path("/dev") / p)
     except (OSError, ValueError, ImportError):
         pass
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Pika Studio 配置解析失败，请检查 {base} 下的 YAML 文件。") from exc
 
     resolved: dict[ArmSide, Path | None] = {}
     for side in ("left", "right"):

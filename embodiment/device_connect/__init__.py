@@ -1,7 +1,7 @@
 """``device_connect`` —— 工作站 Pika 本地硬件与 AutoLife 310 远端 SSH / 原厂 ROS 2 协议独立模块。
 
-机载部署同步包入口、原厂协议、夹爪代理与 UMI 消息传输。
-工作站连接扩展子模块按需导出。
+机载同步包入口、``autolife_ros2_protocol``、``onboard_gripper_agent`` 和 ``umi_stream``。
+包级导出包含原厂协议与夹爪代理，工作站模块存在时扩展。UMI 收发与连接入口从各自子模块导入。
 """
 
 from __future__ import annotations

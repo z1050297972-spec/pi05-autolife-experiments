@@ -98,6 +98,59 @@ def test_check_pinpoints_both_missing_stream_and_blocked_robot(capsys, monkeypat
     assert "Motor heartbeat" in result.out
 
 
+def test_check_reports_stopped_pika_container_only_in_json(tmp_path, capfd, monkeypatch):
+    from contextlib import contextmanager
+
+    from robot_posture.umi_teleop import cli
+
+    docker = tmp_path / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        "echo 'Error response from daemon: container abc123 is not running' >&2\n"
+        "exit 1\n"
+    )
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("PIKA_STUDIO_CONFIG_DIR", str(tmp_path))
+
+    @contextmanager
+    def agent(host, *, mode):
+        assert mode == "probe" and host == "tester@robot"
+        raise TimeoutError("robot offline")
+        yield
+
+    monkeypatch.setattr(cli, "open_umi_agent", agent)
+    answers = iter(["check", "tester@robot"])
+    assert cli.run_interactive_session(input_fn=lambda _: next(answers), output_fn=lambda _: None) == 2
+    assert cli.main(["--mode", "check", "--host", "tester@robot"]) == 2
+    output = capfd.readouterr()
+    assert output.err == ""
+    report = json.loads(output.out)
+    assert report["ready"] is False and report["robot"]["issues"] == ["robot offline"]
+    assert "pika_humble" in report["umi"]["error"]
+    assert "container abc123 is not running" in report["umi"]["error"]
+
+
+@pytest.mark.parametrize("bad_profile", [False, True])
+def test_check_keeps_local_setup_failures_in_independent_json_fields(tmp_path, capfd, monkeypatch, bad_profile):
+    from robot_posture.umi_teleop import cli
+
+    if bad_profile:
+        (tmp_path / "config.yaml").write_text("active_profile: [")
+    packer = tmp_path / "bash"
+    packer.write_text("#!/bin/sh\necho 'rsync: command not found' >&2\nexit 127\n")
+    packer.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("PIKA_STUDIO_CONFIG_DIR", str(tmp_path))
+    assert cli.main(["--mode", "check"]) == 2
+    output = capfd.readouterr()
+    assert output.err == ""
+    report = json.loads(output.out)
+    assert ("Pika Studio" if bad_profile else "pika_humble") in report["umi"]["error"]
+    assert "rsync: command not found" in report["robot"]["issues"][0]
+    assert report["ready"] is False
+
+
 def test_local_release_between_sample_and_permit_suppresses_in_flight_motion():
     import socket
     import time

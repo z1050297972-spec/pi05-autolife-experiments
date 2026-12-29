@@ -147,7 +147,7 @@
 
 ### 统一交互工具箱（[`scripts/cli.py`](../scripts/cli.py)）
 
-工具箱按四大分类提供 10 个交互工具，自动注入 `PYTHONPATH` 并默认开启离线保护。总菜单依次选择 4、3，可进入[单条录制轨迹回放](../robot_ops/verification/trajectory_replay/README.md)。
+工具箱按四大分类提供 11 个交互工具，自动注入 `PYTHONPATH` 并默认开启离线保护。总菜单选 4 进入 `robot_ops`，再选 3 进入[单条录制轨迹回放](../robot_ops/verification/trajectory_replay/README.md)，选 4 进入 [Pika UMI 双手遥操](umi_teleop.md)。
 
 ```bash
 python scripts/cli.py                          # 打开四大分类总菜单
@@ -157,6 +157,8 @@ python scripts/cli.py embodiment               # 进入「硬件连接与设备�
 python scripts/cli.py policy                   # 进入「数据整理、训练与推理」菜单
 python scripts/cli.py robot_ops                # 进入「真机安全与离线验算」菜单
 python scripts/cli.py trajectory_replay        # 输入数据集目录，列出并回放一个 episode
+python scripts/cli.py robot_ops umi_teleop     # 选择模式，可指定 310 SSH 地址，q / 0 返回
+python scripts/cli.py umi_teleop --mode demo   # 离线模拟，不连接 Pika 或 310
 python scripts/cli.py --list                   # 查看全部分类和工具说明
 python scripts/cli.py --self-check             # 一键运行全仓离线自检并输出汇总表
 python scripts/cli.py <工具名> [原模块参数...]   # 直达单个工具并透传参数（如 gripper_mapping --show-table）
@@ -175,4 +177,5 @@ python scripts/cli.py <工具名> [原模块参数...]   # 直达单个工具并
 | 文档 | 说明 |
 | :--- | :--- |
 | [`init_pose_capture.md`](init_pose_capture.md) | Pika Studio 采集端起手姿势模板录制、回位门禁与跨批次复用工作流（附参考图 `init_pose_reference.png` / `init_pose_table_calibration.png`） |
+| [`umi_teleop.md`](umi_teleop.md) | 双手遥操的五种模式、双端预检、现场使能和停发排查。仅 `live` 模式可驱动真机 |
 | [`record.ipynb`](record.ipynb) | AutoLife S2 / Pika 硬件参数、坐标系调研与阶段性实验记录笔记 |

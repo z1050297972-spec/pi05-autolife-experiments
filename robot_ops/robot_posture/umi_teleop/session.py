@@ -43,6 +43,7 @@ from se3_math import (
 
 MAX_INPUT_AGE_NS = 150_000_000
 MAX_INPUT_SKEW_NS = 60_000_000
+OBS_TIMEOUT_S = 0.12
 GRIP_PICKUP_M = 0.004
 
 
@@ -104,6 +105,8 @@ class UmiSession:
             max_test_scale_m=0.008,
             max_rot_deg=2.0,
             max_gripper_step_01=0.06,
+            # 20 Hz 下给 350 ms 伺服延迟留 3 拍余量，误差阈值须低于限幅后的单步。
+            max_consecutive_tracking_stall=10,
             obs_max_age_s=0.15,
             max_sync_skew_s=0.06,
             command_timeout_s=0.2,
@@ -170,6 +173,7 @@ class UmiSession:
         sampled_ns: int | None = None,
         permit: Callable[[], bool] | None = None,
         requested_ns: int | None = None,
+        post_permit_check: Callable[[], None] | None = None,
     ) -> UmiTick:
         if self._stopped:
             raise RuntimeError("UMI session stopped")
@@ -178,7 +182,7 @@ class UmiSession:
             if requested_ns is not None:
                 start = as_finite_int(requested_ns, "requested_ns", min_val=1, max_val=start)
             return self._tick(
-                hands, clutch, time.time_ns() if sampled_ns is None else sampled_ns, permit, start
+                hands, clutch, time.time_ns() if sampled_ns is None else sampled_ns, permit, start, post_permit_check
             )
         except BaseException:
             self._stopped = True
@@ -186,7 +190,8 @@ class UmiSession:
             raise
 
     def _tick(
-        self, hands: dict, clutch: int, sampled_ns: int, permit: Callable[[], bool] | None, start: int
+        self, hands: dict, clutch: int, sampled_ns: int, permit: Callable[[], bool] | None, start: int,
+        post_permit_check: Callable[[], None] | None,
     ) -> UmiTick:
         if self._executor is not None and self._executor.is_estopped:
             raise RuntimeError(self._executor.estop_reason)
@@ -225,7 +230,7 @@ class UmiSession:
         if not clutch:
             self._last_press = max(0, self._last_press)
             ready = self._steady(poses, oldest)
-            return UmiTick("idle", self.backend.read_observation(timeout_s=0.12), ready=ready)
+            return UmiTick("idle", self.backend.read_observation(timeout_s=OBS_TIMEOUT_S), ready=ready)
         if self._last_press < 0:
             raise ValueError("UMI must first release the enable key")
         self._previous = poses
@@ -241,7 +246,7 @@ class UmiSession:
                 gripper_mapper=self.mapper,
                 adapters={EXPECTED_ACTION_SEMANTICS: self.adapter},
             )
-        obs = self._executor.read_observation(timeout_s=0.12)
+        obs = self._executor.read_observation(timeout_s=OBS_TIMEOUT_S)
         if not self._clutch:
             self.check_pose(obs)
             if (
@@ -254,6 +259,12 @@ class UmiSession:
             self._clutch = clutch
             return UmiTick("anchored", obs)
 
+        def pickup_matches(side: ArmSide, command_01: float, current: RobotObservation) -> bool:
+            # 电机限幅不能掩盖手柄与反馈的开度差，也不能让接管首拍跳变。
+            gap = self.mapper.autolife_c1_01_to_opening_m
+            measured = gap(current.get_gripper_01(side))
+            return max(abs(openings[side] - measured), abs(gap(command_01) - measured)) <= GRIP_PICKUP_M
+
         targets, grippers = {}, {}
         for side, (hand, wrist) in self._anchor.items():
             delta = compute_local_delta_se3(hand, poses[side])
@@ -262,10 +273,9 @@ class UmiSession:
             opening = openings[side]
             if side in self._limits:
                 opening = float(np.clip(opening, *self._limits[side]))
-            measured = self.mapper.autolife_c1_01_to_opening_m(obs.get_gripper_01(side))
-            # 离合后先匹配开度，避免接管瞬间释放机器人持有的物体。
-            if side in self._gripping or abs(opening - measured) <= GRIP_PICKUP_M:
-                grippers[side] = self.mapper.opening_m_to_autolife_c1_01(opening)
+            command = self.mapper.opening_m_to_autolife_c1_01(opening)
+            if side in self._gripping or pickup_matches(side, command, obs):
+                grippers[side] = command
         preflight_validate_targets(targets, self.config, self.tools)
 
         def check_feedback(current: RobotObservation) -> bool:
@@ -277,14 +287,13 @@ class UmiSession:
                 lag = se3_error(pose_to_se3(*target), pose_to_se3(*current.get_arm_pose(s)))
                 if lag["pos_err_m"] > 0.08 or lag["rot_err_deg"] > 25.0:
                     raise ValueError(f"UMI {s} tracking lag too large")
-                if s in grippers and s not in self._gripping:
-                    gap = self.mapper.autolife_c1_01_to_opening_m
-                    if abs(gap(grippers[s]) - gap(current.get_gripper_01(s))) > GRIP_PICKUP_M:
-                        raise RuntimeError(f"UMI {s} gripper moved during pickup")
+                if s in grippers and s not in self._gripping and not pickup_matches(s, grippers[s], current):
+                    raise RuntimeError(f"UMI {s} gripper moved during pickup")
             return True
 
         check_feedback(obs)
         # 许可往返期间状态可能改变。让闭环执行器在收到回执后重读反馈并复核。
+        feedback_deadline = None
         if self.live:
             if permit is None:
                 raise RuntimeError("Missing live UMI permit")
@@ -293,15 +302,20 @@ class UmiSession:
                     raise RuntimeError(self._executor.estop_reason)
                 self.release()
                 return UmiTick("idle", obs)
+            feedback_deadline = time.monotonic_ns() + int(OBS_TIMEOUT_S * 1e9)
+            if post_permit_check is not None:
+                post_permit_check()
+                if time.monotonic_ns() >= feedback_deadline:
+                    raise TimeoutError("Post-permit feedback timeout.")
 
         step = self._executor.validate_and_step(
             obs,
             target_poses=targets,
             target_grippers_01=grippers,
-            obs_timeout_s=0.12,
-            anchor_obs=obs,
+            obs_timeout_s=OBS_TIMEOUT_S,
             publish_permit=check_feedback,
             command_deadline_mono_ns=deadline,
+            feedback_deadline_mono_ns=feedback_deadline,
         )
         if not step.accepted:
             raise RuntimeError(step.rejection_reason)

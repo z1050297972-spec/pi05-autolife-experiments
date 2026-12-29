@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -20,14 +21,18 @@ def _load_cli_module():
     return mod
 
 
-def test_registry_covers_four_categories_and_ten_tools() -> None:
+def test_registry_covers_four_categories_and_eleven_tools() -> None:
     cli = _load_cli_module()
     assert tuple(c.key for c in cli.CATEGORIES) == ("core", "embodiment", "policy", "robot_ops")
-    assert len(cli.TOOL_BY_NAME) == 10
+    assert len(cli.TOOL_BY_NAME) == 11
     assert set(cli.TOOL_BY_NAME) == {
         "spatial_calibration", "device_connect", "virtual_camera", "gripper_mapping",
         "data_pipeline", "train", "inference", "robot_safety", "verification", "trajectory_replay",
+        "umi_teleop",
     }
+    umi = cli.TOOL_BY_NAME["umi_teleop"]
+    assert umi.category == "robot_ops" and umi.module_path == "robot_posture.umi_teleop.cli"
+    assert umi.self_check_argv == ("--mode", "demo")
     for tool in cli.TOOL_BY_NAME.values():
         target_py = REPO_ROOT.joinpath(tool.category, *tool.module_path.split(".")).with_suffix(".py")
         assert target_py.is_file(), f"Missing target CLI file: {target_py}"
@@ -42,6 +47,9 @@ def test_cli_import_is_lazy_with_zero_heavy_deps() -> None:
         "spec.loader.exec_module(mod)\n"
         "heavy = [m for m in ('torch', 'lerobot', 'cv2', 'rerun', 'rclpy') if m in sys.modules]\n"
         "assert not heavy, f'Unexpected heavy top-level imports: {heavy}'\n"
+        "import robot_posture.umi_teleop.cli\n"
+        "assert not set(sys.modules).intersection(('torch', 'lerobot', 'cv2', 'rerun', 'rclpy', 'yaml', "
+        "'scipy', 'robot_kinematics', 'spatial_calibration', 'tkinter'))\n"
     )
     proc = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
@@ -90,6 +98,30 @@ def test_root_and_category_interactive_menu_roundtrip() -> None:
     rc2 = cli.main(["robot_ops"], input_fn=lambda _prompt: next(answers2), output_fn=logs2.append)
     assert rc2 == 0
     assert "安全保护离线演练沙盒" in "\n".join(logs2)
+
+
+def test_umi_teleop_menu_and_command_routes(monkeypatch) -> None:
+    from robot_posture.umi_teleop import cli as umi
+
+    cli = _load_cli_module()
+    logs = []
+    assert cli.main(["robot_ops", "umi_teleop", "--mode", "demo"], output_fn=logs.append) == 0
+    report = json.loads(logs.pop())
+    assert report["mode"] == "demo" and report["mock_eef"] > 0 and report["after_release"] == 0
+
+    calls = []
+    monkeypatch.setattr(umi, "run_panel", lambda host, mode: calls.append((host, mode)))
+    for answers in (["q"], ["0"], ["live", "q"], ["4", "0"]):
+        inputs = iter(answers)
+        assert cli.main(["umi_teleop"], input_fn=lambda _: next(inputs), output_fn=logs.append) == 0
+    assert not calls
+    assert all(mode in "\n".join(logs) for mode in ("demo", "check", "preview", "dry-run", "live"))
+
+    inputs = iter(["4", "4", "invalid", "4", "tester@robot", "b", "0"])
+    assert cli.main([], input_fn=lambda _: next(inputs), output_fn=logs.append) == 0
+    assert calls == [("tester@robot", "dry-run")]
+    assert cli.main(["umi_teleop", "--mode", "live", "--host", "other@robot"]) == 0
+    assert calls[-1] == ("other@robot", "live")
 
 
 def test_trajectory_replay_menu_and_command_routes(tmp_path, monkeypatch, capsys) -> None:

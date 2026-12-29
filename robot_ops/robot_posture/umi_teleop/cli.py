@@ -37,6 +37,13 @@ from robot_safety import MockRobotBackend
 from se3_math import as_finite_int
 
 _ERRORS = (ValueError, RuntimeError, OSError, EOFError, KeyError, TypeError, subprocess.SubprocessError)
+_MODES = {
+    "demo": "离线模拟双手和机器人",
+    "check": "双端只读预检",
+    "preview": "真实 Pika + 模拟机器人",
+    "dry-run": "真实双端只读预演",
+    "live": "按住空格控制 310 真机，松开停发",
+}
 
 
 def demo() -> dict:
@@ -71,7 +78,7 @@ def demo() -> dict:
         }
 
 
-def check_devices(host: str) -> int:
+def check_devices(host: str, *, output_fn=print) -> int:
     result = {}
     try:
         with (
@@ -106,7 +113,7 @@ def check_devices(host: str) -> int:
     except _ERRORS as exc:
         result["robot"] = {"issues": [str(exc)]}
     result["ready"] = "error" not in result["umi"] and result["robot"].get("issues") == []
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    output_fn(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["ready"] else 2
 
 
@@ -180,22 +187,47 @@ def run_panel(host: str, mode: str) -> None:
         panel.close()
 
 
-def main(argv: list[str] | None = None) -> int:
+def run_interactive_session(*, input_fn=input, output_fn=print) -> int:
+    output_fn("Pika UMI 双手遥操 AutoLife 310")
+    choices = {str(i): mode for i, mode in enumerate(_MODES, 1)}
+    for number, mode in choices.items():
+        output_fn(f"  {number}) {mode}  {_MODES[mode]}")
+    try:
+        while True:
+            answer = input_fn("选择编号或模式名（0 / q 返回）> ").strip().lower()
+            if answer in ("q", "0"):
+                return 0
+            mode = choices.get(answer, answer)
+            if mode in _MODES:
+                break
+            output_fn("输入无效，请选择上面的编号或模式名。")
+        argv = ["--mode", mode]
+        if mode in ("check", "dry-run", "live"):
+            host = input_fn(f"310 用户名@地址 [{DEFAULT_ROBOT_HOST}]（0 / q 返回）> ").strip()
+            if host.lower() in ("q", "0"):
+                return 0
+            if host:
+                argv.append(f"--host={host}")
+    except (EOFError, KeyboardInterrupt):
+        return 0
+    return main(argv, input_fn=input_fn, output_fn=output_fn)
+
+
+def main(argv: list[str] | None = None, *, input_fn=input, output_fn=print) -> int:
     parser = argparse.ArgumentParser(description="Pika UMI 双手遥操 AutoLife 310", allow_abbrev=False)
     parser.add_argument(
         "--mode",
-        choices=("demo", "check", "preview", "dry-run", "live"),
+        choices=tuple(_MODES),
         default="demo",
-        help="demo 离线模拟，check 双端只读预检，preview 真实 Pika + 模拟机器人，"
-        "dry-run 真实双端只读预演，live 按住空格控制真机",
+        help="，".join(f"{mode} {label}" for mode, label in _MODES.items()),
     )
-    parser.add_argument("--host", default=DEFAULT_ROBOT_HOST)
+    parser.add_argument("--host", default=DEFAULT_ROBOT_HOST, help="310 SSH 用户名@地址")
     args = parser.parse_args(argv)
     try:
         if args.mode == "demo":
-            print(json.dumps(demo(), ensure_ascii=False))
+            output_fn(json.dumps(demo(), ensure_ascii=False))
         elif args.mode == "check":
-            return check_devices(args.host)
+            return check_devices(args.host, output_fn=output_fn)
         else:
             run_panel(args.host, args.mode)
     except KeyboardInterrupt:

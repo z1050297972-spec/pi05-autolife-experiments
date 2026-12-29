@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import json
 import threading
 import time
-from typing import Any, Mapping, Protocol, runtime_checkable
+from typing import Any, Callable, Mapping, Protocol, runtime_checkable
 
 from gripper_mapping import (
     AutolifeGripperRangeMapper,
@@ -380,19 +380,26 @@ class Ros2RobotBackend:
                     kind="parse_error" if err else "timeout",
                 )
 
-    def _publish_string(self, publisher: Any, data: str) -> None:
+    def _publish_string(self, publisher: Any, data: str, before_publish: Callable[[], None] | None) -> None:
         msg = self._str_cls()
         msg.data = data
+        if before_publish is not None:
+            before_publish()
         publisher.publish(msg)
 
-    def publish_eef_pose(self, payload: Mapping[str, Any]) -> None:
+    def publish_eef_pose(
+        self, payload: Mapping[str, Any], *, before_publish: Callable[[], None] | None = None
+    ) -> None:
         if not self._allow_publish or self._pub_eef is None:
             raise PermissionError(
                 "Ros2RobotBackend is read-only (DRY_RUN); EEF publish is forbidden."
             )
-        self._publish_string(self._pub_eef, json.dumps(validate_eef_command_payload(payload), allow_nan=False))
+        data = json.dumps(validate_eef_command_payload(payload), allow_nan=False)
+        self._publish_string(self._pub_eef, data, before_publish)
 
-    def publish_gripper(self, payload: Mapping[str, Any]) -> None:
+    def publish_gripper(
+        self, payload: Mapping[str, Any], *, before_publish: Callable[[], None] | None = None
+    ) -> None:
         if not self._allow_publish or self._pub_grip is None:
             raise PermissionError(
                 "Ros2RobotBackend is read-only (DRY_RUN); gripper publish is forbidden."
@@ -401,7 +408,7 @@ class Ros2RobotBackend:
             validate_gripper_command_payload(payload, gripper_mapper=self._gripper_mapper),
             allow_nan=False,
         )
-        self._publish_string(self._pub_grip, data)
+        self._publish_string(self._pub_grip, data, before_publish)
 
     def close(self) -> None:
         with self._lock:

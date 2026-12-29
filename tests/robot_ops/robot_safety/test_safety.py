@@ -1062,6 +1062,23 @@ def test_fuse_3_tracking_stall_converging_vs_blocked_and_reset() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("mode", [ExecutionMode.STEP_CONFIRM, ExecutionMode.CLOSED_LOOP_SAFE])
+def test_chunk_rejects_10mm_anchor_drift_before_confirmation_or_publish(mode):
+    cfg = SafetyConfig(
+        mode=mode, active_arms=("right",), max_step_m=0.008, max_test_scale_m=0.008,
+        install_signal_handlers=False,
+    )
+    anchor = _make_obs()
+    moved = anchor.copy()
+    moved.right_pos[0] += 0.010
+    chunk = ActionChunkInput(1, anchor, np.zeros((1, 32)), test_scale_m=0.008)
+    with SafeMotionExecutor.from_mock(cfg, initial_obs=moved) as ex:
+        report = ex.execute_chunk(chunk, k_exec=1, hz=20.0, confirm_fn=lambda _: pytest.fail("unexpected prompt"))
+        assert report.aborted and report.published_steps == 0
+        assert "drifted from anchor_obs before step 0" in report.abort_reason
+        assert not ex.backend.published_eef_commands and not ex.backend.published_gripper_commands
+
+
 def test_dry_run_step_confirm_drift_rejection_and_closed_loop_pacing() -> None:
     clk = _FakeClock()
 

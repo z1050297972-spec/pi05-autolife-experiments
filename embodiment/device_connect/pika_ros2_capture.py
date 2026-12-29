@@ -214,7 +214,8 @@ finally:
 def open_pika_hand_stream(*, max_open_m: float) -> Iterator[Callable[[float], dict]]:
     binding = discover_pika_studio_binding()
     cmd = pika_docker_command(binding, _HAND_TAP, json.dumps(PIKA_LIVE_POSE_TOPICS))
-    with open_channel(cmd) as (rx, tx):
+    hint = f"请在 Pika Studio 中检查容器 {binding.docker_container} 是否已启动。"
+    with open_channel(cmd, hint=hint) as (rx, tx):
         def sample(timeout_s: float) -> dict:
             write_packet(tx, {})
             packet = read_packet(rx, timeout_s)

@@ -12,7 +12,7 @@ PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.um
 PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop --mode preview
 ```
 
-（也可直接运行脚本入口 `/usr/bin/python3 robot_ops/robot_posture/umi_teleop/cli.py ...`。）
+运行 `python scripts/cli.py robot_ops umi_teleop` 可按编号或模式名选择，`q` / `0` 返回。也可直接传参，例如 `python scripts/cli.py umi_teleop --mode check --host 用户名@地址`。直接运行模块或脚本 `/usr/bin/python3 robot_ops/robot_posture/umi_teleop/cli.py` 时默认进入 `demo`。
 
 | 模式 | 输入与反馈 | 效果 |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.um
 
 1. 点击操作窗口。真机模式和窗口失焦后，先轻按并松开一次空格解锁。脚踏需映射为按下和松开空格，不能设成单击或开关锁定。
 2. 双手保持稳定至少 0.5 秒。看到“就绪”后，按住空格或脚踏。第一帧只记录两边的实际姿态。移动手柄前，尽量让两只手的夹持方向分别接近对应机器人夹爪。
-3. 每只手先轻微平移，再小角度转腕。夹爪显示“待匹配”时，慢慢调节手柄到机器人当前开度，误差在 4 mm 内，该侧才接管。开度以毫米显示，受机器人标定和原厂电机窗口约束。
+3. 每只手先轻微平移，再小角度转腕。夹爪显示“待匹配”时，慢慢调节手柄到机器人当前开度。手柄开度先按 AutoLife 标定量程映射，超过 90 mm 按全开处理。映射值和电机限幅后的目标都与实测开度相差不超过 4 mm，该侧才接管。发令前用新反馈再次核对。
 4. 松开即停止发新目标，保持松开可以挪动手柄。放稳并再次按住，程序用新的手柄与机器人姿态重新对齐。切出窗口也会撤销使能。Esc 或关闭窗口退出，故障后需要重新启动。
 
 **松开不能撤回已经获准的最后一步，也不会刹车、自动回位或松爪。发生危险请立即使用实体急停。** 现场需能直接观察工作区，人员避开机械臂扫掠范围。夹爪和手腕净空检查不覆盖整臂、障碍物或被抓物的碰撞。
@@ -47,12 +47,13 @@ PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.um
 
 工作站按 [同步白名单](../scripts/sync_to_310.sh) 在本地打包，通过 SSH 传入 310 的临时目录并在正常退出时清理。无需覆盖 `pi05_rollout` 或重启服务。机载代理在每次发令前要求工作站确认同一轮按下仍有效，不缓存待执行动作。
 
-收到本次许可后，机载端只接受双腕位姿与关节状态两路都新到达、且原厂源时间戳也都晚于许可的反馈。新反馈等待上限为 120 ms，同时受本帧剩余有效期约束。任一路超时即停发，不复用缓存。双腕与夹爪各自在发布前检查截止时间。
+收到本次许可后，机载端只接受双腕位姿与关节状态两路都新到达、且原厂源时间戳也都晚于许可的反馈。互锁检查、看门狗启动和获取新反馈共用 120 ms，同时受本帧剩余有效期约束。任一路超时即停发，不复用缓存。双腕与夹爪各自在 ROS 消息构造完成后、发布前检查截止时间。
 
 ## 排查停发原因
 
 | 提示 | 处理 |
 | --- | --- |
+| `umi.error` 含 `container ... is not running` | 在 Pika Studio 核对当前配置的容器名，启动容器和双手传感器后重跑 `--mode check` |
 | `left.pose_ns` / `right.pose_ns` 重复、跳变、不同步 | 检查左右定位器、遮挡、基站与 Pika Studio 的定位日志。保持双手静止后重测 |
 | `grip_ns` 停更或 `encoder mismatch` | 检查左右编码器和 USB 绑定。驱动越界标记仅在端点角度和四连杆开度相符时接受 |
 | `Motor heartbeat not ready`、`ASYNC`、`Other controller active` | 从原厂控制中心检查电机组、保护状态和控制权。心跳数字为位掩码，不能解释成在线电机个数 |
@@ -64,5 +65,7 @@ PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.um
 每侧取按下时和当前的 Pika 规范夹持点姿态，计算局部相对运动。把它施加到按下时机器人实际夹持点，再用 [腕部外参](../embodiment/embodiment_specs/autolife.py) 换回法兰目标。平移和旋转都相对于各自起始工具系，未建立两个工位的绝对桌面坐标对应。夹爪用 [开度标定](../config/gripper_mapping.yaml) 做物理开度映射。
 
 目标频率 20 Hz。输入数据龄上限 150 ms，四路时间戳最大跨度 60 ms。跟随中任一手单帧跳变超过 60 mm 或 20°、目标相对反馈超过 80 mm 或 25°，都停止会话。双腕每步上限 8 mm 和 2°，夹爪每步上限为量程的 6%。执行器同时检查末端超速、关节跳变、跟踪停滞、桌面净空和双手间距。原厂状态和竞争指令监听不能替代硬件控制权互锁。
+
+停滞检测比较上一拍限幅后的腕部指令与实测反馈。误差超过 6.4 mm 或 1.6° 且连续 10 拍未取得足够进展时触发急停。按 20 Hz 计算约为 500 ms，可容纳约 350 ms 的伺服响应延迟。
 
 离线回归使用 `bash scripts/run_tests.sh`。实机验收先验证松开、切出窗口和 Esc 停发，再逐侧做小幅空载测试。任何一项表现异常都停止试验。

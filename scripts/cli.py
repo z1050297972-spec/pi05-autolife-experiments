@@ -156,7 +156,7 @@ CATEGORIES: tuple[CategorySpec, ...] = (
     CategorySpec(
         key="robot_ops",
         title="真机安全与离线验算",
-        summary="离线测试防撞限速、验算动作，或回放一条录制轨迹",
+        summary="离线测试防撞限速、验算动作、回放录制轨迹，或用 Pika UMI 遥操双臂",
         tools=(
             CliToolSpec(
                 category="robot_ops",
@@ -181,6 +181,14 @@ CATEGORIES: tuple[CategorySpec, ...] = (
                 summary="选择数据集和 episode，按录制动作生成 AutoLife 三维视频，不加载权重",
                 module_path="verification.trajectory_replay.__main__",
                 self_check_argv=None,
+            ),
+            CliToolSpec(
+                category="robot_ops",
+                name="umi_teleop",
+                title="Pika UMI 双手遥操",
+                summary="离线演示、双端预检、模拟练习、只读预演或按住使能控制 310 真机",
+                module_path="robot_posture.umi_teleop.cli",
+                self_check_argv=("--mode", "demo"),
             ),
         ),
     ),
@@ -211,6 +219,7 @@ def format_help() -> str:
         "  python scripts/cli.py gripper_mapping --show-table",
         "  python scripts/cli.py robot_ops verification --preset default_3step",
         "  python scripts/cli.py trajectory_replay",
+        "  python scripts/cli.py robot_ops umi_teleop --mode demo",
         "  python scripts/cli.py robot_ops trajectory_replay --dataset <数据集目录> --episode 0",
         "",
         "可选通用参数:",

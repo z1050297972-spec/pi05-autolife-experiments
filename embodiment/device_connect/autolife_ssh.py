@@ -96,7 +96,12 @@ def open_umi_agent(host: str, *, mode: str = "probe") -> Iterator[tuple[int, int
     manifest = _root / "scripts/sync_to_310.sh"
     payload = io.BytesIO()
     with tempfile.TemporaryDirectory() as stage:
-        subprocess.run(["bash", str(manifest), "--local-dest", stage], check=True, stdout=subprocess.DEVNULL)
+        sync = subprocess.run(
+            ["bash", str(manifest), "--local-dest", stage], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+        )
+        if sync.returncode:
+            reason = sync.stderr[-2048:].decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"310 机载文件打包失败 (exit={sync.returncode}) {reason}")
         with zipfile.ZipFile(payload, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for path in Path(stage).rglob("*"):
                 if path.is_file():
@@ -109,7 +114,7 @@ def open_umi_agent(host: str, *, mode: str = "probe") -> Iterator[tuple[int, int
     with open_channel([
         "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=4",
         "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=2", "--", user_host, cmd,
-    ]) as (rx, tx):
+    ], ok_codes=(0, 2) if mode == "probe" else (0,)) as (rx, tx):
         deadline = time.monotonic() + 8.
         os.set_blocking(tx, False)
         while data:

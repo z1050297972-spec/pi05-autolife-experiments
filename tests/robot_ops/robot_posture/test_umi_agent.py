@@ -59,6 +59,45 @@ def test_external_command_blocks_even_if_same_topic_as_our_last_command():
     assert gate.reasons()
 
 
+def test_post_permit_interlock_consumes_the_feedback_timeout(monkeypatch):
+    from robot_posture.umi_teleop import UmiSession, agent
+    from robot_safety import MockRobotBackend
+
+    robot = MockRobotBackend()
+    clock = time.monotonic_ns
+    delay_ns = 0
+    monkeypatch.setattr(time, "monotonic_ns", lambda: clock() + delay_ns)
+    hand = dict(frame="test", pos=[0.0, 0.0, 0.1], quat=[0.0, 0.0, 0.0, 1.0], opening_m=0.072)
+
+    def sample():
+        stamp = time.time_ns()
+        frame = dict(hand, pose_ns=stamp, grip_ns=stamp)
+        return {"left": frame, "right": frame}
+
+    requests = []
+    monkeypatch.setattr(agent, "write_packet", lambda _, packet: requests.append(packet["type"]))
+
+    def reply(*_):
+        if requests == ["sample"]:
+            return dict(seq=1, clutch=1, hands=sample(), sampled_ns=time.time_ns())
+        if requests == ["sample", "permit"]:
+            return dict(seq=1, clutch=1)
+        raise EOFError("unexpected next frame")
+
+    def check():
+        nonlocal delay_ns
+        if requests[-1] == "permit":
+            delay_ns += 125_000_000
+
+    monkeypatch.setattr(agent, "read_packet", reply)
+    with UmiSession(robot, live=True) as session:
+        session.tick(sample(), clutch=0)
+        session.tick(sample(), clutch=1)
+        with pytest.raises(TimeoutError, match="feedback timeout"):
+            agent.serve(session, rx=0, tx=1, check=check)
+    assert not robot.published_eef_commands and not robot.published_gripper_commands
+
+
 def test_protocol_needs_fresh_ack_and_eof_never_replays_a_command():
     import socket
     import threading

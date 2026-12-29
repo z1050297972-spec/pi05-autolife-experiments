@@ -1,9 +1,10 @@
 import os
+import sys
 
 import pytest
 
 from device_connect.pika_ros2_capture import unpack_pika_sample
-from device_connect.umi_stream import read_packet
+from device_connect.umi_stream import open_channel, read_packet, write_packet
 from gripper_mapping import DEFAULT_PIKA_MAX_OPEN_M
 
 
@@ -40,3 +41,23 @@ def test_pipe_rejects_extra_frames_partial_timeout_and_eof():
                 read_packet(rx, 0.1)
         finally:
             os.close(rx)
+
+
+@pytest.mark.parametrize("operation", ["eof", "write", "exit"])
+def test_channel_bounds_stderr_and_reports_peer_failure(operation, capfd):
+    source = (
+        "import os, sys\n"
+        "os.close(0)\n"
+        "sys.stderr.buffer.write(b'x' * 200000 + b'\\nbridge failed\\n')\n"
+        "sys.stderr.flush()\n"
+        "sys.exit(7)\n"
+    )
+    with pytest.raises(RuntimeError, match="bridge failed") as error:
+        with open_channel([sys.executable, "-c", source]) as (rx, tx):
+            if operation == "eof":
+                read_packet(rx, 2.0)
+            elif operation == "write":
+                assert os.read(rx, 1) == b""
+                write_packet(tx, {})
+    assert "7" in str(error.value) and len(str(error.value)) < 4096
+    assert capfd.readouterr().err == ""

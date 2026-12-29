@@ -229,4 +229,3 @@ def test_rtc_uses_measured_wrist_even_when_no_step_was_clipped(tmp_path):
     assert result.steps_completed == 2 and not result.estopped, result.stop_reason
     assert packets[1].rtc_delay == 1
     assert len(backend.published_eef_commands) == 8
-

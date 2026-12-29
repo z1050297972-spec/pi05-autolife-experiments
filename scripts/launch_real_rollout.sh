@@ -115,7 +115,7 @@ while [[ $# -gt 0 ]]; do
     --robot-host) ROBOT_HOST="$2"; shift 2 ;;
     --steps) STEPS="$2"; shift 2 ;;
     --k-exec) K_EXEC="$2"; shift 2 ;;
-    --rtc) EXTRA_ARGS+=(--rtc); shift ;;
+    --rtc|--no-rtc) EXTRA_ARGS+=("$1"); shift ;;
     --hz) HZ="$2"; shift 2 ;;
     --image-encoding) IMAGE_ENCODING="$2"; shift 2 ;;
     --table-calibration) ROBOT_TABLE="$2"; shift 2 ;;
@@ -131,14 +131,15 @@ done
 
 DRY_STEPS=1
 for arg in "${EXTRA_ARGS[@]}"; do
-  if [[ "${arg}" == --rtc ]]; then
-    DRY_STEPS=2
-    if [[ "${CMD}" != server && "${CMD}" != dry && "${CMD}" != run ]]; then
-      echo "ERROR: --rtc 仅支持 server、dry 和 run，step_confirm 必须逐步人工确认。" >&2
-      exit 2
-    fi
-  fi
+  case "${arg}" in
+    --rtc) DRY_STEPS=2 ;;
+    --no-rtc) DRY_STEPS=1 ;;
+  esac
 done
+if [[ "${DRY_STEPS}" == 2 && "${CMD}" != server && "${CMD}" != dry && "${CMD}" != run ]]; then
+  echo "ERROR: --rtc 仅支持 server、dry 和 run，step_confirm 必须逐步人工确认。" >&2
+  exit 2
+fi
 
 resolve_token() {
   if [[ -n "${TOKEN_OVERRIDE}" ]]; then

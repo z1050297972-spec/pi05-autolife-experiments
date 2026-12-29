@@ -28,8 +28,8 @@ from inference.robot.safety_adapter import SafetyAPI  # 导入安全层接口适
 from inference.robot.shm_camera import CameraFrameBundle, CameraRig, VirtualizingCameraRig  # 导入共享内存相机组协议与虚拟相机包装器
 from inference.robot.state_encoder import observation_to_state_vector  # 导入观测到模型状态向量的编码函数
 from inference.robot.telemetry_logger import RolloutLogger, RolloutStats  # 导入 JSONL 会话与帧遥测记录器
-from policy_contract import ARM_OFFSETS, reanchor_action_chunk_20d, rollout_action_chunk_on_autolife
-from se3_math import se3_error
+from policy_contract import ARM_OFFSETS, apply_action_20d_to_autolife_wrists, reanchor_action_chunk_20d
+from se3_math import pose_to_se3, se3_error
 from inference.shared.frame_header import PROTOCOL_VERSION, ProtocolError  # 导入客户端与服务端共享的协议版本号常量
 from inference.shared.request_codec import InferRequest  # 导入推理请求数据契约类
 from inference.shared.response_codec import HealthResponse, InferResponse  # 导入健康检查与推理响应数据契约类
@@ -298,13 +298,20 @@ class SyncInferenceClient:
             "camera_health": cam_health,  # 启动前相机健康检查快照
         }
 
-    def _capture(self, seq: int) -> _Frame | None:
+    def _capture(self, seq: int, *, end_wrists: dict | None = None) -> _Frame | None:
         started = time.perf_counter()
         try:
             obs = self.executor.read_observation(timeout_s=self.config.obs_timeout_s)
         except Exception as exc:
             self._fail_on_exception("read_observation_failed", exc, frame_seq=seq)
             return None
+        if end_wrists is not None:
+            # 按实测而非计划腕位检查预取窗口。超出步长就等下一拍，保留 C1 的正式漂移检查。
+            cfg = self.executor.config
+            for side in cfg.active_arms:
+                err = se3_error(pose_to_se3(*obs.get_arm_pose(side)), end_wrists[side]["T_B_robot_cmd"])
+                if err["pos_err_mm"] >= cfg.max_step_m * 1000 or err["rot_err_deg"] >= cfg.max_rot_deg:
+                    return None
         t0 = time.perf_counter()
         bundle = self.camera_rig.capture(
             max_frame_age_ms=self.config.max_frame_age_ms, max_skew_ms=self.config.max_camera_skew_ms
@@ -328,26 +335,6 @@ class SyncInferenceClient:
         if resp.rtc_applied != (req.rtc_prefix is not None):
             raise ProtocolError("rtc_applied does not match the requested prefix")
         return resp, rtt, size
-
-    def _rtc_lead(self, actions: np.ndarray, rtt_ms: float) -> int:
-        """取可由旧窗口覆盖的推理步数，重叠期间保留首次发布的腕部漂移检查。"""
-        limit = min(max(1, len(actions) - 1), max(1, math.ceil(rtt_ms * self.config.hz / 1000)))
-        if limit == 1:
-            return limit
-        # 只比较腕部相对运动，同一基座系下的刚体变换不改变距离和转角。
-        path = rollout_action_chunk_on_autolife(
-            np.eye(4), np.eye(4), actions[-limit - 1:], reference=self.config.gripper_reference,
-        )
-        cfg = self.executor.config
-        for lead in range(limit, 1, -1):
-            for side in cfg.active_arms:
-                wrist = path[side]["T_B_robot"]
-                err = se3_error(wrist[-1 - lead], wrist[-1])
-                if err["pos_err_mm"] >= cfg.max_step_m * 1000 or err["rot_err_deg"] >= cfg.max_rot_deg:
-                    break
-            else:
-                return lead
-        return 1
 
     def _prefetch(self, req: InferRequest, health: HealthResponse) -> tuple[InferResponse, float, int]:
         try:
@@ -421,13 +408,19 @@ class SyncInferenceClient:
             try:
                 options = {}
                 if worker is not None and another:
-                    lead = self._rtc_lead(chunk_input.raw_chunk[:count], rtt_ms)
+                    lead = min(max(1, count - 1), max(1, math.ceil(rtt_ms * self.config.hz / 1000)))
+                    end_wrists = apply_action_20d_to_autolife_wrists(
+                        pose_to_se3(*frame.anchor.get_arm_pose("left")),
+                        pose_to_se3(*frame.anchor.get_arm_pose("right")),
+                        chunk_input.raw_chunk[count - 1], reference=self.config.gripper_reference,
+                    )
 
                     def prefetch(completed: int) -> None:
                         nonlocal pending
-                        if completed != count - lead or self._should_stop():
+                        remaining = count - completed
+                        if pending is not None or remaining > lead or self._should_stop():
                             return
-                        upcoming = self._capture(frame_seq + 1)
+                        upcoming = self._capture(frame_seq + 1, end_wrists=end_wrists if remaining > 1 else None)
                         if upcoming is None or self._should_stop():
                             return
                         tail = chunk_input.raw_chunk[completed:completed + self.config.k_exec]
@@ -439,7 +432,7 @@ class SyncInferenceClient:
                             gap = prefix[:, arm + 9]
                             np.clip(gap, *self.executor.gripper_command_bounds_m, out=gap)
                         upcoming.req.rtc_prefix = prefix
-                        upcoming.req.rtc_delay = lead
+                        upcoming.req.rtc_delay = remaining
                         pending = upcoming, worker.submit(self._prefetch, upcoming.req, health)
 
                     options["before_step"] = prefetch

@@ -168,3 +168,9 @@ def test_dry_launcher_exercises_a_second_inference_for_rtc(tmp_path, flags, step
     proc = _launch(tmp_path, "dry", *flags)
     assert proc.returncode == 0
     assert f"--steps {steps} " in proc.stdout.splitlines()[-1] + " "
+
+
+def test_launcher_matches_client_rtc_override_precedence(tmp_path):
+    proc = _launch(tmp_path, "dry", "--rtc", "--", "--no-rtc")
+    assert proc.returncode == 0
+    assert "--steps 1 " in proc.stdout.splitlines()[-1] + " "

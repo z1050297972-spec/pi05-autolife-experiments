@@ -210,3 +210,23 @@ def test_unusable_remaining_rotation_never_crosses_the_transport(tmp_path):
     assert len(packets) == 1
     assert 0 < len(backend.published_eef_commands) < 4
 
+
+def test_rtc_uses_measured_wrist_even_when_no_step_was_clipped(tmp_path):
+    opts = SafetyConfig(
+        mode=ExecutionMode.CLOSED_LOOP_SAFE, active_arms=("left", "right"),
+        install_signal_handlers=False, command_timeout_s=2., anchor_max_age_s=2.,
+    )
+    robot = SafeMotionExecutor.from_mock(
+        opts, initial_obs=load_rollout_observation(DEFAULT_INIT_POSE_JSON), tracking_alpha=.7,
+    )
+
+    def move(frame, reply, executor):
+        if frame.frame_seq == 1:
+            time.sleep(.075)
+            reply.chunk[:4, 0] = [.008, .018, .026, .0329]
+
+    result, packets, _, backend = _run(tmp_path, steps=2, k=4, respond=move, robot=robot)
+    assert result.steps_completed == 2 and not result.estopped, result.stop_reason
+    assert packets[1].rtc_delay == 1
+    assert len(backend.published_eef_commands) == 8
+

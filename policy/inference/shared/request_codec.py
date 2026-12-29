@@ -36,7 +36,7 @@ from policy_contract import ACTION_20D_NAMES
 from se3_math.validators import as_real_numeric_array
 
 _RTC_DTYPE = np.dtype("<f4")
-_MAX_RTC_STEPS = 50
+MAX_RTC_STEPS = 50
 
 
 # 校验单路相机输入图像是否为 (224, 224, 3) uint8 RGB 数组并返回内存连续副本
@@ -162,7 +162,7 @@ class InferRequest:  # 客户端与工作站服务端之间传递的已校验推
                 raise ProtocolError("rtc_prefix must be a float32 ndarray")
             if prefix.ndim != 2 or prefix.shape[1] != len(ACTION_20D_NAMES):
                 raise ProtocolError(f"rtc_prefix must have shape (H, {len(ACTION_20D_NAMES)}), got {prefix.shape}")
-            steps = require_strict_int(prefix.shape[0], "rtc_prefix_steps", min_val=1, max_val=_MAX_RTC_STEPS)
+            steps = require_strict_int(prefix.shape[0], "rtc_prefix_steps", min_val=1, max_val=MAX_RTC_STEPS)
             self.rtc_prefix = validate_action_chunk(prefix)
         self.rtc_delay = require_strict_int(self.rtc_delay, "rtc_delay", min_val=0, max_val=steps)
         if not isinstance(self.images, Mapping):  # images 字段必须为映射容器
@@ -278,7 +278,7 @@ def decode_infer_request(payload: bytes) -> InferRequest:
     if "rtc_prefix_steps" in header:
         if "rtc_delay" not in header:
             raise ProtocolError("rtc_prefix_steps requires rtc_delay")
-        steps = require_strict_int(header["rtc_prefix_steps"], "rtc_prefix_steps", min_val=1, max_val=_MAX_RTC_STEPS)
+        steps = require_strict_int(header["rtc_prefix_steps"], "rtc_prefix_steps", min_val=1, max_val=MAX_RTC_STEPS)
         size = steps * len(ACTION_20D_NAMES) * _RTC_DTYPE.itemsize
         if total_len - offset != size:
             raise ProtocolError(f"rtc_prefix requires {size} bytes, got {total_len - offset}")
@@ -310,6 +310,7 @@ def decode_infer_request(payload: bytes) -> InferRequest:
 
 
 __all__ = [  # 显式声明模块对外导出的公共符号列表
+    "MAX_RTC_STEPS",
     "InferRequest",  # 推理请求数据类
     "decode_infer_request",  # 二进制帧请求解码函数
     "encode_infer_request",  # 二进制帧请求编码函数

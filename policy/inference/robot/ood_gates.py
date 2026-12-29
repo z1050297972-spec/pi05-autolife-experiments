@@ -18,7 +18,7 @@ from inference.robot.state_encoder import CANONICAL_STATE_FORMATS, evaluate_stat
 # 导入协议异常类型，用于响应契约失配时中断会话
 from inference.shared.frame_header import ProtocolError
 from inference.shared.response_codec import HealthResponse, InferResponse
-from policy_contract import EXPECTED_ACTION_SEMANTICS
+from policy_contract import EXPECTED_ACTION_SEMANTICS, STATE_20D_NAMES
 
 # 获取推理客户端命名空间日志器
 _LOGGER = logging.getLogger("inference.client")
@@ -37,6 +37,19 @@ class GateFailure:  # 封装门禁拒绝原因、错误类型与排查详情
 # 预检服务端 /health 声明的动作语义、归一化统计、状态格式与分位数完整性
 def check_health_contract(health: HealthResponse, config: ClientConfig) -> GateFailure | None:
     """预检 ``/health`` 契约：已标定 canonical 策略的状态格式、分位数可用性等；通过返回 ``None``。"""
+    if config.rtc_enabled:
+        if health.rtc_enabled is not True:
+            return GateFailure("rtc_unavailable: start the server with --rtc", "RTCUnavailable")
+        if health.action_semantics != EXPECTED_ACTION_SEMANTICS or health.expected_state_dim != len(STATE_20D_NAMES):
+            return GateFailure("rtc_contract_mismatch: RTC requires canonical 20D actions and state", "RTCContractMismatch")
+        if health.chunk_size < max(2, config.k_exec):
+            return GateFailure(
+                f"rtc_chunk_too_short: chunk_size={health.chunk_size}, k_exec={config.k_exec}",
+                "RTCChunkTooShort",
+            )
+        if not isinstance(health.server_generation_id, str) or not health.server_generation_id.strip():
+            return GateFailure("rtc_missing_generation: server_generation_id is required", "RTCMissingGeneration")
+
     # 若服务端声明使用项目 20D canonical 动作语义，则执行严格标定与格式匹配检查
     if health.action_semantics == EXPECTED_ACTION_SEMANTICS:
         # 已标定的 canonical 策略必须具备归一化统计量且动作维度严格为 20

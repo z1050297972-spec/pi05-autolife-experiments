@@ -10,9 +10,10 @@ import numpy as np
 
 from inference.robot.state_encoder import CANONICAL_STATE_FORMATS, VALID_STATE_FORMATS
 from inference.shared.protocol import VALID_IMAGE_ENCODINGS, ImageEncoding
+from inference.shared.request_codec import MAX_RTC_STEPS
 from policy_contract import CANONICAL_TABLE_STATE_FORMAT
 from se3_math import freeze_array, validate_se3
-from se3_math.validators import as_finite_float, as_positive_int, as_strict_bool, bound_scalar
+from se3_math.validators import as_finite_float, as_finite_int, as_positive_int, as_strict_bool, bound_scalar
 
 # 显式导出客户端配置与会话摘要数据类
 __all__ = ["ClientConfig", "SessionSummary"]
@@ -21,7 +22,7 @@ __all__ = ["ClientConfig", "SessionSummary"]
 # 声明客户端运行配置数据类
 @dataclass
 class ClientConfig:
-    """同步滚动推理客户端配置（默认值与 CLI 默认值保持一致）。"""
+    """滚动推理客户端配置。默认同步，RTC 需显式启用。"""
 
     server_url: str = "http://127.0.0.1:8080"  # 推理服务端 HTTP 基础地址
     token: str = ""  # Bearer 鉴权令牌（validate 时强制非空）
@@ -56,12 +57,25 @@ class ClientConfig:
     init_state_ood_limit: float = 1.15  # 初始状态归一化分位数绝对值 OOD 判定阈值
     virtual_camera: bool = False  # 是否启用三路统一虚拟相机重投影层
     embodiment_config_path: str | Path | None = None  # 可选 config/ 目录或自定义标定 YAML 路径
+    rtc_enabled: bool = False
+
+    def validate_rtc(self) -> None:
+        if not as_strict_bool(self.rtc_enabled, "rtc_enabled"):
+            return
+        if self.mode not in ("dry_run", "closed_loop_safe"):
+            raise ValueError(f"RTC does not support mode {self.mode!r}. Use --no-rtc for step_confirm.")
+        if self.state_format != CANONICAL_TABLE_STATE_FORMAT:
+            raise ValueError(f"RTC requires --state-format {CANONICAL_TABLE_STATE_FORMAT}")
+        if self.active_arms not in (("left", "right"), ("right", "left")):
+            raise ValueError("RTC requires both arms (--active-arms left,right)")
+        as_finite_int(self.k_exec, "RTC --k-exec", min_val=2, max_val=MAX_RTC_STEPS)
 
     def validate(self) -> None:
         """构造期参数边界检查（越界直接抛出 ``ValueError``）。"""
         if self.image_encoding not in VALID_IMAGE_ENCODINGS:
             raise ValueError(f"Invalid image_encoding: {self.image_encoding!r}")
         as_strict_bool(self.virtual_camera, "virtual_camera")
+        self.validate_rtc()
         if self.state_format not in VALID_STATE_FORMATS:
             raise ValueError(f"Unsupported state_format: {self.state_format!r}")
         if self.state_format in CANONICAL_STATE_FORMATS:

@@ -129,6 +129,37 @@ def test_rtc_flags_are_strict_and_default_off_for_old_servers():
             health.to_dict()
 
 
+@pytest.mark.parametrize("kind", ["health", "infer"])
+def test_generation_id_preserves_strings_and_legacy_null_without_type_coercion(kind):
+    shared = dict(model_id="local", server_ts_ns=1, has_norm_stats=True, action_semantics=EXPECTED_ACTION_SEMANTICS)
+    if kind == "health":
+        obj = HealthResponse(
+            status="ok", ready=True, busy=False, checkpoint="local", device="cpu", dtype="float32",
+            chunk_size=2, action_dim=20, expected_state_dim=20, warmup_done=True, requests_served=0,
+            rtc_enabled=True, **shared,
+        )
+        decode = HealthResponse.from_dict
+    else:
+        obj = InferResponse(
+            request_id="rtc", frame_seq=1, chunk=np.zeros((2, 20), np.float32), infer_ms=1.0, decode_ms=0.1,
+            rtc_applied=True, **shared,
+        )
+        decode = decode_infer_response
+
+    payload = obj.to_dict()
+    assert "server_generation_id" not in payload
+    assert decode(payload).server_generation_id is None
+    assert decode(payload | {"server_generation_id": None}).server_generation_id is None
+    obj.server_generation_id = "False"
+    assert decode(obj.to_dict()).server_generation_id == "False"
+    for invalid in (False, 1, 0.5, [], {}, "", "  "):
+        with pytest.raises(ProtocolError, match="server_generation_id"):
+            decode(payload | {"server_generation_id": invalid})
+        obj.server_generation_id = invalid
+        with pytest.raises(ProtocolError, match="server_generation_id"):
+            obj.to_dict()
+
+
 _AUTH = make_auth_headers("rtc-token")
 
 

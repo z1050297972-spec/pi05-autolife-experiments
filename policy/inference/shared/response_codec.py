@@ -39,6 +39,12 @@ def validate_action_chunk(chunk: np.ndarray | Sequence[Sequence[float]]) -> np.n
     return np.ascontiguousarray(arr, dtype=np.float32)
 
 
+def validate_server_generation_id(value: Any) -> str | None:
+    if value is not None and (type(value) is not str or not value.strip()):
+        raise ProtocolError("server_generation_id must be a non-empty string or null")
+    return value
+
+
 # 使用 slots 减少响应实例内存占用
 @dataclass(slots=True)
 class InferResponse:  # POST /infer 返回的已校验推理响应对象
@@ -75,6 +81,7 @@ class InferResponse:  # POST /infer 返回的已校验推理响应对象
             setattr(self, name, require_finite_float(getattr(self, name), f"response.{name}", min_val=0.0))
         self.has_norm_stats = require_strict_bool(self.has_norm_stats, "response.has_norm_stats")
         self.rtc_applied = require_strict_bool(self.rtc_applied, "response.rtc_applied")
+        validate_server_generation_id(self.server_generation_id)
         if self.action_semantics not in VALID_ACTION_SEMANTICS:  # 动作语义必须属于白名单集合
             raise ProtocolError(  # 抛出未知动作语义异常
                 f"Response action_semantics must be one of {VALID_ACTION_SEMANTICS}, got {self.action_semantics!r}"  # 列出合法枚举与实际值
@@ -105,7 +112,7 @@ class InferResponse:  # POST /infer 返回的已校验推理响应对象
             "dtype": self.dtype,  # 推理浮点精度名称
         }
         if self.server_generation_id is not None:  # 仅在存在代际 ID 时写入可选字段
-            out["server_generation_id"] = str(self.server_generation_id)  # 序列化为字符串
+            out["server_generation_id"] = self.server_generation_id
         return out  # 返回序列化字典
 
 
@@ -174,7 +181,7 @@ class HealthResponse:  # GET /health 端点返回的结构化健康状态响应
         if self.num_inference_steps is not None:  # 仅在指定推理步数时写入
             out["num_inference_steps"] = int(self.num_inference_steps)  # 转为 int 写入
         if self.server_generation_id is not None:  # 仅在存在服务端代际 ID 时写入
-            out["server_generation_id"] = str(self.server_generation_id)  # 转为字符串写入
+            out["server_generation_id"] = validate_server_generation_id(self.server_generation_id)
         return out  # 返回健康状态字典
 
     # 从 JSON 字典严格反序列化并校验 HealthResponse 实例
@@ -229,7 +236,7 @@ class HealthResponse:  # GET /health 端点返回的结构化健康状态响应
                 state_q01=_opt_float_tuple("state_q01"),  # 解析并校验 q01 分位数元组
                 state_q99=_opt_float_tuple("state_q99"),  # 解析并校验 q99 分位数元组
                 num_inference_steps=None if raw_steps is None else require_strict_int(raw_steps, "health.num_inference_steps"),  # 可选严格整数推理步数
-                server_generation_id=None if gen_id is None else str(gen_id),  # 可选代际 ID 转字符串
+                server_generation_id=validate_server_generation_id(gen_id),
                 rtc_enabled=require_strict_bool(data.get("rtc_enabled", False), "health.rtc_enabled"),
             )
         except KeyError as exc:  # 将缺键错误转为携带字段名的协议异常
@@ -311,7 +318,7 @@ def decode_infer_response(
             model_id=data["model_id"],  # 必填模型 ID
             device=str(data.get("device", "")),  # 可选设备字符串
             dtype=str(data.get("dtype", "")),  # 可选数值精度字符串
-            server_generation_id=None if data.get("server_generation_id") is None else str(data.get("server_generation_id")),  # 可选服务端代际 ID
+            server_generation_id=data.get("server_generation_id"),
             rtc_applied=data.get("rtc_applied", False),
         )
     except KeyError as exc:  # 缺必填键时转为 ProtocolError

@@ -34,5 +34,7 @@ model:
   # 动作语义：null = 自动按 checkpoint 与 autolife_deploy_meta.json 识别
   # （微调 20D 块锚定权重自动识别为 canonical_e_star_20d；未微调基座为 base_uncalibrated_test）
   action_semantics: null
+  # 仅标定的 canonical_e_star_20d 权重支持 RTC，命令行用 --rtc / --no-rtc 覆盖。
+  rtc_enabled: false
   # 可选：显式相机键名映射（null = 自动匹配，且纯 UMI 会自动跳过 empty_camera_*）
   camera_key_map: null

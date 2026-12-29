@@ -83,7 +83,7 @@ class KinematicFuseMonitor:
                         f"Feedback Rotation Jump E-Stop ({side}): "
                         f"{step_dr:.1f}deg > {cfg.max_feedback_rot_jump_deg:.1f}deg"
                     )
-                if t_s <= last_t and step_dp > max(cfg.vel_pos_deadzone_m, 3.0 * cfg.max_step_m):
+                if t_s <= last_t and step_dp > max(cfg.vel_pos_deadzone_m, 3.0 * cfg.feedback_step_m):
                     return f"Feedback Position Jump E-Stop ({side} at frozen ts): {step_dp:.4f}m"
             for pt, pp, pq in hist:
                 if t_s <= pt:

@@ -20,7 +20,7 @@ from robot_posture.rollout_init_pose import DEFAULT_INIT_POSE_JSON, load_rollout
 from robot_safety import ExecutionMode, SafeMotionExecutor, SafetyConfig
 
 
-def _run(tmp_path, *, mode="closed_loop_safe", steps=3, respond=None, k=4, settle=0., timeout=2., rtc=True, robot=None):
+def _run(tmp_path, *, mode="closed_loop_safe", steps=3, respond=None, k=4, settle=0., timeout=2., rtc=True, robot=None, hz=20):
     api = load_safety_api(allow_fallback=False)
     opts = SafetyConfig(
         mode=ExecutionMode(mode), active_arms=("left", "right"), install_signal_handlers=False,
@@ -56,7 +56,7 @@ def _run(tmp_path, *, mode="closed_loop_safe", steps=3, respond=None, k=4, settl
         return httpx.Response(200, content=encode_infer_response(reply))
 
     cfg = ClientConfig(
-        mode=mode, active_arms=opts.active_arms, steps=steps, hz=20, k_exec=k,
+        mode=mode, active_arms=opts.active_arms, steps=steps, hz=hz, k_exec=k,
         server_url="http://test", token="offline", T_base_from_table=np.eye(4),
         rtc_enabled=rtc, post_chunk_settle_s=settle, install_signal_handlers=False, log_dir=tmp_path,
     )
@@ -131,6 +131,45 @@ def test_rtc_shortens_lookahead_for_real_wrist_travel(tmp_path):
     assert 1 <= packets[1].rtc_delay <= 3
     xyz = np.array([r["pos_left_in_robot"] for r in backend.published_eef_commands])
     np.testing.assert_allclose(np.linalg.norm(xyz - start.left_pos, axis=1), np.arange(1, 13) * .005, atol=2e-6)
+
+
+@pytest.mark.parametrize("penultimate_deg, expected_delay", [(3, 1), (0, 0)])
+def test_rtc_does_not_use_a_six_degree_old_anchor(tmp_path, penultimate_deg, expected_delay):
+    from se3_math import axis_angle_to_rotmat, rotmat_to_rot6d_col_major
+
+    cfg = SafetyConfig(mode=ExecutionMode.CLOSED_LOOP_SAFE, active_arms=("left", "right"),
+                       max_rot_deg=6.5, install_signal_handlers=False, command_timeout_s=2.)
+    robot = SafeMotionExecutor.from_mock(cfg, initial_obs=load_rollout_observation(DEFAULT_INIT_POSE_JSON))
+
+    def turn(frame, reply, executor):
+        if frame.frame_seq == 1:
+            time.sleep(.15)
+            for i, degrees in enumerate((penultimate_deg, 6), start=2):
+                reply.chunk[i, 3:9] = rotmat_to_rot6d_col_major(axis_angle_to_rotmat([1, 0, 0], np.radians(degrees)))
+
+    result, packets, _, backend = _run(tmp_path, steps=2, respond=turn, robot=robot, hz=10)
+    assert result.steps_completed == 2 and not result.stop_reason
+    assert len(packets) == 2 and packets[1].rtc_delay == expected_delay
+    assert len(backend.published_eef_commands) == 8
+
+
+def test_rtc_refreshes_after_rotation_moves_wrist_beyond_anchor_distance(tmp_path):
+    from se3_math import axis_angle_to_rotmat, rotmat_to_rot6d_col_major
+
+    cfg = SafetyConfig(mode=ExecutionMode.CLOSED_LOOP_SAFE, active_arms=("left", "right"),
+                       max_step_m=.025, max_rot_deg=6.5, install_signal_handlers=False, command_timeout_s=2.)
+    robot = SafeMotionExecutor.from_mock(cfg, initial_obs=load_rollout_observation(DEFAULT_INIT_POSE_JSON))
+
+    def turn(frame, reply, executor):
+        reply.chunk[:, 0] = 0.
+        if frame.frame_seq == 1:
+            for i, degrees in enumerate((5.9, 10.4), start=2):
+                reply.chunk[i, 3:9] = rotmat_to_rot6d_col_major(axis_angle_to_rotmat([0, 1, 0], np.radians(degrees)))
+
+    result, packets, _, backend = _run(tmp_path, steps=2, respond=turn, robot=robot, hz=10)
+    assert result.steps_completed == 2 and not result.stop_reason
+    assert len(packets) == 2 and packets[1].rtc_prefix is None
+    assert len(backend.published_eef_commands) == 8
 
 
 def test_prefetch_sends_the_same_achievable_gap_as_the_controller(tmp_path):
@@ -211,8 +250,10 @@ def test_unusable_remaining_rotation_never_crosses_the_transport(tmp_path):
     assert 0 < len(backend.published_eef_commands) < 4
 
 
-def test_rtc_uses_measured_wrist_even_when_no_step_was_clipped(tmp_path):
+@pytest.mark.parametrize("max_step_m", [0.015, ClientConfig.max_step_m])
+def test_rtc_uses_measured_wrist_even_when_no_step_was_clipped(tmp_path, max_step_m):
     opts = SafetyConfig(
+        max_step_m=max_step_m,
         mode=ExecutionMode.CLOSED_LOOP_SAFE, active_arms=("left", "right"),
         install_signal_handlers=False, command_timeout_s=2., anchor_max_age_s=2.,
     )

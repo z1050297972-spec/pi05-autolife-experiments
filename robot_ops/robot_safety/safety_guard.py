@@ -508,6 +508,7 @@ class SafetyGuard:
         expected_epoch: int | None = None,
         bubble_constraints: Mapping[ArmSide, ArmBubbleConstraint] | None = None,
         tip_transforms: Mapping[ArmSide, np.ndarray] | None = None,
+        hz: float | None = None,
     ) -> SafeStepResult:
         cfg = self._config
         rej = lambda msg, estop=False: SafeStepResult(
@@ -596,7 +597,7 @@ class SafetyGuard:
                     des_p, cp, cfg.max_step_m, ws_min, ws_max, prev=pp.get(side), bubble=bub
                 )
                 tq, rot_c, raw_r, clm_r = clamp_rot_constraints(
-                    des_q, cq, cfg.max_rot_deg, prev=pq.get(side), bubble=bub
+                    des_q, cq, cfg.rotation_step_deg(hz), prev=pq.get(side), bubble=bub
                 )
             except Exception as exc:
                 return rej(str(exc))

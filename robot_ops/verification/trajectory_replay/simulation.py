@@ -13,6 +13,7 @@ from embodiment_specs import (
     autolife_wrist_to_canonical,
     get_autolife_T_robot_from_e_star,
 )
+from gripper_mapping import DEFAULT_AUTOLIFE_GRIPPER_MAPPER
 from inference.configs.loader import DEFAULT_ROBOT_CONFIG_PATH, load_config_mapping
 from policy_contract import (
     EXPECTED_ACTION_SEMANTICS,
@@ -51,6 +52,11 @@ class Simulation:
     actual: dict[str, np.ndarray]
     arm_speed_ratio: dict[str, float]
     gripper_speed_ratio: dict[str, float]
+    max_step_m: float
+    max_rot_deg: float
+    max_gripper_step_01: float
+    wrist_clamped_steps: int
+    gripper_clamped_steps: int
 
 
 def simulate(
@@ -62,7 +68,9 @@ def simulate(
     """每块相对当前双腕执行一次。仅通过模拟后端的反馈推进机器人。"""
     hz = as_finite_float(hz, "hz", min_val=0.5, max_val=100.0)
     initial = load_rollout_init_pose_json(init_pose_json)
-    if any(initial["initial_gripper_01"][s] != 1.0 for s in VALID_ARM_SIDES):
+    # 旧快照记录标定上限，新快照记录控制器可达的全开值。
+    full_open = DEFAULT_AUTOLIFE_GRIPPER_MAPPER.command_target_01(1.0)
+    if any(initial["initial_gripper_01"][s] not in (1.0, full_open) for s in VALID_ARM_SIDES):
         raise ValueError("回放起手快照必须双爪全开。")
     solver = make_autolife_arm_ik(
         neck_deg=initial["neck_deg"], base_body_joints_deg=initial["leg_waist_deg"],
@@ -91,7 +99,7 @@ def simulate(
                                    "command_timeout_s", "anchor_max_age_s", "table_height_m", "tracking_stall_pos_err_m",
                                    "tracking_stall_rot_err_deg", "max_consecutive_tracking_stall")},
     )
-    clamped = 0
+    clamped = wrist_clamped = gripper_clamped = 0
     reason = None
     with SafeMotionExecutor(
         config, backend=backend, adapters={EXPECTED_ACTION_SEMANTICS: adapter},
@@ -105,6 +113,11 @@ def simulate(
             )
             report = executor.execute_chunk(request, k_exec=len(chunk), hz=hz)
             clamped += report.clamped_steps
+            for step in report.step_results:
+                if step.clamped and (step.accepted or step.eef_published):
+                    arms = (step.left, step.right)
+                    wrist_clamped += any(a.pos_step_clamped or a.rot_step_clamped or a.ws_clamped for a in arms)
+                    gripper_clamped += any(a.gripper_step_clamped for a in arms)
             if report.aborted or report.estop_active or report.published_steps != len(chunk):
                 reason = report.stop_reason or "仿真未完整执行本块"
                 break
@@ -153,4 +166,5 @@ def simulate(
         if plan_reason:
             break
     return Simulation(frames, clamped, reason, plan_reason, {s: np.stack(p) for s, p in planned.items()},
-                      actual, arm_speed, grip_speed)
+                      actual, arm_speed, grip_speed, config.max_step_m, config.rotation_step_deg(hz),
+                      config.max_gripper_step_01, wrist_clamped, gripper_clamped)

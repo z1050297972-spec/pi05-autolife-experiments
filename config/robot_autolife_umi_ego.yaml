@@ -60,9 +60,10 @@ safety:
   # 用训练分位数检查首帧实测状态，偏差超限时拒绝启动。
   strict_init_state: true
   init_state_ood_limit: 1.15
-  # 单步限幅（严守原厂 50mm 硬限内）
-  max_step_m: 0.015
-  max_rot_deg: 5.0
+  # 推理单步腕部平移 25 mm，按当前反馈和上一目标同时检查。
+  max_step_m: 0.025
+  # 10 Hz 录制回放腕部单步峰值 6.08° 以内。起点反馈漂移仍按 5° 检查。
+  max_rot_deg: 6.5
   max_gripper_step_01: 0.15
   # 双臂交接手腕法兰安全盒（X_min=0.06 严守原厂 0.05 底线，同时放行交接段指尖在 X>=0.29 的自然姿态）
   ws_min_m: [0.06, -0.60, 0.45]

@@ -306,11 +306,11 @@ class SyncInferenceClient:
             self._fail_on_exception("read_observation_failed", exc, frame_seq=seq)
             return None
         if end_wrists is not None:
-            # 按实测而非计划腕位检查预取窗口。超出步长就等下一拍，保留 C1 的正式漂移检查。
             cfg = self.executor.config
+            assert cfg.max_anchor_rot_drift_deg is not None
             for side in cfg.active_arms:
                 err = se3_error(pose_to_se3(*obs.get_arm_pose(side)), end_wrists[side]["T_B_robot_cmd"])
-                if err["pos_err_mm"] >= cfg.max_step_m * 1000 or err["rot_err_deg"] >= cfg.max_rot_deg:
+                if err["pos_err_mm"] >= cfg.feedback_step_m * 1000 or err["rot_err_deg"] >= cfg.max_anchor_rot_drift_deg:
                     return None
         t0 = time.perf_counter()
         bundle = self.camera_rig.capture(
@@ -415,12 +415,17 @@ class SyncInferenceClient:
                         chunk_input.raw_chunk[count - 1], reference=self.config.gripper_reference,
                     )
 
+                    # 指令步长大于起点漂移容差时，最后一拍也可能使预取的锚点失效。
+                    cfg = self.executor.config
+                    assert cfg.max_anchor_rot_drift_deg is not None
+                    check_last = cfg.max_step_m > cfg.feedback_step_m or cfg.max_rot_deg > cfg.max_anchor_rot_drift_deg
+
                     def prefetch(completed: int) -> None:
                         nonlocal pending
                         remaining = count - completed
                         if pending is not None or remaining > lead or self._should_stop():
                             return
-                        upcoming = self._capture(frame_seq + 1, end_wrists=end_wrists if remaining > 1 else None)
+                        upcoming = self._capture(frame_seq + 1, end_wrists=end_wrists if remaining > 1 or check_last else None)
                         if upcoming is None or self._should_stop():
                             return
                         tail = chunk_input.raw_chunk[completed:completed + self.config.k_exec]
@@ -510,8 +515,8 @@ class SyncInferenceClient:
                     # 放弃已过时的计划。按原控制周期读取下一拍反馈，避免把同拍回读当成跟踪结果。
                     if self.config.mode == "closed_loop_safe":
                         self._settle_after_chunk(delay=1.0 / self.config.hz)
-            elif another and worker is None:
-                self._settle_after_chunk(delay=self.config.post_chunk_settle_s)
+            elif another:
+                self._settle_after_chunk(delay=self.config.post_chunk_settle_s if worker is None else 1.0 / self.config.hz)
 
     def _settle_after_chunk(self, *, delay: float) -> None:  # 闭环块间短时分片等待，同时保持对停机请求的低延迟响应
         if self.config.mode != "closed_loop_safe" or delay <= 0.0:  # 仅闭环模式且配置正等待时长时启用

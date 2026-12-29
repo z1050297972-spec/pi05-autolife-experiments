@@ -316,6 +316,7 @@ class SafeMotionExecutor:
         test_scale_m: float,
         test_rot_scale_deg: float | None,
         step_index: int,
+        hz: float | None,
     ) -> tuple[dict[ArmSide, tuple[np.ndarray, np.ndarray, float | None]], Any, Any, Any]:
         if sum(x is not None for x in (target_poses, delta_poses, raw_action)) != 1:
             raise ValueError("Specify exactly one of target_poses, delta_poses, or raw_action.")
@@ -348,6 +349,7 @@ class SafeMotionExecutor:
                 active_arms=self._config.active_arms,
                 config=self._config,
                 prev_cmd_poses=self._guard.get_last_cmd_poses(),
+                hz=hz,
             )
             # 20D 表示标定开度。先确定可达目标，再由安全层检查变化率和上一拍指令。
             raw_des = {
@@ -448,6 +450,7 @@ class SafeMotionExecutor:
         confirm_fn: Any,
         obs_timeout_s: float,
         arm_wd: bool,
+        hz: float | None = None,
     ) -> SafeStepResult:
         cfg = self._config
         rej = lambda msg, estop=False, retry=False: SafeStepResult(
@@ -502,8 +505,9 @@ class SafeMotionExecutor:
             if step_index == 0 and cfg.mode != ExecutionMode.DRY_RUN:
                 assert cfg.confirm_max_drift_m is not None
                 assert cfg.confirm_max_rot_drift_deg is not None
-                max_pd = max(float(cfg.confirm_max_drift_m), float(cfg.max_step_m))
-                max_rd = max(float(cfg.confirm_max_rot_drift_deg), float(cfg.max_rot_deg))
+                max_pd = max(float(cfg.confirm_max_drift_m), cfg.feedback_step_m)
+                assert cfg.max_anchor_rot_drift_deg is not None
+                max_rd = max(float(cfg.confirm_max_rot_drift_deg), cfg.max_anchor_rot_drift_deg)
                 for s_arm in cfg.active_arms:
                     ap0, aq0 = anchor_obs.get_arm_pose(s_arm)
                     lp0, lq0 = obs.get_arm_pose(s_arm)
@@ -532,6 +536,7 @@ class SafeMotionExecutor:
                 test_scale_m=test_scale_m,
                 test_rot_scale_deg=test_rot_scale_deg,
                 step_index=step_index,
+                hz=hz,
             )
             r = self._guard.evaluate_step(
                 ref_obs,
@@ -542,6 +547,7 @@ class SafeMotionExecutor:
                 expected_epoch=entry_epoch,
                 bubble_constraints=bub,
                 tip_transforms=tip_transforms,
+                hz=hz if action_semantics == EXPECTED_ACTION_SEMANTICS else None,
             )
             return _apply_coupled_diagnostics(r, ref_obs, diags, cfg), sanc
 
@@ -874,6 +880,7 @@ class SafeMotionExecutor:
                     confirm_fn,
                     read_to,
                     False,
+                    hz=hz_val,
                 )
                 results.append(res)
                 if not res.accepted:

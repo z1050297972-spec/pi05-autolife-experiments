@@ -36,7 +36,7 @@ class ClientConfig:
     hz: float = 10.0  # 闭环控制下发频率（单位：Hz）
     post_chunk_settle_s: float = 0.0  # 单个 chunk 执行完成后的额外稳定等待时间（秒）
     active_arms: tuple[str, ...] = ("right",)  # 允许执行动作的目标机械臂集合
-    max_step_m: float = 0.015  # 单步最大末端平移幅值上限（单位：米）
+    max_step_m: float = 0.025  # 单步最大末端平移幅值上限（单位：米）
     max_rot_deg: float = 5.0  # 单步最大末端旋转角度上限（单位：度）
     max_gripper_step_01: float = 0.15  # 单步夹爪归一化开度变化上限（[0, 1] 标度）
     test_scale_m: float = 0.01  # 测试/标定场景使用的安全平移缩放尺度（米）

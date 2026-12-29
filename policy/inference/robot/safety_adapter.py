@@ -17,6 +17,7 @@ from typing import Any, Callable  # 通用类型与回调签名标注
 import numpy as np  # 数值数组与 dtype 转换
 
 from embodiment_specs import get_autolife_T_robot_from_e_star
+from inference.robot.client_config import ClientConfig
 from inference.robot.safety_fallback import (
     FallbackActionChunkInput,
     FallbackChunkExecutionReport,
@@ -174,7 +175,7 @@ def build_safety_executor(  # 统一构建真实或降级版 SafeMotionExecutor
     *,  # 强制后续配置使用关键字参数
     mode: str,  # 执行模式字符串（dry_run / step_confirm / closed_loop_safe）
     active_arms: tuple[str, ...] = ("right",),  # 允许运动的手臂元组，默认仅右臂
-    max_step_m: float = 0.015,  # 单步最大平移距离，单位：米
+    max_step_m: float = ClientConfig.max_step_m,  # 单步最大平移距离，单位：米
     max_rot_deg: float = 5.0,  # 单步最大旋转角度，单位：度
     max_gripper_step_01: float = 0.15,  # 单步夹爪归一化开合度最大变化量 [0, 1]
     command_timeout_s: float = 1.0,  # 指令通信超时时间，单位：秒

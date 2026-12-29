@@ -151,6 +151,8 @@ def _run(args: argparse.Namespace, input_fn: Callable[[str], str], output_fn: Ca
     run = simulate(ep.action_chunks(k), init_pose_json=frozen, hz=hz)
     executed = len(run.frames) - 1
     output_fn(f"仿真完成 {executed}/{len(ep.states)-1} 步   {run.stop_reason or '未触发停止'}")
+    output_fn(f"限幅 {run.clamped_steps} 步（腕部 {run.wrist_clamped_steps}，夹爪 {run.gripper_clamped_steps}）"
+              f"   腕部单步上限 {run.max_step_m * 1000:g} mm / {run.max_rot_deg:g}°")
     save_trajectories(out, ep, run, hz)
     report = {
         "status": "STOPPED" if run.stop_reason else "COMPLETED",
@@ -161,7 +163,10 @@ def _run(args: argparse.Namespace, input_fn: Callable[[str], str], output_fn: Ca
         "init_pose": str(init_path), "init_pose_source": raw.get("source"), "model_only": initial["model_only"],
         "table_pairing": initial["table_pairing"], "table_calibration": str(table_source) if table_source else None,
         "T_base_from_table": table, "origin_from_left_mm": ep.origin_from_left_mm,
+        "safety_max_step_m": run.max_step_m, "safety_max_rot_deg": run.max_rot_deg,
+        "safety_max_gripper_step_01": run.max_gripper_step_01,
         "safety_table_height_m": robot_config["safety"]["table_height_m"],
+        "wrist_clamped_steps": run.wrist_clamped_steps, "gripper_clamped_steps": run.gripper_clamped_steps,
         "recorded_fps": ep.fps, "simulation_hz": hz, "k_exec": k,
         "requested_steps": len(ep.states)-1, "executed_steps": executed, "stop_reason": run.stop_reason,
         "clamped_steps": run.clamped_steps, "planned_steps": len(run.planned["left"])-1,

@@ -114,7 +114,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--post-chunk-settle-s", type=float, default=0.0, help="Servo settle seconds after each synchronous closed_loop_safe chunk (ignored with RTC)")
     # 启用控制的机械臂列表，auto 按状态格式自动推导
     p.add_argument("--active-arms", default="auto", help="Comma-separated active arms ('left,right', 'right', 'left', or 'auto')")
-    p.add_argument("--max-step-m", type=float, default=0.015)  # 单步末端最大平移限幅（m）
+    p.add_argument("--max-step-m", type=float, default=ClientConfig.max_step_m)  # 单步末端最大平移限幅（m）
     p.add_argument("--max-rot-deg", type=float, default=5.0)  # 单步末端最大旋转限幅（deg）
     p.add_argument("--max-gripper-step-01", type=float, default=0.15)  # 单步归一化夹爪最大变化量
     p.add_argument("--test-scale-m", type=float, default=0.01)  # 调试/缩放测试用平移尺度（m）

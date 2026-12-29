@@ -1,4 +1,4 @@
-"""无锁链式 OS 信号安装/恢复与 ``SyncInferenceClient`` 20 Hz 同步滚动推理主控循环。
+"""无锁链式 OS 信号安装/恢复与 ``SyncInferenceClient`` 同步与 RTC 闭环推理主控循环。
 
 严格零 ``torch`` / ``lerobot`` / ``aiohttp`` / ``pickle`` 依赖；网络传输委托给 ``C2HttpTransport``，
 所有运动经 ``robot_safety`` C1 ``SafeMotionExecutor`` Fail-Closed 执行。
@@ -6,6 +6,9 @@
 
 from __future__ import annotations  # 启用注解延迟求值，支持前向引用与联合类型语法
 
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+import math
 import logging  # 引入日志模块记录连接、延迟、断连与急停事件
 import signal  # 引入 OS 信号模块处理 SIGINT/SIGTERM 安全停机
 import threading  # 引入线程原语（主线程检查、停止事件与急停互斥锁）
@@ -22,10 +25,11 @@ from inference.robot.http_transport import C2HttpTransport, HttpTransportError  
 from inference.robot.mock_camera import MockCameraRig  # 导入模拟相机类以阻止实机模式误绑 Mock 相机
 from inference.robot.ood_gates import check_health_contract, check_initial_state, check_response_contract  # 导入健康契约、初态 OOD 与响应契约门禁
 from inference.robot.safety_adapter import SafetyAPI  # 导入安全层接口适配器类型
-from inference.robot.shm_camera import CameraRig, VirtualizingCameraRig  # 导入共享内存相机组协议与虚拟相机包装器
+from inference.robot.shm_camera import CameraFrameBundle, CameraRig, VirtualizingCameraRig  # 导入共享内存相机组协议与虚拟相机包装器
 from inference.robot.state_encoder import observation_to_state_vector  # 导入观测到模型状态向量的编码函数
 from inference.robot.telemetry_logger import RolloutLogger, RolloutStats  # 导入 JSONL 会话与帧遥测记录器
-from inference.shared.frame_header import PROTOCOL_VERSION  # 导入客户端与服务端共享的协议版本号常量
+from policy_contract import reanchor_action_chunk_20d
+from inference.shared.frame_header import PROTOCOL_VERSION, ProtocolError  # 导入客户端与服务端共享的协议版本号常量
 from inference.shared.request_codec import InferRequest  # 导入推理请求数据契约类
 from inference.shared.response_codec import HealthResponse, InferResponse  # 导入健康检查与推理响应数据契约类
 
@@ -96,8 +100,17 @@ def _validate_executor_binding(config: ClientConfig, executor: Any, camera_rig: 
             raise ValueError("Refusing live real-robot execution with MockCameraRig")  # 阻断盲动风险
 
 
-class SyncInferenceClient:  # 同步停-观测-推理-执行主控客户端类
-    """AutoLife 310 经 Wi-Fi 的同步 停-观测-推理-执行 客户端。"""
+@dataclass
+class _Frame:
+    req: InferRequest
+    anchor: Any
+    bundle: CameraFrameBundle
+    started: float
+    capture_ms: float
+
+
+class SyncInferenceClient:
+    """单执行器客户端。RTC 只将 HTTP 请求移到后台，运动和观测始终在控制线程。"""
 
     def __init__(  # 初始化同步推理客户端并校验配置与绑定关系
         self,  # 客户端实例自身
@@ -113,6 +126,8 @@ class SyncInferenceClient:  # 同步停-观测-推理-执行主控客户端类
         if resolved_api is None:  # 必须注入安全层适配接口以落实 Fail-Closed
             raise TypeError("SyncInferenceClient requires safety_api (or stage5_api)")  # 缺失安全 API 时立即报错
         config.validate()  # 构造期先校验配置参数完整性与范围合法性
+        if config.rtc_enabled and not resolved_api.is_real_safety:
+            raise ValueError("RTC requires robot_safety")
         _validate_executor_binding(config, executor, camera_rig)  # 构造期核对执行器模式、活动臂及后端/相机安全组合
 
         self.config = config  # 保存已校验的客户端配置
@@ -273,6 +288,7 @@ class SyncInferenceClient:  # 同步停-观测-推理-执行主控客户端类
             "state_format": self.config.state_format,  # 客户端编码发送的状态格式
             "virtual_camera": self.config.virtual_camera,  # 是否启用统一虚拟相机重投影层
             "task": self.config.task,  # 自然语言任务指令文本
+            "rtc_enabled": self.config.rtc_enabled,
             "k_exec": self.config.k_exec,  # 每个动作块实际执行的步数
             "hz": self.config.hz,  # 动作执行目标控制频率（Hz）
             "active_arms": list(self.config.active_arms),  # 本次允许运动的活动臂列表
@@ -281,81 +297,126 @@ class SyncInferenceClient:  # 同步停-观测-推理-执行主控客户端类
             "camera_health": cam_health,  # 启动前相机健康检查快照
         }
 
-    def _control_loop(self, health: HealthResponse, stats: RolloutStats) -> None:  # 执行同步 停-观测-推理-执行 主循环
-        consecutive_timeouts = frame_seq = 0  # 初始化连续网络超时计数与单调递增帧序号
-        while not self._should_stop():  # 持续循环直至停机信号、急停事件或达到步数上限
-            if self.config.steps > 0 and stats.steps_completed >= self.config.steps:  # 配置了有限步数上限且已达标时正常退出
-                break  # 结束滚动推理循环
-            frame_seq += 1  # 递增本轮请求帧序号
-            t_loop0 = time.perf_counter()  # 记录整轮循环开始的单调时钟时间
+    def _capture(self, seq: int) -> _Frame:
+        started = time.perf_counter()
+        obs = self.executor.read_observation(timeout_s=self.config.obs_timeout_s)
+        t0 = time.perf_counter()
+        bundle = self.camera_rig.capture(
+            max_frame_age_ms=self.config.max_frame_age_ms, max_skew_ms=self.config.max_camera_skew_ms
+        )
+        capture_ms = (time.perf_counter() - t0) * 1000
+        state = observation_to_state_vector(
+            obs, state_format=self.config.state_format, reference=self.config.gripper_reference,
+            T_base_from_table=self.config.T_base_from_table,
+            embodiment_config_path=self.config.embodiment_config_path,
+        )
+        req = InferRequest(
+            request_id=f"{self._session_id}-{seq:06d}", frame_seq=seq, client_ts_ns=bundle.capture_ts_ns,
+            image_encoding=self.config.image_encoding, task=self.config.task, state=state,
+            images=bundle.images, camera_timestamps_ns=bundle.timestamps_ns,
+        )
+        return _Frame(req, obs, bundle, started, capture_ms)
 
-            try:  # 读取当前机器人锚点观测
-                anchor_obs = self.executor.read_observation(timeout_s=self.config.obs_timeout_s)
-            except Exception as exc:  # 读观测失败立即急停退出
-                self._fail_on_exception("read_observation_failed", exc, frame_seq=frame_seq)  # 触发 Fail-Closed 并记录帧号
-                break  # 终止主循环
-            t_cap0 = time.perf_counter()  # 记录多视角图像采集起点
-            try:  # 采集满足时效与同步偏斜要求的多相机帧
-                bundle = self.camera_rig.capture(  # 拉取同步图像束与时间戳元数据
-                    max_frame_age_ms=self.config.max_frame_age_ms, max_skew_ms=self.config.max_camera_skew_ms  # 强制帧龄与相机间偏斜上限（毫秒）
-                )
-            except CameraCaptureError as exc:  # 相机采集异常立即急停防盲动
-                self._trigger_fail_closed(f"camera_capture_failed:{exc}", frame_seq=frame_seq, error_type=type(exc).__name__, detail=str(exc))  # 锁存相机故障并急停
-                break  # 终止主循环
-            capture_ms = (time.perf_counter() - t_cap0) * 1000.0  # 计算图像采集耗时（毫秒）
+    def _predict(self, req: InferRequest, health: HealthResponse) -> tuple[InferResponse, float, int]:
+        resp, rtt, size = self.request_inference(req)
+        check_response_contract(resp, health, frame_seq=req.frame_seq)
+        if resp.rtc_applied != (req.rtc_prefix is not None):
+            raise ProtocolError("rtc_applied does not match the requested prefix")
+        return resp, rtt, size
 
-            try:  # 执行状态编码、初态门禁、网络推理与响应契约核验
-                state = observation_to_state_vector(  # 将机器人观测编码为策略所需状态向量
-                    anchor_obs,  # 当前锚点观测
-                    state_format=self.config.state_format,
-                    reference=self.config.gripper_reference,  # 夹爪终端参考系名称
-                    T_base_from_table=self.config.T_base_from_table,
-                    embodiment_config_path=self.config.embodiment_config_path,  # 可选具身配置路径
-                )
-                if stats.steps_completed == 0:  # 尚未完成首次有效步前持续检查初态是否处于分布内
-                    check_initial_state(state, health, strict=self.config.strict_init_state, ood_limit=self.config.init_state_ood_limit)  # 防止以严重 OOD 姿态启动模型推理
-                infer_req = InferRequest(  # 构造无 pickle 推理请求数据包
-                    request_id=f"{self._session_id}-{frame_seq:06d}",  # 拼接会话 ID 与 6 位补零帧序号形成唯一请求 ID
-                    frame_seq=frame_seq,  # 当前帧序号
-                    client_ts_ns=bundle.capture_ts_ns,  # 采集完成挂钟时间戳（纳秒）
-                    image_encoding=self.config.image_encoding,  # 指定图像编码方式
-                    task=self.config.task,  # 携带任务文本提示词
-                    state=state,  # 编码后的机器人状态向量
-                    images=bundle.images,  # 多视角同步图像字典
-                    camera_timestamps_ns=bundle.timestamps_ns,  # 各相机原始帧时间戳（纳秒）
-                )
-                infer_resp, rtt_ms, payload_bytes = self.request_inference(infer_req)  # 发起同步 HTTP 推理并获取耗时与字节数
-                check_response_contract(infer_resp, health, frame_seq=frame_seq)  # 核验响应动作块维度、有限值与语义契约
-                consecutive_timeouts = 0  # 成功收到合法响应后清零连续超时计数
-            except HttpTransportError as exc:  # 单独捕获传输层/超时异常以支持有限次数容忍重试
-                consecutive_timeouts += 1  # 累加连续网络失败次数
-                _LOGGER.error("Wi-Fi transport/timeout error (%d/%d) on frame_seq=%d: %s", consecutive_timeouts, self.config.max_consecutive_timeouts, frame_seq, exc)  # 打印当前容忍进度
-                if consecutive_timeouts >= self.config.max_consecutive_timeouts:  # 连续超时达阈值判定链路断开
-                    self._fail_on_exception("network_timeout_or_disconnect", exc, frame_seq=frame_seq)  # 触发 Fail-Closed 急停
-                    break  # 退出主循环
-                continue  # 未达阈值时丢弃本帧并重新观测重试
-            except Exception as exc:  # 非传输错误（编码/门禁/契约违规）零容忍立即急停
-                self._fail_on_exception("infer_failed", exc, frame_seq=frame_seq)  # 锁存推理阶段错误并急停
-                break  # 退出主循环
+    def _prefetch(self, req: InferRequest, health: HealthResponse) -> tuple[InferResponse, float, int]:
+        try:
+            return self._predict(req, health)
+        except Exception as exc:
+            # 阻断尚未发布的旧计划尾部，不能等整个动作块结束才检查后台错误。
+            self._fail_on_exception("rtc_prefetch_failed", exc, frame_seq=req.frame_seq)
+            raise
 
-            if self._should_stop():  # 网络推理返回后再次检查停机态，防止已急停仍继续下发动作
-                break  # 跳过执行直接退出
+    def _control_loop(self, health: HealthResponse, stats: RolloutStats) -> None:
+        if self.config.rtc_enabled:
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="rtc-http") as worker:
+                self._run_chunks(health, stats, worker)
+        else:
+            self._run_chunks(health, stats, None)
 
-            t_exec0 = time.perf_counter()  # 记录安全执行动作块耗时起点
-            try:  # 将动作块交由 C1 安全执行器做限幅校验并执行前 k_exec 步
-                chunk_input = self.safety_api.ActionChunkInput(  # 封装动作块输入契约对象
-                    frame_seq=frame_seq,  # 对应请求帧序号
-                    anchor_obs=anchor_obs,  # 严格绑定推理时的锚点观测以保证相对动作一致性
-                    raw_chunk=infer_resp.chunk,  # 远端模型返回的原始动作块数组
-                    action_semantics=infer_resp.action_semantics,  # 动作块语义标签
-                    test_scale_m=self.config.test_scale_m,  # 安全调试缩放上限（米）
+    def _run_chunks(
+        self, health: HealthResponse, stats: RolloutStats, worker: ThreadPoolExecutor | None
+    ) -> None:
+        consecutive_timeouts = frame_seq = 0
+        pending: tuple[_Frame, Future[tuple[InferResponse, float, int]]] | None = None
+        while not self._should_stop():
+            if self.config.steps > 0 and stats.steps_completed >= self.config.steps:
+                break
+
+            try:
+                if pending is None:
+                    frame_seq += 1
+                    frame = self._capture(frame_seq)
+                    if stats.steps_completed == 0:
+                        check_initial_state(
+                            frame.req.state, health, strict=self.config.strict_init_state,
+                            ood_limit=self.config.init_state_ood_limit,
+                        )
+                    infer_resp, rtt_ms, payload_bytes = self._predict(frame.req, health)
+                else:
+                    frame, future = pending
+                    pending = None
+                    infer_resp, rtt_ms, payload_bytes = future.result()
+                consecutive_timeouts = 0
+            except CameraCaptureError as exc:
+                self._fail_on_exception("camera_capture_failed", exc, frame_seq=frame_seq)
+                break
+            except HttpTransportError as exc:
+                consecutive_timeouts += 1
+                _LOGGER.error("Network timeout on frame_seq=%d: %s", frame_seq, exc)
+                if worker is not None or consecutive_timeouts >= self.config.max_consecutive_timeouts:
+                    self._fail_on_exception("network_timeout_or_disconnect", exc, frame_seq=frame_seq)
+                    break
+                continue
+            except Exception as exc:
+                self._fail_on_exception("infer_failed", exc, frame_seq=frame_seq)
+                break
+
+            if self._should_stop():
+                break
+
+            infer_req = frame.req
+            offset = infer_req.rtc_delay
+            # 已交给 C1 的重叠点不重放。剩余目标仍然相对于本次拍照时的原始锚点。
+            chunk_input = self.safety_api.ActionChunkInput(
+                frame_seq=frame_seq, anchor_obs=frame.anchor,
+                raw_chunk=infer_resp.chunk[offset:], action_semantics=infer_resp.action_semantics,
+                test_scale_m=self.config.test_scale_m,
+            )
+            count = min(self.config.k_exec, len(chunk_input.raw_chunk))
+            another = self.config.steps <= 0 or stats.steps_completed + 1 < self.config.steps
+            t_exec0 = time.perf_counter()
+            try:
+                options = {}
+                if worker is not None and another:
+                    lead = min(max(1, count - 1), max(1, math.ceil(rtt_ms * self.config.hz / 1000)))
+
+                    def prefetch(completed: int) -> None:
+                        nonlocal pending
+                        if completed != count - lead or self._should_stop():
+                            return
+                        upcoming = self._capture(frame_seq + 1)
+                        tail = chunk_input.raw_chunk[completed:completed + self.config.k_exec]
+                        upcoming.req.rtc_prefix = reanchor_action_chunk_20d(
+                            tail, infer_req.state, upcoming.req.state
+                        ).astype(np.float32)
+                        upcoming.req.rtc_delay = lead
+                        pending = upcoming, worker.submit(self._prefetch, upcoming.req, health)
+
+                    options["before_step"] = prefetch
+                report = self.executor.execute_chunk(
+                    chunk_input, k_exec=self.config.k_exec, hz=self.config.hz, **options
                 )
-                report = self.executor.execute_chunk(chunk_input, k_exec=self.config.k_exec, hz=self.config.hz)  # 执行 k_exec 步动作并取回安全报告
-            except Exception as exc:  # 安全执行过程抛出异常则立即急停
-                self._fail_on_exception("safety_execute_chunk_failed", exc, frame_seq=frame_seq)  # 锁存执行阶段异常并急停
-                break  # 退出主循环
-            exec_ms = (time.perf_counter() - t_exec0) * 1000.0  # 计算动作块执行耗时（毫秒）
-            loop_total_ms = (time.perf_counter() - t_loop0) * 1000.0  # 计算整轮滚动推理总耗时（毫秒）
+            except Exception as exc:
+                self._fail_on_exception("safety_execute_chunk_failed", exc, frame_seq=frame_seq)
+                break
+            exec_ms = (time.perf_counter() - t_exec0) * 1000.0
+            loop_total_ms = (time.perf_counter() - frame.started) * 1000.0
 
             executed_steps = int(getattr(report, "executed_steps", 0))  # 提取实际执行步数
             chunk_rejected, chunk_aborted = bool(getattr(report, "chunk_rejected", False)), bool(getattr(report, "aborted", False))  # 提取整块拒绝与中途终止标志
@@ -377,14 +438,15 @@ class SyncInferenceClient:  # 同步停-观测-推理-执行主控客户端类
                     self._logger.log_step(  # 写入 session.jsonl 的 step 记录
                         frame_seq=frame_seq, request_id=infer_req.request_id, client_ts_ns=infer_req.client_ts_ns,  # 帧标识与客户端采集时间戳（ns）
                         server_ts_ns=infer_resp.server_ts_ns, image_encoding=self.config.image_encoding,  # 服务端时间戳（ns）与图像编码
-                        payload_bytes=payload_bytes, capture_ms=capture_ms, rtt_ms=rtt_ms, infer_ms=infer_resp.infer_ms,  # 载荷字节与采图/RTT/推理耗时（ms）
+                        payload_bytes=payload_bytes, capture_ms=frame.capture_ms, rtt_ms=rtt_ms, infer_ms=infer_resp.infer_ms,  # 载荷字节与采图/RTT/推理耗时（ms）
                         decode_ms=infer_resp.decode_ms, preprocess_ms=infer_resp.preprocess_ms,  # 服务端解码与预处理耗时（ms）
                         postprocess_ms=infer_resp.postprocess_ms, server_total_ms=infer_resp.server_total_ms,  # 服务端后处理与总耗时（ms）
-                        exec_ms=exec_ms, loop_total_ms=loop_total_ms, camera_timestamps_ns=bundle.timestamps_ns,  # 本地执行/总循环耗时（ms）与相机时间戳
-                        camera_max_age_ms=bundle.max_age_ms, camera_skew_ms=bundle.skew_ms, state=state,  # 帧龄、相机偏斜（ms）与状态向量
+                        exec_ms=exec_ms, loop_total_ms=loop_total_ms, camera_timestamps_ns=infer_req.camera_timestamps_ns,  # 本地执行/总循环耗时（ms）与相机时间戳
+                        camera_max_age_ms=frame.bundle.max_age_ms, camera_skew_ms=frame.bundle.skew_ms, state=infer_req.state,  # 帧龄、相机偏斜（ms）与状态向量
                         chunk=infer_resp.chunk, has_norm_stats=infer_resp.has_norm_stats,  # 原始动作块与归一化统计标志
                         action_semantics=infer_resp.action_semantics, model_id=infer_resp.model_id,  # 动作语义与模型标识
-                        safety_report=report, images=bundle.images if self.config.save_frames else None,  # 安全执行报告与可选落盘图像帧
+                        safety_report=report, images=frame.bundle.images if self.config.save_frames else None,
+                        rtc_applied=infer_resp.rtc_applied, rtc_offset=offset,  # 安全执行报告与可选落盘图像帧
                     )
                 except Exception as exc:  # 遥测落盘失败立即急停以保证实验记录完整
                     self._fail_on_exception("logger_step_failed", exc, frame_seq=frame_seq)  # 锁存日志写入失败原因并急停
@@ -398,13 +460,37 @@ class SyncInferenceClient:  # 同步停-观测-推理-执行主控客户端类
                 if self._stop_reason is None:  # 保留最早停机原因
                     self._stop_reason = getattr(report, "stop_reason", None) or getattr(report, "abort_reason", None) or "safety_chunk_aborted"  # 按优先级提取中止原因
                 break  # 结束控制循环
-            if self.config.steps <= 0 or stats.steps_completed < self.config.steps:  # 非最后一步时插入块间稳定等待
+            if pending is not None:
+                frame_seq += 1
+                upcoming, future = pending
+                delay = upcoming.req.rtc_delay
+                # 只有实际走完的重叠窗口才可以从新计划中跳过。旧指令被限幅就重新取景。
+                if (
+                    executed_steps != count or report.partial_publish_steps
+                    or (self.config.mode == "closed_loop_safe" and report.published_steps != count)
+                ):
+                    self._trigger_fail_closed("rtc_incomplete_execution", frame_seq=frame_seq)
+                    break
+                if any(step.clamped for step in report.step_results[-delay:]):
+                    try:
+                        future.result()
+                        if self._logger is not None:
+                            self._logger.log_rtc_discard(frame_seq, "clamped_overlap")
+                    except Exception as exc:
+                        self._fail_on_exception("rtc_prefetch_failed", exc, frame_seq=frame_seq)
+                        break
+                    pending = None
+                    # 放弃已过时的计划。按原控制周期读取下一拍反馈，避免把同拍回读当成跟踪结果。
+                    if self.config.mode == "closed_loop_safe":
+                        self._settle_after_chunk(minimum_s=1.0 / self.config.hz)
+            elif another and worker is None:
                 self._settle_after_chunk()  # 闭环模式下等待机械振动衰减后再采下一帧
 
-    def _settle_after_chunk(self) -> None:  # 闭环块间短时分片等待，同时保持对停机请求的低延迟响应
-        if self.config.mode != "closed_loop_safe" or self.config.post_chunk_settle_s <= 0.0:  # 仅闭环模式且配置正等待时长时启用
+    def _settle_after_chunk(self, *, minimum_s: float = 0.0) -> None:  # 闭环块间短时分片等待，同时保持对停机请求的低延迟响应
+        delay = max(self.config.post_chunk_settle_s, minimum_s)
+        if self.config.mode != "closed_loop_safe" or delay <= 0.0:  # 仅闭环模式且配置正等待时长时启用
             return  # 跳过等待
-        settle_end = time.perf_counter() + float(self.config.post_chunk_settle_s)  # 计算稳定等待结束的单调时间戳
+        settle_end = time.perf_counter() + delay  # 计算稳定等待结束的单调时间戳
         while time.perf_counter() < settle_end and not self._should_stop():  # 循环直至超时或收到停机信号
             time.sleep(min(0.02, max(0.0, settle_end - time.perf_counter())))  # 按最多 20 ms 分片休眠以保证及时响应急停
 

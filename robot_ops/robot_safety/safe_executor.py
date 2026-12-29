@@ -711,6 +711,7 @@ class SafeMotionExecutor:
         *,
         confirm_fn: Callable[[str], bool] | None = None,
         pace_in_dry_run: bool = False,
+        before_step: Callable[[int], None] | None = None,
         obs_timeout_s: float | None = None,
     ) -> ChunkExecutionReport:
         t0_ns, entry_epoch, cfg = int(self._mono_fn()), self._guard.epoch, self._config
@@ -845,6 +846,13 @@ class SafeMotionExecutor:
                         aborted = True
                         reason = self._guard.estop_reason or "Interrupted during pacing sleep."
                         break
+                if before_step is not None:
+                    try:
+                        before_step(idx)
+                    except Exception as exc:
+                        reason = f"Pre-step observation failed: {exc}"
+                        self._guard.trigger_estop(reason)
+                        return _rep(results, req_steps, True, reason)
                 res = self._step_locked(
                     v_obs,
                     entry_epoch,

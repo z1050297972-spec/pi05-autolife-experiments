@@ -1,5 +1,7 @@
 # AutoLife 双腕位姿核验（[`robot_ops/robot_posture/`](../../robot_ops/robot_posture/)）
 
+用 Pika 双手实时控制双腕与夹爪，见 [UMI 遥操与现场验收](../umi_teleop.md)。
+
 双腕目标直接取自 AutoLife 基座系。头摄的位置、朝向和成像参数不参与确定腕部目标。改变头部角度可以改变预览画面，不能改变双腕目标。
 
 [默认回放起手](../../assets/autolife_310/rollout_init_pose.json) 是瓶子交接任务的离线模型预设。腿腰使用该工位实测值，头颈和双臂采用规划解。文件包含配套的桌面到基座变换及左右指尖位姿。回放约定双爪全开为 1.0，设备下发前按标定投影到控制器可达范围。历史实测保存在 `live_snapshot_eef.json` 和 `live_snapshot_joints.json`。

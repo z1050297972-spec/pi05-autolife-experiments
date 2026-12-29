@@ -15,6 +15,7 @@ from policy_contract import EXPECTED_ACTION_SEMANTICS
 from se3_math.quaternion import quat_geodesic_angle_deg, quat_mul_xyzw
 from se3_math.validators import (
     as_finite_float,
+    as_finite_int,
     as_finite_vec,
     as_positive_int,
     as_real_numeric_array,
@@ -415,6 +416,8 @@ class SafeMotionExecutor:
         step_index: int = 0,
         confirm_fn: Callable[[str], bool] | None = None,
         obs_timeout_s: float = 1.0,
+        publish_permit: Callable[[RobotObservation], bool] | None = None,
+        command_deadline_mono_ns: int | None = None,
     ) -> SafeStepResult:
         entry_epoch = self._guard.epoch
         with self._txn_lock:
@@ -433,6 +436,8 @@ class SafeMotionExecutor:
                 confirm_fn,
                 obs_timeout_s,
                 True,
+                publish_permit,
+                command_deadline_mono_ns,
             )
 
     def _step_locked(
@@ -451,6 +456,9 @@ class SafeMotionExecutor:
         confirm_fn: Any,
         obs_timeout_s: float,
         arm_wd: bool,
+        publish_permit: Callable[[RobotObservation], bool] | None = None,
+        command_deadline_mono_ns: int | None = None,
+        *,
         hz: float | None = None,
         adaptive_substeps: bool = False,
     ) -> SafeStepResult:
@@ -488,10 +496,24 @@ class SafeMotionExecutor:
                 if not self._guard.check_watchdog() or not self._guard.arm_watchdog(start_thread=True):
                     return rej(f"Watchdog E-Stop active: {self._guard.estop_reason}", True)
             try:
+                min_recv = min_source = None
+                if publish_permit is not None and isinstance(self._backend, Ros2RobotBackend):
+                    # UMI 许可已返回。原厂双路时间戳使用机载 Unix 时钟，接收时间使用单调时钟。
+                    min_recv = int(self._mono_fn())
+                    min_source = int(self._wall_fn()) / 1e9
+                    if command_deadline_mono_ns is not None:
+                        remaining = (command_deadline_mono_ns - min_recv) / 1e9
+                        if remaining <= 0:
+                            return rej("Command expired before post-permit feedback.")
+                        obs_timeout_s = min(obs_timeout_s, remaining)
                 obs = self._read_live_obs(
                     timeout_s=obs_timeout_s,
+                    min_recv_mono_ns=min_recv,
+                    min_source_ts_s=min_source,
                     check_stall=(cfg.mode == ExecutionMode.CLOSED_LOOP_SAFE),
                 )
+                if min_recv is not None and self._mono_fn() - min_recv > obs_timeout_s * 1e9:
+                    return rej("Post-permit feedback timeout.")
             except Exception as exc:
                 return rej(str(exc), self._guard.is_estopped, not self._guard.is_estopped)
 
@@ -653,6 +675,17 @@ class SafeMotionExecutor:
             anc_dl = int(anchor_obs.recv_monotonic_ns) + int(round(float(cfg.anchor_max_age_s) * 1e9))
             obs_dl = anc_dl if obs_dl is None else min(obs_dl, anc_dl)
 
+        if command_deadline_mono_ns is not None:
+            cmd_dl = as_finite_int(command_deadline_mono_ns, "command_deadline_mono_ns", min_val=1)
+            obs_dl = cmd_dl if obs_dl is None else min(obs_dl, cmd_dl)
+        if publish_permit is not None:
+            # 在读反馈、限幅和节流等待后复核使能，等待应答时不占发布锁。
+            try:
+                if publish_permit(obs.copy(read_only=True)) is not True:
+                    return rej("Motion permit withdrawn.")
+            except BaseException:
+                self._guard.trigger_estop("Motion permit check failed")
+                raise
         eef_pub = grip_pub = False
         try:
             with self._guard.publish_slot(

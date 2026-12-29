@@ -99,13 +99,13 @@
 | [`embodiment/embodiment_specs/`](embodiment/embodiment_specs/) [说明](docs/embodiment/embodiment_specs.md) | **L1 硬件规格**（整包扁平同步） | 左右臂标识、指尖参考点枚举、Pika/AutoLife 位姿或躯干+颈部关节角（零磁盘 I/O） | 只读物理常数/拓扑/安全空间范围、规范指尖系 $E^*$ 外参及互转位姿、零 URDF 头摄/躯干解析 FK、IK/四连杆参数字典 |
 | [`embodiment/virtual_camera/`](embodiment/virtual_camera/) [说明](docs/embodiment/virtual_camera.md) | **L1 单域模块**（核心 5 文件扁平同步） | [`config/virtual_camera.yaml`](config/virtual_camera.yaml)（或单文件标定）、设备档案（`pika`/`autolife_real`/`autolife_model`）、三路原始 RGB 帧及可选头姿 | 校验后相机配置对象、统一虚拟相机重映射后的三路 RGB 帧、重力横滚调平图像与 3D→原始像素 `(u, v)` 投影 |
 | [`embodiment/gripper_mapping/`](embodiment/gripper_mapping/) [说明](docs/embodiment/gripper_mapping.md) | **L1 单域模块**（核心 3 文件扁平同步） | [`config/gripper_mapping.yaml`](config/gripper_mapping.yaml)、Pika 物理米开度（`0–0.0967 m`）或 AutoLife 电机角（`0°–360°`）/`gripper_01`、单步限幅参数 | 双端 `1:1` 物理米开口（`m`）↔ AutoLife 电机角/`gripper_01` 双向映射、限幅结果 `GripperStepClampResult` 与实机对账误差报告 |
-| [`embodiment/device_connect/`](embodiment/device_connect/) [说明](docs/embodiment/device_connect.md) | **L1 设备连接**（机载 3 文件扁平同步） | Pika 本地串口/`pika_ros` ROS 2 流、AutoLife 310 IP/SSH 凭据、原厂 ROS 2 `eef_pose`/`joints_status` JSON 与待发指令载荷 | Pika 编码器开口与实时 `PoseStamped` 流、解析后的 AutoLife 双侧反馈快照、SSH 三步预检报告、线缆校验后的夹爪控制指令 |
+| [`embodiment/device_connect/`](embodiment/device_connect/) [说明](docs/embodiment/device_connect.md) | **L1 设备连接**（机载 4 文件扁平同步） | Pika 本地串口/`pika_ros` ROS 2 流、AutoLife 310 IP/SSH 凭据、原厂 ROS 2 `eef_pose`/`joints_status` JSON 与待发指令载荷 | Pika 编码器开口与实时 `PoseStamped` 流、解析后的 AutoLife 双侧反馈快照、SSH 三步预检报告、线缆校验后的夹爪控制指令、UMI 遥操消息传输 |
 | [`policy/policy_contract/`](policy/policy_contract/) [说明](docs/policy/policy_contract.md) | **L2 策略契约**（整包扁平同步） | 双臂 $SE(3)$ 轨迹/单帧位姿 + 物理米开度、模式（`umi_ego`/`umi`）与状态格式、已读取的元数据与块统计字典 | 规范 20D 状态与动作向量（单步↔块锚定双向转换）、AutoLife 手腕系展开目标轨迹、元数据与块样本误差 Fail-Fast 校验结果 |
 | [`policy/data_pipeline/`](policy/data_pipeline/) [说明](docs/policy/data_pipeline.md) | **L2 数据管线**（工作站离线） | Pika 原始多传感器录制目录、相机/手眼/夹爪配置；或已导出的三路 `umi_ego` LeRobot v3.0 数据集 | `raw_sync` 过滤切段计划 `plan.json`、[桌面标定与双手高度](docs/policy/data_pipeline.md#桌面标定与逐帧离桌高度)、标准 LeRobot v3.0 20D 块锚定数据集（Parquet+视频+统计+部署元数据）、无损剥离的纯 `umi` 数据集与验收报告 |
 | [`policy/train/`](policy/train/) [说明](docs/policy/train.md) | **L2 微调训练**（工作站离线） | LeRobot v3.0 20D 块锚定数据集、π0.5 预训练权重目录、训练超参与域适应预设（`v1`/`v2_vis_servo`/`v3_virtual_cam`） | `--dry-run-check` 零 GPU 预检报告；微调产出 `pretrained_model/` 与 `pretrained_model_ema/` 检查点及随包部署元数据 |
 | [`policy/inference/`](policy/inference/) [说明](docs/policy/inference.md) | **L2 双端推理**（`configs`+`shared`+`robot` 扁平同步） | 工作站：[`workstation_pi05.yaml`](config/workstation_pi05.yaml)+微调权重+310 C2 二进制请求（三路 RGB+20D 状态）；机载：[`robot_autolife_umi_ego.yaml`](config/robot_autolife_umi_ego.yaml)+三路相机+观测+50 步动作块 | 工作站：HTTP C2 二进制 50 步 20D 动作块与 `/health` 契约；机载：经 OOD 门禁与 `robot_safety` 下发的 20 Hz 控制指令及 JSONL/RGB 遥测日志 |
 | [`robot_ops/robot_safety/`](robot_ops/robot_safety/) [说明](docs/robot_ops/robot_safety.md) | **L2 机载安全**（核心 14 文件扁平同步） | 策略/CLI 局部或绝对动作（含 20D $E^*$ 动作块）、ROS 2/Mock 双腕与 7 轴关节/夹爪反馈、围栏与熔断阈值及三级执行模式 | 经 $E^*$ 共轭还原、工作空间截断、SLERP/步长限幅与净空检查后的安全控制指令及执行报告（超限触发物理熔断或急停锁存） |
-| [`robot_ops/robot_posture/`](robot_ops/robot_posture/) [说明](docs/robot_ops/robot_posture.md) | **L2 位姿准备**（机载 6 文件扁平同步） | [`config/robot_posture.yaml`](config/robot_posture.yaml)、AutoLife 基座系双腕快照（如 `rollout_init_pose.json`）、URDF 或机载实时相机/关节反馈 | 离线双臂 IK/碰撞/净空核验 JSON、模型回放快照与 Rerun `.rrd` 预览、实机三路相机/夹爪对账探针报告、分步安全复位动作 |
+| [`robot_ops/robot_posture/`](robot_ops/robot_posture/) [说明](docs/robot_ops/robot_posture.md) | **L2 位姿准备与遥操**（机载 9 文件扁平同步） | [`config/robot_posture.yaml`](config/robot_posture.yaml)、AutoLife 基座系双腕快照（如 `rollout_init_pose.json`）、URDF 或机载实时相机/关节反馈 | 离线双臂 IK/碰撞/净空核验 JSON、模型回放快照与 Rerun `.rrd` 预览、实机三路相机/夹爪对账探针报告、分步安全复位动作、[UMI 双手遥操与现场验收](docs/umi_teleop.md) |
 | [`robot_ops/verification/`](robot_ops/verification/) [说明](docs/robot_ops/verification.md) | **L2 离线验收**（工作站离线） | 原始采集或 LeRobot v3.0 数据集、AutoLife URDF 与实机快照资产、各阶段标定与配置参数 | Stage 2–4 几何/状态/动作量化审计 JSON 与可视化图、7-DOF URDF 闭环仿真回放报告（JSON + 6 面板 SVG + Rerun `.rrd`，输出至 `artifacts/verification/`） |
 | [`config/`](config/) | **集中配置**（机载 4-YAML 白名单） | 标定与部署超参（人工维护或标定产物回填） | 全仓唯一受管 YAML 配置：`virtual_camera.yaml`、`gripper_mapping.yaml`、`robot_posture.yaml`、`robot_autolife_umi_ego.yaml`、`workstation_pi05.yaml` |
 | [`tests/`](tests/) | **自动化护栏**（工作站离线） | 全仓 16 模块源码、受管配置、合成与快照测试夹具 | 16 模块单元回归结果与 [`tests/architecture/`](tests/architecture/) 6 道解耦/机载隔离/镜像布局门禁报告 |
@@ -132,6 +132,9 @@ cd "/home/shawn/Desktop/pi0.5微调实验记录"
 # 1. 全仓回归测试 + 六道架构解耦门禁，或按模块选择（run_tests.sh 自动配置 5 项 PYTHONPATH）
 bash scripts/run_tests.sh
 bash scripts/run_tests.sh tests/architecture se3_math robot_safety
+
+# Pika UMI 双手遥操离线模拟演练（详见 docs/umi_teleop.md）
+PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop
 
 # 2. 开训前零 GPU 端到端预检（校验元数据、SE(3) 块连乘与 20D processor 往返）
 /home/shawn/miniconda3/envs/lerobot/bin/python policy/train/train_pi05.py \

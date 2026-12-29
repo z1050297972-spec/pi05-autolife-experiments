@@ -1,6 +1,6 @@
 # `device_connect`（[`embodiment/device_connect/`](../../embodiment/device_connect/)）
 
-L1 设备通信与原厂消息线缆协议独立模块（工作站位于 `embodiment/device_connect/`，仅依赖标准库、`numpy`、`se3_math` 与 `embodiment_specs`；彻底零 `robot_safety` / `gripper_mapping` / `virtual_camera` / `robot_posture` 反向依赖）。机载子集（`__init__.py`、`autolife_ros2_protocol.py`、`onboard_gripper_agent.py`）随 [`scripts/sync_to_310.sh`](../../scripts/sync_to_310.sh) 扁平同步至 AutoLife 310 `device_connect/`。
+L1 设备通信与原厂消息线缆协议独立模块（工作站位于 `embodiment/device_connect/`，仅依赖标准库、`numpy`、`se3_math` 与 `embodiment_specs`；彻底零 `robot_safety` / `gripper_mapping` / `virtual_camera` / `robot_posture` 反向依赖）。机载子集（`__init__.py`、`autolife_ros2_protocol.py`、`onboard_gripper_agent.py`、`umi_stream.py`）随 [`scripts/sync_to_310.sh`](../../scripts/sync_to_310.sh) 扁平同步至 AutoLife 310 `device_connect/`。
 
 ## 模块划分
 
@@ -10,7 +10,8 @@ L1 设备通信与原厂消息线缆协议独立模块（工作站位于 `embodi
 | `onboard_gripper_agent.py` | 机载 + 工作站 | 310 机载夹爪专属 ROS 2 流代理（仅订阅 `joints_status` 并按需发布 `gripper_target`，零 EEF 机械臂 Publisher，`rclpy` 延迟导入） | `parse_autolife_gripper_feedback`, `build_validated_gripper_command`, `drain_fd_lines`, `run_probe_once`, `run_stream_agent` |
 | `autolife_ssh.py` | 工作站 | AutoLife 310 三步连接预检（Ping → SSH 免密与机载目录 → 夹爪 ROS 2 探针）与 `SshAutolifeGripperClient` 长连接客户端 | `AutolifeDualSnapshot`, `AutolifeSideSnapshot`, `MockAutolifeGripperClient`, `SshAutolifeGripperClient`, `run_autolife_preflight`, `format_preflight_report` |
 | `pika_link.py` | 工作站 | Pika Studio udev 软链发现与串口占用互斥检测（空闲时 `pyserial` 直读，运行 `pika_ros` 容器时自动切为容器 ROS 订阅） | `DirectSerialPikaReader`, `DockerRosPikaReader`, `MockPikaReader`, `discover_pika_studio_binding`, `open_best_pika_reader`, `pika_rad_to_distance_m` |
-| `pika_ros2_capture.py` | 工作站 | 松灵 Pika ROS 2 `PoseStamped` 实时位姿流只读采集（供 `core/spatial_calibration/pivot_cli.py --live` 调用，`rclpy` 延迟导入） | `capture_live_pika_poses` |
+| `pika_ros2_capture.py` | 工作站 | Pika 位姿标定采集、双手位姿与开度只读采样 | `capture_live_pika_poses`、`open_pika_hand_stream` |
+| `umi_stream.py` | 机载 + 工作站 | [UMI 遥操](../umi_teleop.md) 消息收发，工作站用 `autolife_ssh.open_umi_agent` 建立临时会话 | `open_channel`、`read_packet`、`write_packet` |
 | `interactive_cli.py` | 工作站 | Pika 绑定/占口诊断、编码器弧度/串口帧换算、AutoLife 310 SSH 三步预检与原厂 ROS 2 快照核验交互终端 | `run_interactive_session`, `run_offline_self_checks`, `main` |
 
 ## 验证

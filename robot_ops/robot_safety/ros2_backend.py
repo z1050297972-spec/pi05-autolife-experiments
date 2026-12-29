@@ -91,6 +91,8 @@ class _TopicSnapshot:
 class Ros2RobotBackend:
     """AutoLife 310 ROS 2 收发后端；``allow_publish=False`` 时严禁创建任何运动 publisher。"""
 
+    feedback_depth = 10
+
     def __init__(
         self,
         *,
@@ -203,10 +205,10 @@ class Ros2RobotBackend:
                         rclpy.init()
                     self._node = rclpy.create_node(self._node_name)
                 self._node.create_subscription(
-                    String, self._topics["eef_current"], lambda m: self._on_msg(m, True), 10
+                    String, self._topics["eef_current"], lambda m: self._on_msg(m, True), self.feedback_depth
                 )
                 self._node.create_subscription(
-                    String, self._topics["joints_status"], lambda m: self._on_msg(m, False), 10
+                    String, self._topics["joints_status"], lambda m: self._on_msg(m, False), self.feedback_depth
                 )
                 if self._allow_publish:
                     self._pub_eef = self._node.create_publisher(String, self._topics["eef_move"], 10)
@@ -378,26 +380,28 @@ class Ros2RobotBackend:
                     kind="parse_error" if err else "timeout",
                 )
 
+    def _publish_string(self, publisher: Any, data: str) -> None:
+        msg = self._str_cls()
+        msg.data = data
+        publisher.publish(msg)
+
     def publish_eef_pose(self, payload: Mapping[str, Any]) -> None:
         if not self._allow_publish or self._pub_eef is None:
             raise PermissionError(
                 "Ros2RobotBackend is read-only (DRY_RUN); EEF publish is forbidden."
             )
-        msg = self._str_cls()
-        msg.data = json.dumps(validate_eef_command_payload(payload), allow_nan=False)
-        self._pub_eef.publish(msg)
+        self._publish_string(self._pub_eef, json.dumps(validate_eef_command_payload(payload), allow_nan=False))
 
     def publish_gripper(self, payload: Mapping[str, Any]) -> None:
         if not self._allow_publish or self._pub_grip is None:
             raise PermissionError(
                 "Ros2RobotBackend is read-only (DRY_RUN); gripper publish is forbidden."
             )
-        msg = self._str_cls()
-        msg.data = json.dumps(
+        data = json.dumps(
             validate_gripper_command_payload(payload, gripper_mapper=self._gripper_mapper),
             allow_nan=False,
         )
-        self._pub_grip.publish(msg)
+        self._publish_string(self._pub_grip, data)
 
     def close(self) -> None:
         with self._lock:

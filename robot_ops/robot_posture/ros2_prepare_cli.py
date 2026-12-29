@@ -142,7 +142,7 @@ def _measure_commanded_errors(
     return max_pos, max_rot, max_grip
 
 
-def _preflight_validate_targets(
+def preflight_validate_targets(
     target_poses: dict[ArmSide, tuple[np.ndarray, np.ndarray]],
     safety_cfg: SafetyConfig,
     tip_transforms: dict[ArmSide, np.ndarray],
@@ -181,7 +181,7 @@ def _preflight_validate_targets(
             )
 
 
-def _check_live_head_static(
+def check_live_head_static(
     obs: RobotObservation,
     cfg: RobotPostureConfig,
     T_B_head_init: np.ndarray,
@@ -258,7 +258,7 @@ def execute_ros2_initial_wrist_pose(
     target = validate_observation_numerics(target)
     target_poses = {s: target.get_arm_pose(s) for s in ("left", "right")}
     target_grippers_01 = {s: safety_gm.command_target_01(target.get_gripper_01(s)) for s in ("left", "right")}
-    _preflight_validate_targets(
+    preflight_validate_targets(
         target_poses, safety_cfg, {s: cfg.T_wrist_from_e_star(s) for s in ("left", "right")}
     )
 
@@ -363,7 +363,7 @@ def execute_ros2_initial_wrist_pose(
                         except (ObservationReadError, RuntimeError) as exc:
                             abort_reason = str(exc)
                             break
-                        abort_reason = _check_live_head_static(cur_obs, cfg, T_B_head_init)
+                        abort_reason = check_live_head_static(cur_obs, cfg, T_B_head_init)
                         if abort_reason is not None:
                             break
                         max_pos_err, max_rot_err, max_grip_err = _measure_errors(

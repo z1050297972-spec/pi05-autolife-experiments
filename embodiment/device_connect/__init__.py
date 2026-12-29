@@ -1,6 +1,6 @@
 """``device_connect`` —— 工作站 Pika 本地硬件与 AutoLife 310 远端 SSH / 原厂 ROS 2 协议独立模块。
 
-机载部署同步 ``__init__.py``、``autolife_ros2_protocol.py`` 与 ``onboard_gripper_agent.py``；
+机载部署同步包入口、原厂协议、夹爪代理与 UMI 消息传输。
 工作站连接扩展子模块按需导出。
 """
 

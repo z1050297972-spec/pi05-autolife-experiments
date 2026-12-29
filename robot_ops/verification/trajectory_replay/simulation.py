@@ -20,6 +20,7 @@ from policy_contract import (
     rollout_action_chunk_on_autolife,
     unpack_bimanual_action_20d,
 )
+from robot_posture.config_loader import load_arm_jerk_limits_deg_s3
 from robot_posture.rollout_init_pose import (
     DEFAULT_INIT_POSE_JSON,
     load_rollout_init_pose_json,
@@ -31,7 +32,7 @@ from robot_safety import (
     SafeMotionExecutor,
     SafetyConfig,
 )
-from se3_math import as_finite_float
+from se3_math import as_finite_float, as_strict_bool
 
 from verification.e2e_sim import (
     AutolifeUrdfSimBackend,
@@ -45,6 +46,7 @@ from verification.e2e_sim.upstream_gates import verify_init_pose_fk
 @dataclass
 class Simulation:
     frames: list[dict[str, Any]]
+    source_ticks: list[int]
     clamped_steps: int
     stop_reason: str | None
     plan_stop_reason: str | None
@@ -52,6 +54,7 @@ class Simulation:
     actual: dict[str, np.ndarray]
     arm_speed_ratio: dict[str, float]
     gripper_speed_ratio: dict[str, float]
+    max_joint_jerk_ratio: float | None
     max_step_m: float
     max_rot_deg: float
     max_gripper_step_01: float
@@ -64,9 +67,11 @@ def simulate(
     *,
     init_pose_json: Path = DEFAULT_INIT_POSE_JSON,
     hz: float,
+    adaptive_substeps: bool = False,
 ) -> Simulation:
     """每块相对当前双腕执行一次。仅通过模拟后端的反馈推进机器人。"""
     hz = as_finite_float(hz, "hz", min_val=0.5, max_val=100.0)
+    as_strict_bool(adaptive_substeps, "adaptive_substeps")
     initial = load_rollout_init_pose_json(init_pose_json)
     # 旧快照记录标定上限，新快照记录控制器可达的全开值。
     full_open = DEFAULT_AUTOLIFE_GRIPPER_MAPPER.command_target_01(1.0)
@@ -100,6 +105,7 @@ def simulate(
                                    "tracking_stall_rot_err_deg", "max_consecutive_tracking_stall")},
     )
     clamped = wrist_clamped = gripper_clamped = 0
+    source_ticks = [0]
     reason = None
     with SafeMotionExecutor(
         config, backend=backend, adapters={EXPECTED_ACTION_SEMANTICS: adapter},
@@ -111,14 +117,23 @@ def simulate(
                 frame_seq=seq, anchor_obs=anchor,
                 raw_chunk=chunk, action_semantics=EXPECTED_ACTION_SEMANTICS,
             )
-            report = executor.execute_chunk(request, k_exec=len(chunk), hz=hz)
+            ticks = range(len(chunk) + 1)
+            if adaptive_substeps:
+                try:
+                    request, ticks = executor.plan_substeps(request, k_exec=len(chunk), hz=hz)
+                except (ValueError, OverflowError, RuntimeError) as exc:
+                    reason = f"子步规划失败，块 {seq}：{exc}"
+                    break
+            report = executor.execute_chunk(request, k_exec=ticks[-1], hz=hz)
+            start = source_ticks[-1]
+            source_ticks.extend(start + t for t in ticks[1:] if t <= report.published_steps)
             clamped += report.clamped_steps
             for step in report.step_results:
                 if step.clamped and (step.accepted or step.eef_published):
                     arms = (step.left, step.right)
                     wrist_clamped += any(a.pos_step_clamped or a.rot_step_clamped or a.ws_clamped for a in arms)
                     gripper_clamped += any(a.gripper_step_clamped for a in arms)
-            if report.aborted or report.estop_active or report.published_steps != len(chunk):
+            if report.aborted or report.estop_active or report.published_steps != ticks[-1]:
                 reason = report.stop_reason or "仿真未完整执行本块"
                 break
             # 最后一步的超速同样要读取反馈才会触发保护。
@@ -132,8 +147,13 @@ def simulate(
                 break
     frames = backend.frame_states
     actual, arm_speed, grip_speed = {}, {}, {}
+    jerk_ratio = None
+    if len(frames) >= 4:
+        joints = np.degrees([[frame[s]["q_rad"] for s in VALID_ARM_SIDES] for frame in frames])
+        jerk = np.diff(joints, n=3, axis=0) * hz**3
+        jerk_ratio = float(np.max(np.abs(jerk) / load_arm_jerk_limits_deg_s3()))
     for s in VALID_ARM_SIDES:
-        actual[s] = np.stack([autolife_wrist_to_canonical(frame[s]["T_wrist"], s) for frame in frames])
+        actual[s] = np.stack([autolife_wrist_to_canonical(frames[t][s]["T_wrist"], s) for t in source_ticks])
         velocity = np.stack([frame[s]["joint_step_rad"] for frame in frames]) * hz
         arm_speed[s] = float(np.max(velocity / solver.arm_velocity_limits_rad_s(s)))
         angles = np.radians([frame[s]["urdf_gripper_deg"] for frame in frames])
@@ -165,6 +185,6 @@ def simulate(
             wrists[s] = result[s]["T_B_robot"][-1]
         if plan_reason:
             break
-    return Simulation(frames, clamped, reason, plan_reason, {s: np.stack(p) for s, p in planned.items()},
-                      actual, arm_speed, grip_speed, config.max_step_m, config.rotation_step_deg(hz),
+    return Simulation(frames, source_ticks, clamped, reason, plan_reason, {s: np.stack(p) for s, p in planned.items()},
+                      actual, arm_speed, grip_speed, jerk_ratio, config.max_step_m, config.rotation_step_deg(hz),
                       config.max_gripper_step_01, wrist_clamped, gripper_clamped)

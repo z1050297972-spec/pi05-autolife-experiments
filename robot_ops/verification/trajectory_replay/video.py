@@ -1,4 +1,4 @@
-"""一台 AutoLife 三维仿真，按同一帧号显示原始画面和桌面系 E* 轨迹。"""
+"""按仿真控制拍渲染，原始图像与桌面系轨迹在录制端点同步切换。"""
 
 from __future__ import annotations
 
@@ -76,6 +76,21 @@ def _recorded_plots(ep: Episode):
     return result
 
 
+def _timeline(ep: Episode, run: Simulation):
+    # 只在下一个原始目标完成后切换录制画面。若中途停止，播完已执行的子步再续播原片。
+    tick = 0
+    for index, frames in enumerate(video_frames(ep)):
+        if index + 1 < len(run.source_ticks):
+            end = run.source_ticks[index + 1]
+        elif index == len(run.source_ticks) - 1:
+            end = len(run.frames)
+        else:
+            end = tick + 1
+        while tick < end:
+            yield tick, index, frames
+            tick += 1
+
+
 def write_video(
     path: Path, ep: Episode, run: Simulation, initial: dict, table: np.ndarray | None, hz: float,
 ) -> None:
@@ -90,25 +105,25 @@ def write_video(
         stream = container.add_stream("libx264", rate=Fraction(str(hz)).limit_denominator(1000))
         stream.width, stream.height, stream.pix_fmt = 1600, 900, "yuv420p"
         stream.options = {"crf": "18", "preset": "fast"}
-        for i, frames in enumerate(video_frames(ep)):
+        for tick, i, frames in _timeline(ep, run):
             image = Image.new("RGB", (1600, 900), "#E4EBEF")
             draw = ImageDraw.Draw(image)
             draw.rectangle((0, 0, 1600, 74), fill=INK)
             _text(draw, 28, 36, "AutoLife    /    录制轨迹回放", 28, "white", True)
             _text(draw, 540, 36, f"EP {ep.index:03d}    ·    原始 {ep.source}", 21, "#A9E9DF")
-            _text(draw, 1570, 36, f"回放  {i/hz:05.2f} s     {i+1:03d} / {total+1} 帧", 21, "white", right=True)
+            _text(draw, 1570, 36, f"回放  {tick/hz:05.2f} s     录制帧 {i+1:03d} / {total+1}", 21, "white", right=True)
             draw.rounded_rectangle((24, 92, 828, 622), 12, fill="white")
             draw.rounded_rectangle((848, 92, 1576, 622), 12, fill="white")
             _text(draw, 44, 121, f"AutoLife 三维仿真   ·   {hz:g} Hz", 22, bold=True)
-            stopped = run.stop_reason and i >= steps
+            stopped = run.stop_reason and tick >= steps
             status = "保护停止" if stopped else "仿真执行"
-            _text(draw, 808, 121, f"{status}    {min(i, steps)} / {total} 步", 20,
+            _text(draw, 808, 121, f"{status}    {min(tick, steps)} / {steps} 拍", 20,
                   RED if stopped else HANDS[0][2], True, True)
-            if i <= steps:
-                still = Image.fromarray(scene.render(run.frames[i], 804, 392))
+            if tick <= steps:
+                still = Image.fromarray(scene.render(run.frames[tick], 804, 392))
             image.paste(still, (24, 148))
             for j, (side, label, color) in enumerate(HANDS):
-                gap = 10 * run.frames[min(i, steps)][side]["gap_cm"]
+                gap = 10 * run.frames[min(tick, steps)][side]["gap_cm"]
                 _text(draw, 44+196*j, 563, f"{label}爪    {gap:.1f} mm", 19, color, True)
             _text(draw, 808, 563, "保持停止时的姿态" if stopped else table_label, 17, MUTED, right=True)
             if stopped:
@@ -134,10 +149,10 @@ def write_video(
             draw.rectangle((24, 846, 1576, 852), fill="#C2D0D7")
             draw.rectangle((24, 846, 24 + round(1552*i/total), 852), fill=HANDS[0][2])
             if run.stop_reason:
-                mark = 24 + round(1552*steps/total)
+                mark = 24 + round(1552*(len(run.source_ticks)-1)/total)
                 draw.line((mark, 841, mark, 857), RED, width=4)
             _text(draw, 26, 876, "下方为原始录制轨迹。保护停止后，录制画面和曲线继续播放，仿真不再运动。"
-                  if run.stop_reason else "下方为原始录制轨迹。三维仿真按同一帧号回放，不模拟物体接触。", 17, MUTED)
+                  if run.stop_reason else "下方为原始录制轨迹。子步之间保留最近的录制画面，仿真不模拟物体接触。", 17, MUTED)
             for j, (_, label, color) in enumerate(HANDS):
                 _text(draw, 1380+102*j, 877, "●  "+label+"手", 17, color, True)
             for packet in stream.encode(av.VideoFrame.from_image(image)):

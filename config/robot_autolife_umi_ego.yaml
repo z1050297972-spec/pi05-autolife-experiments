@@ -29,6 +29,8 @@ rollout:
   mode: "dry_run"
   # 两端均启用 RTC 时允许双臂在 dry_run 或 closed_loop_safe 下重叠推理与执行。
   rtc_enabled: false
+  # k_exec 计原始策略目标。双手同步插入子步，每个子步仍受安全层检查。
+  adaptive_substeps: true
   # 滚动推理总 chunk 次数（<=0 表示持续运行直到 Ctrl-C）
   steps: 40
   # [核心控制超参] 每个 50 步 chunk 实际执行步数后重新拍照推理：

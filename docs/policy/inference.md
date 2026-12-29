@@ -63,6 +63,16 @@ y_point_m: [Yx, Yy, Yz]
 
 训练和部署元数据的 `table_fingerprint` 记录 Pika 标定来源。运行时保持机器人标定不变，按每次双腕反馈重新计算两手桌面状态。保留原有的初始状态分布检查，程序不会移动双臂去套用某段示范的第一帧。
 
+## 双臂自适应细分
+
+标准启动脚本和录制回放共用 `config/robot_autolife_umi_ego.yaml`，其中 `rollout.adaptive_substeps` 默认开启。客户端可用 `--no-adaptive-substeps` 关闭，启动脚本可在 `--` 后透传该选项。直接构造 `ClientConfig` 或不加载配置时，须显式设置 `adaptive_substeps=True` 或传 `--adaptive-substeps`。仅用于双臂桌面系 20D 策略，要求真实的 `robot_safety` 包。
+
+每轮先选取 `k_exec` 个策略目标，再把过大的指尖动作和夹爪开合分成同步子步。每拍仍执行原安全检查。标准 10 Hz 下腕部单步上限为 25 mm 和 6.5°，夹爪按四连杆模型最陡开度区间保留 5% 速度余量，每拍约 7.42 mm，并受原行程限制。夹爪限值来自运动学模型，未测得电机真实负载响应。
+
+插入子步会延长本轮用时。若预计末拍已超出锚点有效期，执行器在第一拍之前拒绝整块。同步和 [RTC](../../policy/inference/RTC.md) 使用同一规划器，真机端不会自行调低指令频率。`step_confirm` 逐个子步确认。`dry_run` 延续模拟开度，传给模型的状态仍来自原始观测。
+
+在 `session.jsonl` 中，`source_ticks` 是本轮计划里原始目标对应的累计控制拍数，起点为 0。例如 `[0, 5, 8]` 代表两个目标分别在第 5、8 拍结束。实际执行、限幅、拒绝和发布拍数以 `safety_report` 为准。模型原始动作、训练数据和 C2 协议保持不变。
+
 ## 快速命令
 
 `ROBOT_TABLE` 应指向客户端所在机器的实测文件。用工作站启动脚本时，`bash scripts/launch_real_rollout.sh dry --table-calibration "$ROBOT_TABLE"` 中的路径在 310 端读取。

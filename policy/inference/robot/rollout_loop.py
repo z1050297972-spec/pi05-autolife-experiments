@@ -129,6 +129,8 @@ class SyncInferenceClient:
         config.validate()  # 构造期先校验配置参数完整性与范围合法性
         if config.rtc_enabled and not resolved_api.is_real_safety:
             raise ValueError("RTC requires robot_safety")
+        if config.adaptive_substeps and not resolved_api.is_real_safety:
+            raise ValueError("Adaptive substeps require robot_safety")
         _validate_executor_binding(config, executor, camera_rig)  # 构造期核对执行器模式、活动臂及后端/相机安全组合
 
         self.config = config  # 保存已校验的客户端配置
@@ -290,6 +292,7 @@ class SyncInferenceClient:
             "virtual_camera": self.config.virtual_camera,  # 是否启用统一虚拟相机重投影层
             "task": self.config.task,  # 自然语言任务指令文本
             "rtc_enabled": self.config.rtc_enabled,
+            "adaptive_substeps": self.config.adaptive_substeps,
             "k_exec": self.config.k_exec,  # 每个动作块实际执行的步数
             "hz": self.config.hz,  # 动作执行目标控制频率（Hz）
             "active_arms": list(self.config.active_arms),  # 本次允许运动的活动臂列表
@@ -407,8 +410,17 @@ class SyncInferenceClient:
             t_exec0 = time.perf_counter()
             try:
                 options = {}
+                source_ticks = tuple(range(count + 1))
+                execution = chunk_input
+                if self.config.adaptive_substeps:
+                    execution, source_ticks = self.executor.plan_substeps(
+                        chunk_input, k_exec=count, hz=self.config.hz,
+                        prefix_end=infer_req.rtc_prefix[offset - 1] if offset else None,
+                    )
                 if worker is not None and another:
-                    lead = min(max(1, count - 1), max(1, math.ceil(rtt_ms * self.config.hz / 1000)))
+                    # 往返时延按控制拍数计，RTC 前缀与已消费的偏移只按原动作计。
+                    lead = min(max(1, source_ticks[-1] - 1), max(1, math.ceil(rtt_ms * self.config.hz / 1000)))
+                    boundaries = {tick: i for i, tick in enumerate(source_ticks)}
                     end_wrists = apply_action_20d_to_autolife_wrists(
                         pose_to_se3(*frame.anchor.get_arm_pose("left")),
                         pose_to_se3(*frame.anchor.get_arm_pose("right")),
@@ -420,12 +432,13 @@ class SyncInferenceClient:
                     assert cfg.max_anchor_rot_drift_deg is not None
                     check_last = cfg.max_step_m > cfg.feedback_step_m or cfg.max_rot_deg > cfg.max_anchor_rot_drift_deg
 
-                    def prefetch(completed: int) -> None:
+                    def prefetch(tick: int) -> None:
                         nonlocal pending
-                        remaining = count - completed
-                        if pending is not None or remaining > lead or self._should_stop():
+                        remaining_ticks = source_ticks[-1] - tick
+                        if pending is not None or tick not in boundaries or remaining_ticks > lead or self._should_stop():
                             return
-                        upcoming = self._capture(frame_seq + 1, end_wrists=end_wrists if remaining > 1 or check_last else None)
+                        completed = boundaries[tick]
+                        upcoming = self._capture(frame_seq + 1, end_wrists=end_wrists if remaining_ticks > 1 or check_last else None)
                         if upcoming is None or self._should_stop():
                             return
                         tail = chunk_input.raw_chunk[completed:completed + self.config.k_exec]
@@ -437,12 +450,12 @@ class SyncInferenceClient:
                             gap = prefix[:, arm + 9]
                             np.clip(gap, *self.executor.gripper_command_bounds_m, out=gap)
                         upcoming.req.rtc_prefix = prefix
-                        upcoming.req.rtc_delay = remaining
+                        upcoming.req.rtc_delay = count - completed
                         pending = upcoming, worker.submit(self._prefetch, upcoming.req, health)
 
                     options["before_step"] = prefetch
                 report = self.executor.execute_chunk(
-                    chunk_input, k_exec=self.config.k_exec, hz=self.config.hz, **options
+                    execution, k_exec=source_ticks[-1], hz=self.config.hz, **options
                 )
             except Exception as exc:
                 self._fail_on_exception("safety_execute_chunk_failed", exc, frame_seq=frame_seq)
@@ -461,7 +474,7 @@ class SyncInferenceClient:
                 "step=%d/%s | rtt=%.1fms infer=%.1fms decode=%.2fms net=%.1fms bytes=%d | chunk=%s range=[%.3f, %.3f] | exec=%s/%s clipped=%s rejected=%s aborted=%s",  # 遥测行格式模板
                 frame_seq, self.config.steps if self.config.steps > 0 else "inf", rtt_ms, infer_resp.infer_ms,  # 帧号/目标步数、RTT 与推理耗时
                 infer_resp.decode_ms, max(0.0, rtt_ms - infer_resp.server_total_ms), payload_bytes, stats.last_chunk_shape,  # 解码耗时、估算纯网络耗时（钳制非负）、载荷字节与块形状
-                float(np.min(infer_resp.chunk)), float(np.max(infer_resp.chunk)), executed_steps, self.config.k_exec,  # 动作块最小/最大值与执行步数/目标步数
+                float(np.min(infer_resp.chunk)), float(np.max(infer_resp.chunk)), executed_steps, source_ticks[-1],
                 getattr(report, "clipped_steps", "?"), getattr(report, "rejected_steps", "?"), chunk_aborted,  # 安全限幅裁剪步数、拒绝步数与中止标志
             )
 
@@ -478,7 +491,7 @@ class SyncInferenceClient:
                         chunk=infer_resp.chunk, has_norm_stats=infer_resp.has_norm_stats,  # 原始动作块与归一化统计标志
                         action_semantics=infer_resp.action_semantics, model_id=infer_resp.model_id,  # 动作语义与模型标识
                         safety_report=report, images=frame.bundle.images if self.config.save_frames else None,
-                        rtc_applied=infer_resp.rtc_applied, rtc_offset=offset,  # 安全执行报告与可选落盘图像帧
+                        rtc_applied=infer_resp.rtc_applied, rtc_offset=offset, source_ticks=source_ticks,
                     )
                 except Exception as exc:  # 遥测落盘失败立即急停以保证实验记录完整
                     self._fail_on_exception("logger_step_failed", exc, frame_seq=frame_seq)  # 锁存日志写入失败原因并急停
@@ -498,12 +511,12 @@ class SyncInferenceClient:
                 delay = upcoming.req.rtc_delay
                 # 只有实际走完的重叠窗口才可以从新计划中跳过。旧指令被限幅就重新取景。
                 if (
-                    executed_steps != count or report.partial_publish_steps
-                    or (self.config.mode == "closed_loop_safe" and report.published_steps != count)
+                    executed_steps != source_ticks[-1] or report.partial_publish_steps
+                    or (self.config.mode == "closed_loop_safe" and report.published_steps != source_ticks[-1])
                 ):
                     self._trigger_fail_closed("rtc_incomplete_execution", frame_seq=frame_seq)
                     break
-                if any(step.clamped for step in report.step_results[-delay:]):
+                if any(step.clamped for step in report.step_results[source_ticks[count - delay]:]):
                     try:
                         future.result()
                         if self._logger is not None:

@@ -171,6 +171,7 @@ REQUIRED_FILES=(
   "robot_safety/safe_executor.py"
   "robot_safety/safety_guard.py"
   "robot_safety/safety_types.py"
+  "robot_safety/substeps.py"
   "robot_safety/workspace_clamp.py"
   "robot_posture/__init__.py"
   "robot_posture/ar_overlay.py"

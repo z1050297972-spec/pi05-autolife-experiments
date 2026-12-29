@@ -442,6 +442,10 @@ class SafetyGuard:
                 if s in self._last_quat
             }
 
+    def get_last_cmd_grippers(self) -> dict[ArmSide, float]:
+        with self._lock:
+            return dict(self._last_grip)
+
     def check_inactive_drift(self, obs: RobotObservation) -> str | None:
         notify: str | None = None
         err: str | None = None
@@ -509,6 +513,7 @@ class SafetyGuard:
         bubble_constraints: Mapping[ArmSide, ArmBubbleConstraint] | None = None,
         tip_transforms: Mapping[ArmSide, np.ndarray] | None = None,
         hz: float | None = None,
+        adaptive_substeps: bool = False,
     ) -> SafeStepResult:
         cfg = self._config
         rej = lambda msg, estop=False: SafeStepResult(
@@ -607,7 +612,8 @@ class SafetyGuard:
                     gr = self._gripper_mapper.clamp_step(
                         cg,
                         rg,
-                        cfg.max_gripper_step_01,
+                        (cfg.gripper_substep_01(hz, self._gripper_mapper.span_m)
+                         if adaptive_substeps and hz is not None else cfg.max_gripper_step_01),
                         prev_cmd_01=pg.get(side),
                         allowed_bounds_01=None if bub is None else bub.gripper_bounds_01,
                         for_command=True,

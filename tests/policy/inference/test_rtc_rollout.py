@@ -20,7 +20,8 @@ from robot_posture.rollout_init_pose import DEFAULT_INIT_POSE_JSON, load_rollout
 from robot_safety import ExecutionMode, SafeMotionExecutor, SafetyConfig
 
 
-def _run(tmp_path, *, mode="closed_loop_safe", steps=3, respond=None, k=4, settle=0., timeout=2., rtc=True, robot=None, hz=20):
+def _run(tmp_path, *, mode="closed_loop_safe", steps=3, respond=None, k=4, settle=0., timeout=2.,
+         rtc=True, robot=None, hz=20, adaptive_substeps=False):
     api = load_safety_api(allow_fallback=False)
     opts = SafetyConfig(
         mode=ExecutionMode(mode), active_arms=("left", "right"), install_signal_handlers=False,
@@ -58,13 +59,193 @@ def _run(tmp_path, *, mode="closed_loop_safe", steps=3, respond=None, k=4, settl
     cfg = ClientConfig(
         mode=mode, active_arms=opts.active_arms, steps=steps, hz=hz, k_exec=k,
         server_url="http://test", token="offline", T_base_from_table=np.eye(4),
-        rtc_enabled=rtc, post_chunk_settle_s=settle, install_signal_handlers=False, log_dir=tmp_path,
+        rtc_enabled=rtc, adaptive_substeps=adaptive_substeps,
+        post_chunk_settle_s=settle, install_signal_handlers=False, log_dir=tmp_path,
     )
     with httpx.Client(transport=httpx.MockTransport(mock_server)) as http:
         result = SyncInferenceClient(
             cfg, camera_rig=MockCameraRig(), executor=executor, safety_api=api, http_client=http
         ).run()
     return result, requests, start, executor.backend
+
+
+def test_adaptive_sync_executes_only_selected_targets_and_all_their_substeps(tmp_path):
+    from gripper_mapping import DEFAULT_AUTOLIFE_GRIPPER_MAPPER as mapper
+    from inference.configs import DEFAULT_ROBOT_CONFIG_PATH
+    from inference.robot.client import parse_client_args
+
+    argv = ["--config", str(DEFAULT_ROBOT_CONFIG_PATH)]
+    defaults, _ = parse_client_args(argv)
+    assert defaults.adaptive_substeps is True
+    assert parse_client_args([*argv, "--no-adaptive-substeps"])[0].adaptive_substeps is False
+
+    def grasp(frame, reply, executor):
+        reply.chunk[:2, 0] = [.030, .042]
+        reply.chunk[:2, 9] = [.060, .075]
+        reply.chunk[2:, 0] = 100
+
+    result, packets, start, backend = _run(
+        tmp_path, steps=1, respond=grasp, rtc=False, k=2, hz=10, adaptive_substeps=defaults.adaptive_substeps,
+    )
+    assert not result.stop_reason and result.steps_completed == len(packets) == 1
+    commands = backend.published_gripper_commands
+    assert len(commands) == len(backend.published_eef_commands) == 8
+    gaps = [mapper.motor_deg_to_opening_mm(c["left_gripper_target_joints_position"][0]) for c in commands]
+    np.testing.assert_allclose(gaps, [84, 78, 72, 66, 60, 65, 70, 75], atol=1e-4)
+    wrist = np.array([c["pos_left_in_robot"] for c in backend.published_eef_commands])
+    np.testing.assert_allclose(np.linalg.norm(wrist[[4, 7]] - start.left_pos, axis=1), [.030, .042], atol=1e-6)
+    log = [json.loads(line) for line in result.log_path.read_text().splitlines()]
+    record = next(row for row in log if row["event"] == "step")
+    assert record["source_ticks"] == [0, 5, 8]
+    assert record["safety_report"]["clamped_steps"] == 0
+    assert record["safety_report"]["executed_steps"] == 8
+
+
+def test_adaptive_sync_respects_last_gripper_command_with_lagging_feedback(tmp_path):
+    from gripper_mapping import DEFAULT_AUTOLIFE_GRIPPER_MAPPER as mapper
+
+    start = load_rollout_observation(DEFAULT_INIT_POSE_JSON)
+    start.left_gripper_01 = mapper.opening_mm_to_01(70.)
+    cfg = SafetyConfig(mode=ExecutionMode.CLOSED_LOOP_SAFE, active_arms=("left", "right"),
+                       install_signal_handlers=False, command_timeout_s=2.)
+    robot = SafeMotionExecutor.from_mock(cfg, initial_obs=start, tracking_alpha=.5)
+
+    def reverse(frame, reply, executor):
+        reply.chunk[0, 9] = .063 if frame.frame_seq == 1 else .0735
+
+    result, _, _, backend = _run(tmp_path, steps=2, respond=reverse, k=1, hz=10, robot=robot,
+                                 rtc=False, adaptive_substeps=True)
+    assert result.steps_completed == 2 and not result.stop_reason
+    gaps = [mapper.motor_deg_to_opening_mm(c["left_gripper_target_joints_position"][0])
+            for c in backend.published_gripper_commands]
+    np.testing.assert_allclose(gaps, [63, 68.25, 73.5], atol=1e-4)
+
+
+def test_closing_gripper_never_reopens_to_replay_lagging_feedback(tmp_path):
+    from gripper_mapping import DEFAULT_AUTOLIFE_GRIPPER_MAPPER as mapper
+
+    start = load_rollout_observation(DEFAULT_INIT_POSE_JSON)
+    start.left_gripper_01 = mapper.opening_mm_to_01(70.)
+    cfg = SafetyConfig(mode=ExecutionMode.CLOSED_LOOP_SAFE, active_arms=("left", "right"),
+                       install_signal_handlers=False, command_timeout_s=2.)
+    robot = SafeMotionExecutor.from_mock(cfg, initial_obs=start, tracking_alpha=.05)
+
+    def close(frame, reply, executor):
+        reply.chunk[0, 9] = (.063, .0565, .053)[frame.frame_seq-1]
+
+    result, _, _, backend = _run(tmp_path, steps=3, respond=close, k=1, hz=10, robot=robot,
+                                 rtc=False, adaptive_substeps=True)
+    assert result.steps_completed == 3 and not result.stop_reason
+    gaps = [mapper.motor_deg_to_opening_mm(c["left_gripper_target_joints_position"][0])
+            for c in backend.published_gripper_commands]
+    assert np.all(np.diff([70., *gaps]) <= 1e-7)
+    feedback = 70.
+    for gap in gaps:
+        assert abs(gap - feedback) <= 7.417
+        feedback += .05 * (gap - feedback)
+
+
+def test_substeps_project_float32_grips_into_custom_command_range():
+    from gripper_mapping import AutolifeGripperConfig, AutolifeGripperRangeMapper
+    from robot_safety import ActionChunkInput
+
+    mapper = AutolifeGripperRangeMapper(AutolifeGripperConfig(10., 360., 5., ((10., .09), (360., .01))))
+    cfg = SafetyConfig(active_arms=("left", "right"), install_signal_handlers=False)
+    api = load_safety_api(allow_fallback=False)
+    with SafeMotionExecutor.from_mock(cfg, gripper_mapper=mapper) as executor:
+        register_calibrated_canonical_adapter(executor, api, gripper_mapper=mapper)
+        raw = np.array([[0., 0., 0., 1., 0., 0., 0., 1., 0., .01] * 2], dtype=np.float32)
+        raw[0, 19] = .006
+        chunk = ActionChunkInput(1, executor.read_observation(), raw, EXPECTED_ACTION_SEMANTICS)
+        request, ticks = executor.plan_substeps(chunk, hz=10, k_exec=1)
+        np.testing.assert_allclose(request.raw_chunk[-1, [9, 19]], [.01, .01])
+        report = executor.execute_chunk(request, k_exec=ticks[-1], hz=10)
+        assert not report.aborted and not report.clamped_steps and not report.published_steps
+
+
+def test_adaptive_rtc_counts_original_targets_and_resumes_from_consumed_prefix(tmp_path):
+    from gripper_mapping import DEFAULT_AUTOLIFE_GRIPPER_MAPPER as mapper
+
+    def grasp(frame, reply, executor):
+        if frame.frame_seq == 1:
+            time.sleep(.15)
+            reply.chunk[:2, 9] = [.087, .075]
+        else:
+            # 已经执行的前缀以实际下发值为准，模型重新预测的首行必须跳过。
+            reply.chunk[:3, 9] = [.020, .070, .065]
+
+    result, packets, start, backend = _run(
+        tmp_path, steps=2, respond=grasp, k=2, hz=10, adaptive_substeps=True,
+    )
+    assert result.steps_completed == len(packets) == 2 and not result.stop_reason
+    assert packets[1].rtc_delay == 1
+    assert packets[1].rtc_prefix[0, 9] == pytest.approx(.075)
+    gaps = [mapper.motor_deg_to_opening_mm(c["left_gripper_target_joints_position"][0])
+            for c in backend.published_gripper_commands]
+    np.testing.assert_allclose(gaps, [87, 81, 75, 70, 65], atol=1e-4)
+    xyz = np.array([c["pos_left_in_robot"] for c in backend.published_eef_commands])
+    np.testing.assert_allclose(np.linalg.norm(xyz - start.left_pos, axis=1), [.001, .0015, .002, .003, .004], atol=2e-6)
+    records = [json.loads(line) for line in result.log_path.read_text().splitlines()]
+    assert [r["source_ticks"] for r in records if r["event"] == "step"] == [[0, 1, 3], [0, 1, 2]]
+
+
+@pytest.mark.parametrize("bad", ["oversized", "collinear"])
+def test_adaptive_plan_rejects_invalid_window_before_first_command(tmp_path, bad):
+    def invalid(frame, reply, executor):
+        if bad == "oversized":
+            reply.chunk[1, 0] = 1e20
+        else:
+            reply.chunk[1, 3:9] = [1., 0., 0., 1., 1e-7, 0.]
+
+    result, packets, _, backend = _run(tmp_path, steps=1, respond=invalid, k=2, hz=10, adaptive_substeps=True)
+    assert result.estopped and result.steps_completed == 0
+    assert len(packets) == 1
+    assert not backend.published_eef_commands and not backend.published_gripper_commands
+
+
+def test_stale_by_last_substep_refuses_the_window_before_any_motion():
+    from robot_safety import ActionChunkInput
+
+    cfg = SafetyConfig(mode=ExecutionMode.CLOSED_LOOP_SAFE, active_arms=("left", "right"),
+                       install_signal_handlers=False, command_timeout_s=2., anchor_max_age_s=1.)
+    with SafeMotionExecutor.from_mock(cfg, initial_obs=load_rollout_observation(DEFAULT_INIT_POSE_JSON)) as executor:
+        register_calibrated_canonical_adapter(executor, load_safety_api(allow_fallback=False))
+        anchor = executor.read_observation()
+        anchor.ts_ns -= 800_000_000
+        hold = np.array([[0., 0., 0., 1., 0., 0., 0., 1., 0., .06] * 2])
+        chunk = ActionChunkInput(1, anchor, hold, EXPECTED_ACTION_SEMANTICS)
+        request, ticks = executor.plan_substeps(chunk, hz=10, k_exec=1)
+        assert ticks == (0, 5)
+        report = executor.execute_chunk(request, k_exec=ticks[-1], hz=10)
+        assert report.aborted and report.chunk_rejected
+        assert report.published_steps == 0 and not executor.backend.published_eef_commands
+
+
+@pytest.mark.parametrize("rtc", [False, True])
+def test_adaptive_shadow_preserves_simulated_grip_without_altering_observations(tmp_path, rtc):
+    def hold(frame, reply, executor):
+        reply.chunk[:, 0] = 0.
+        reply.chunk[:, 9] = .070
+
+    result, packets, _, backend = _run(tmp_path, mode="dry_run", steps=3, k=2, hz=10,
+                                       adaptive_substeps=True, rtc=rtc, respond=hold)
+    assert not result.stop_reason and result.steps_completed == 3
+    assert [p.state[9] for p in packets] == pytest.approx([.09, .09, .09])
+    records = [json.loads(line) for line in result.log_path.read_text().splitlines()]
+    assert [r["source_ticks"] for r in records if r["event"] == "step"] == [[0, 3, 4], [0, 1, 2], [0, 1, 2]]
+    assert not backend.published_eef_commands and not backend.published_gripper_commands
+
+
+def test_rtc_takes_new_photo_instead_of_sending_a_partial_source_action(tmp_path):
+    def grasp(frame, reply, executor):
+        reply.chunk[:, 9] = .060
+        if frame.frame_seq == 1:
+            reply.chunk[0, 9] = .087
+
+    result, packets, _, backend = _run(tmp_path, steps=2, respond=grasp, k=2, hz=10, adaptive_substeps=True)
+    assert not result.stop_reason and result.steps_completed == 2
+    assert len(packets) == 2 and packets[1].rtc_prefix is None
+    assert len(backend.published_eef_commands) == 7
 
 
 def test_overlap_uses_new_camera_anchor_and_does_not_replay_consumed_targets(tmp_path):

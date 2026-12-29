@@ -24,7 +24,7 @@ def _errors(observed, expected) -> dict:
 
 def summarize_run(ep: Episode, run: Simulation, table: np.ndarray | None) -> dict:
     gm = DEFAULT_AUTOLIFE_GRIPPER_MAPPER
-    n = len(run.frames)
+    n = len(run.source_ticks)
     arms = {}
     for side, offset in zip(VALID_ARM_SIDES, ARM_OFFSETS, strict=True):
         grip = ep.actions[:n-1, offset + 9]
@@ -52,6 +52,9 @@ def save_trajectories(out: Path, ep: Episode, run: Simulation, hz: float) -> Non
         out / "trajectory.npz", recorded_states=ep.states, recorded_actions=ep.actions,
         goal_left=run.planned["left"], goal_right=run.planned["right"],
         feedback_left=run.actual["left"], feedback_right=run.actual["right"],
+        source_ticks=np.asarray(run.source_ticks, dtype=np.int64),
+        substep_joints_rad=np.array([[f[s]["q_rad"] for s in VALID_ARM_SIDES] for f in run.frames]),
+        substep_gap_m=np.array([[f[s]["gap_cm"] / 100 for s in VALID_ARM_SIDES] for f in run.frames]),
     )
     with (out / "frames.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
@@ -61,12 +64,14 @@ def save_trajectories(out: Path, ep: Episode, run: Simulation, hz: float) -> Non
                          "feedback_x_m", "feedback_y_m", "feedback_z_m", "feedback_gripper_mm",
                          "motor_deg", *(f"q{i}_deg" for i in range(1, 8))])
         for i, recorded in enumerate(ep.states):
+            tick = run.source_ticks[i] if i < len(run.source_ticks) else None
             for side, offset in zip(VALID_ARM_SIDES, ARM_OFFSETS, strict=True):
                 requested = ep.actions[i-1, offset+9] if i else ""
                 goal = run.planned[side][i, :3, 3] if i < len(run.planned[side]) else [""] * 3
-                row = [i, i / ep.fps, i / hz, side, *recorded[offset:offset+3], recorded[offset+9], *goal, requested]
-                if i < len(run.frames):
-                    state = run.frames[i][side]
+                row = [i, i / ep.fps, tick / hz if tick is not None else "", side,
+                       *recorded[offset:offset+3], recorded[offset+9], *goal, requested]
+                if tick is not None:
+                    state = run.frames[tick][side]
                     row.extend([*run.actual[side][i, :3, 3], 10 * state["gap_cm"], state["motor_deg"],
                                 *np.degrees(state["q_rad"])])
                 else:

@@ -13,6 +13,7 @@ from device_connect.autolife_ros2_protocol import (
     REQUIRED_EEF_COMMAND_KEYS,
 )
 from embodiment_specs import (
+    AUTOLIFE_GRIPPER_MODEL_GAP_MPS,
     ArmSide,
     DEFAULT_MIN_BIMANUAL_TIP_SEP_M,
     DEFAULT_NODE_ID,
@@ -339,6 +340,11 @@ class SafetyConfig(_DictMixin):
         rate = as_finite_float(hz, "hz", min_val=HARD_MIN_HZ, max_val=HARD_MAX_HZ)
         return min(self.max_rot_deg, self.max_measured_eef_rot_vel_dps / rate)
 
+    def gripper_substep_01(self, hz: float, span_m: float) -> float:
+        """在四连杆速度预算中保留 5% 余量，再与原单步开度保护取交集。"""
+        rate = as_finite_float(hz, "hz", min_val=HARD_MIN_HZ, max_val=HARD_MAX_HZ)
+        return min(self.max_gripper_step_01, .95 * AUTOLIFE_GRIPPER_MODEL_GAP_MPS / rate / span_m)
+
     @property
     def inactive_arms(self) -> tuple[ArmSide, ...]:
         return tuple(a for a in VALID_ARM_SIDES if a not in self.active_arms)
@@ -353,6 +359,7 @@ class ActionChunkInput:
     test_scale_m: float = 0.01
     test_rot_scale_deg: float | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    adaptive_substeps: bool = False
 
 
 @dataclass(frozen=True)

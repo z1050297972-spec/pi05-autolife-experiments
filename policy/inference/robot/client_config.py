@@ -58,6 +58,7 @@ class ClientConfig:
     virtual_camera: bool = False  # 是否启用三路统一虚拟相机重投影层
     embodiment_config_path: str | Path | None = None  # 可选 config/ 目录或自定义标定 YAML 路径
     rtc_enabled: bool = False
+    adaptive_substeps: bool = False
 
     def validate_rtc(self) -> None:
         if not as_strict_bool(self.rtc_enabled, "rtc_enabled"):
@@ -75,6 +76,11 @@ class ClientConfig:
         if self.image_encoding not in VALID_IMAGE_ENCODINGS:
             raise ValueError(f"Invalid image_encoding: {self.image_encoding!r}")
         as_strict_bool(self.virtual_camera, "virtual_camera")
+        if as_strict_bool(self.adaptive_substeps, "adaptive_substeps"):
+            if self.state_format != CANONICAL_TABLE_STATE_FORMAT or self.active_arms not in (
+                ("left", "right"), ("right", "left")
+            ):
+                raise ValueError("Adaptive substeps require a calibrated bimanual table policy.")
         self.validate_rtc()
         if self.state_format not in VALID_STATE_FORMATS:
             raise ValueError(f"Unsupported state_format: {self.state_format!r}")

@@ -115,6 +115,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # 启用控制的机械臂列表，auto 按状态格式自动推导
     p.add_argument("--active-arms", default="auto", help="Comma-separated active arms ('left,right', 'right', 'left', or 'auto')")
     p.add_argument("--max-step-m", type=float, default=ClientConfig.max_step_m)  # 单步末端最大平移限幅（m）
+    p.add_argument("--adaptive-substeps", action=argparse.BooleanOptionalAction, default=ClientConfig.adaptive_substeps,
+                   help="Subdivide bimanual targets before safety checks. k_exec counts original targets.")
     p.add_argument("--max-rot-deg", type=float, default=5.0)  # 单步末端最大旋转限幅（deg）
     p.add_argument("--max-gripper-step-01", type=float, default=0.15)  # 单步归一化夹爪最大变化量
     p.add_argument("--test-scale-m", type=float, default=0.01)  # 调试/缩放测试用平移尺度（m）
@@ -271,7 +273,9 @@ def main(argv: list[str] | None = None) -> int:
 
     # 未显式指定看门狗超时时，取 obs 超时与 read 超时 + 1s 余量中的较大值
     command_timeout_s = float(args.command_timeout_s) if args.command_timeout_s is not None else max(float(args.obs_timeout_s), float(args.read_timeout_s) + 1.0)
-    safety_api = load_safety_api(allow_fallback=use_mock_robot and not args.require_real_stage5 and not args.rtc_enabled)
+    safety_api = load_safety_api(allow_fallback=use_mock_robot and not (
+        args.require_real_stage5 or args.rtc_enabled or args.adaptive_substeps
+    ))
     # 装配安全执行器（含限幅、看门狗、工作空间边界、卡滞急停与信号处理）
     executor = build_safety_executor(
         safety_api,  # 已加载的 robot_safety API 模块
@@ -338,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
         init_state_ood_limit=args.init_state_ood_limit,
         virtual_camera=bool(args.virtual_camera),
         embodiment_config_path=emb_cfg_path,
-        rtc_enabled=args.rtc_enabled,
+        rtc_enabled=args.rtc_enabled, adaptive_substeps=args.adaptive_substeps,
     )  # 结束 ClientConfig 构造
     # 实例化同步推理客户端并执行完整滚动会话
     summary = SyncInferenceClient(cfg, camera_rig=camera_rig, executor=executor, safety_api=safety_api).run()

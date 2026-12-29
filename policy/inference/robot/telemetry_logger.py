@@ -137,6 +137,7 @@ class RolloutLogger:  # 在线推理回放的结构化 JSONL 遥测与可选图�
         images: Mapping[str, np.ndarray] | None = None,
         rtc_applied: bool = False,
         rtc_offset: int = 0,
+        source_ticks: tuple[int, ...] | None = None,
     ) -> dict[str, Any]:  # 返回实际写入 JSONL 的结构化步记录字典
         raw_report = safety_report if safety_report is not None else stage5_report  # 优先使用 safety_report，缺失时兼容旧字段
         network_overhead_ms = max(0.0, float(rtt_ms) - float(server_total_ms))  # 估算网络往返与排队开销（下界截断为 0）
@@ -199,6 +200,7 @@ class RolloutLogger:  # 在线推理回放的结构化 JSONL 遥测与可选图�
             "safety_report": report_dict,
             "rtc_applied": rtc_applied,
             "rtc_offset": rtc_offset,
+            "source_ticks": source_ticks,
         }
         if saved_frames is not None:  # 仅在确实保存了图像帧时附加相对路径索引
             record["saved_frames"] = saved_frames  # 记录三路图像相对路径

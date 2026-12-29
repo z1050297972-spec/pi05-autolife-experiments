@@ -85,7 +85,15 @@ def open_umi_agent(host: str, *, mode: str = "probe") -> Iterator[tuple[int, int
     user_host, _, _ = parse_and_validate_user_host(host)
     if mode not in ("probe", "dry-run", "live"):
         raise ValueError(f"Invalid UMI agent mode: {mode}")
-    manifest = Path(__file__).resolve().parents[2] / "scripts/sync_to_310.sh"
+    _root = next(
+        (
+            p
+            for p in Path(__file__).resolve().parents
+            if (p / "pyproject.toml").is_file() or (p / "config" / "virtual_camera.yaml").is_file()
+        ),
+        Path(__file__).resolve().parents[2],
+    )
+    manifest = _root / "scripts/sync_to_310.sh"
     payload = io.BytesIO()
     with tempfile.TemporaryDirectory() as stage:
         subprocess.run(["bash", str(manifest), "--local-dest", stage], check=True, stdout=subprocess.DEVNULL)

@@ -13,6 +13,20 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
+if __package__ in (None, ""):
+    _root = next(
+        (
+            p
+            for p in Path(__file__).resolve().parents
+            if (p / "pyproject.toml").is_file() or (p / "config" / "virtual_camera.yaml").is_file()
+        ),
+        Path(__file__).resolve().parents[3],
+    )
+    for _sub in ("robot_ops", "policy", "embodiment", "core", ""):
+        _cand = _root / _sub if _sub else _root
+        if _cand.is_dir() and str(_cand) not in sys.path:
+            sys.path.insert(0, str(_cand))
+
 from device_connect.autolife_ros2_protocol import teleop_monitor_topics
 from device_connect.umi_stream import read_packet, write_packet
 from embodiment_specs import VALID_ARM_SIDES

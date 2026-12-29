@@ -12,6 +12,8 @@ PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.um
 PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop --mode preview
 ```
 
+（也可直接运行脚本入口 `/usr/bin/python3 robot_ops/robot_posture/umi_teleop/cli.py ...`。）
+
 | 模式 | 输入与反馈 | 效果 |
 | --- | --- | --- |
 | `demo`（默认） | 合成双手轨迹 + 模拟机器人 | 无需硬件，输出模拟指令计数和松开后新增指令数 |

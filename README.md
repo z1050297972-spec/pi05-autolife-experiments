@@ -124,6 +124,9 @@ cd "/home/shawn/Desktop/pi0.5微调实验记录"
 bash scripts/run_tests.sh
 bash scripts/run_tests.sh tests/architecture se3_math robot_safety
 
+# Pika UMI 双手遥操离线模拟演练（详见 docs/umi_teleop.md）
+PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop
+
 # 2. 开训前零 GPU 端到端预检（校验元数据、SE(3) 块连乘与 20D processor 往返）
 /home/shawn/miniconda3/envs/lerobot/bin/python policy/train/train_pi05.py \
   --dry-run-check \

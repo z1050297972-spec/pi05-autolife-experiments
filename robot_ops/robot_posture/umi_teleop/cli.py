@@ -4,10 +4,25 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import subprocess
 import sys
 import time
 from collections.abc import Callable
+
+if __package__ in (None, ""):
+    _root = next(
+        (
+            p
+            for p in Path(__file__).resolve().parents
+            if (p / "pyproject.toml").is_file() or (p / "config" / "virtual_camera.yaml").is_file()
+        ),
+        Path(__file__).resolve().parents[3],
+    )
+    for _sub in ("robot_ops", "policy", "embodiment", "core", ""):
+        _cand = _root / _sub if _sub else _root
+        if _cand.is_dir() and str(_cand) not in sys.path:
+            sys.path.insert(0, str(_cand))
 
 from device_connect.autolife_ssh import DEFAULT_ROBOT_HOST, open_umi_agent
 from device_connect.pika_ros2_capture import open_pika_hand_stream
@@ -189,3 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"UMI 已停止，检查设备后重新启动。{exc}", file=sys.stderr)
         return 2
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

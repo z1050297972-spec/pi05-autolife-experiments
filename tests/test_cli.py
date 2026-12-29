@@ -169,6 +169,23 @@ def test_category_self_check_and_direct_tool_passthrough() -> None:
     assert cli.main(["core", "spatial_calibration", "--self-check"]) == 0
     assert cli.main(["virtual_camera", "--self-check"]) == 0
 
+    # 支持直接进顶层总菜单一眼看到 r) 真机实时推理启动向导，以及从总菜单 r / policy 菜单 r 一键进入
+    root_rollout_answers = iter(["r", "0", "3", "r", "0", "b", "0"])
+    root_rollout_logs: list[str] = []
+    assert cli.main([], input_fn=lambda _: next(root_rollout_answers), output_fn=root_rollout_logs.append) == 0
+    root_joined = "\n".join(root_rollout_logs)
+    assert "r) 真机实时推理启动向导 [rollout]" in root_joined
+    assert root_joined.count("真机实时推理启动向导（前台直连终端") == 2
+
+    # 支持 python scripts/cli.py rollout 与 inference --rollout 直达真机实时推理向导
+    rollout_logs: list[str] = []
+    assert cli.main(["rollout"], input_fn=lambda _: "0", output_fn=rollout_logs.append) == 0
+    assert "真机实时推理启动向导" in "\n".join(rollout_logs)
+
+    rollout_logs2: list[str] = []
+    assert cli.main(["inference", "--rollout"], input_fn=lambda _: "0", output_fn=rollout_logs2.append) == 0
+    assert "真机实时推理启动向导" in "\n".join(rollout_logs2)
+
 
 def test_eof_exits_cleanly() -> None:
     cli = _load_cli_module()

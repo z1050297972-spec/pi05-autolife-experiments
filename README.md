@@ -120,8 +120,9 @@
 ```bash
 cd "/home/shawn/Desktop/pi0.5微调实验记录"
 
-# 0. 按四大分类聚合的统一交互终端（打开总菜单 / 直达某分类 / 一键离线自检）
+# 0. 按四大分类聚合的统一交互终端（打开总菜单 / 直达某分类 / 直达真机推理向导 / 一键离线自检）
 /home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py
+/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py rollout
 /home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py embodiment
 /home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py --self-check
 
@@ -144,4 +145,12 @@ PYTHONDONTWRITEBYTECODE=1 /home/shawn/miniconda3/envs/lerobot/bin/python robot_o
 # 4. AutoLife 310 机载最小运行时安全同步（工作站嵌套源 → 310 扁平目标；先 --dry-run 核对白名单清单）
 bash scripts/sync_to_310.sh --dry-run
 bash scripts/sync_to_310.sh
+
+# 5. 真机实时推理（可直接跑上方 `python scripts/cli.py rollout` 交互向导，或用下方一键脚本；详见 docs/policy/inference.md）
+# 终端 1（工作站 GPU 服务端）：
+bash scripts/launch_real_rollout.sh server --checkpoint /path/to/finetuned_pi05/pretrained_model --device cuda:0 --port 18080
+# 终端 2（按 dry -> step -> run 渐进驱动 310；$ROBOT_TABLE 为 310 本机实测桌面标定路径）：
+bash scripts/launch_real_rollout.sh dry  --port 18080 --table-calibration "$ROBOT_TABLE"
+bash scripts/launch_real_rollout.sh step --port 18080 --table-calibration "$ROBOT_TABLE"
+bash scripts/launch_real_rollout.sh run  --port 18080 --table-calibration "$ROBOT_TABLE"
 ```

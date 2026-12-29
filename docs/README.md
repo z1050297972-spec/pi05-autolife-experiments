@@ -91,14 +91,14 @@
      ──► LeRobot 微调产出 pretrained_model / pretrained_model_ema + 部署元数据
            │
            ▼
-[5. 双端同步与真机安全闭环推理]  scripts/sync_to_310.sh + policy/inference/ + robot_ops/
+[5. 双端同步与真机安全闭环推理]  scripts/sync_to_310.sh + scripts/launch_real_rollout.sh + policy/inference/ + robot_ops/
   [工作站 GPU] server.py (strict 权重与契约校验 ──► 接收 C2 请求 ──► 输出 50 步 20D 动作块)
           ▲                                                          │
           │  Wi-Fi HTTP (C2 二进制协议 + Token + /health 心跳)       │
           │                                                          ▼
   [AutoLife 310] client.py (SHM 三路采样 + 虚拟相机重映射 + 基座实测桌面标定 + 20D 状态编码 + OOD 门禁)
                     ──► robot_safety SafeMotionExecutor (E* 共轭还原 + 四重围栏 + 三道熔断)
-                    ──► ROS 2 20 Hz 双腕与夹爪控制 + JSONL 遥测留存
+                    ──► ROS 2 10–20 Hz 双腕与夹爪控制 + JSONL/RGB 遥测留存（dry → step → run 渐进上机）
 ```
 
 ---
@@ -151,6 +151,7 @@
 
 ```bash
 python scripts/cli.py                          # 打开四大分类总菜单
+python scripts/cli.py rollout                  # 直接进入「真机实时推理启动向导」（双终端 server + dry/step/run）
 python scripts/cli.py core                     # 进入「空间标定与方向校准」菜单
 python scripts/cli.py embodiment               # 进入「硬件连接与设备校准」菜单
 python scripts/cli.py policy                   # 进入「数据整理、训练与推理」菜单
@@ -167,7 +168,7 @@ python scripts/cli.py <工具名> [原模块参数...]   # 直达单个工具并
 - **快速理解整体链路**：根目录 [`README.md`](../README.md) → 本文档 → [`policy/policy_contract.md`](policy/policy_contract.md) → [`robot_ops/verification.md`](robot_ops/verification.md)
 - **数据采集与微调训练**：[`init_pose_capture.md`](init_pose_capture.md) → [`policy/data_pipeline.md`](policy/data_pipeline.md) → [`policy/train.md`](policy/train.md)
 - **硬件标定与跨本体对齐**：[`embodiment/embodiment_specs.md`](embodiment/embodiment_specs.md) → [`core/spatial_calibration.md`](core/spatial_calibration.md) → [`embodiment/virtual_camera.md`](embodiment/virtual_camera.md) → [`embodiment/gripper_mapping.md`](embodiment/gripper_mapping.md)
-- **真机部署与安全执行**：[`embodiment/device_connect.md`](embodiment/device_connect.md) → [`robot_ops/robot_posture.md`](robot_ops/robot_posture.md) → [`robot_ops/robot_safety.md`](robot_ops/robot_safety.md) → [`policy/inference.md`](policy/inference.md)
+- **真机部署与实时推理**：[`embodiment/device_connect.md`](embodiment/device_connect.md) → [`robot_ops/robot_posture.md`](robot_ops/robot_posture.md) → [`robot_ops/robot_safety.md`](robot_ops/robot_safety.md) → [`policy/inference.md`](policy/inference.md#真机实时推理完整操作流程)（含 `scripts/launch_real_rollout.sh` 一键 `dry → step → run` 实操流程）
 
 ### 顶层专题文档
 

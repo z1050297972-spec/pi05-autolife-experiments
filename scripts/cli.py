@@ -6,6 +6,7 @@ from __future__ import annotations
 import builtins
 import importlib
 import importlib.util
+import inspect
 import os
 import sys
 from collections.abc import Callable, Sequence
@@ -145,8 +146,8 @@ CATEGORIES: tuple[CategorySpec, ...] = (
             CliToolSpec(
                 category="policy",
                 name="inference",
-                title="双端推理联调",
-                summary="核对两端配置、测通信速度和模型服务状态，生成启动命令",
+                title="双端推理与真机实时推理",
+                summary="核对两端配置、测通信速度，或打开真机实时推理启动向导（server / dry / step / run）",
                 module_path="inference.interactive_cli",
                 self_check_argv=("--self-check",),
             ),
@@ -203,6 +204,8 @@ def format_help() -> str:
         "  python scripts/cli.py <分类> --self-check      一键跑完该分类下所有离线自检",
         "",
         "常用示例:",
+        "  python scripts/cli.py rollout                  直接打开真机实时推理启动向导（双终端 server + dry/step/run）",
+        "  python scripts/cli.py inference --rollout      同上（也可从 policy -> 双端推理与真机启动 -> 7 进入）",
         "  python scripts/cli.py embodiment",
         "  python scripts/cli.py policy --self-check",
         "  python scripts/cli.py gripper_mapping --show-table",
@@ -227,6 +230,8 @@ def format_catalog(category_key: str | None = None) -> str:
         for tool in cat.tools:
             check_tag = "支持离线自检" if tool.self_check_argv is not None else "无自动自检"
             lines.append(f"  - {tool.name:20s} {tool.title}（{check_tag}）：{tool.summary}")
+        if cat.key == "policy":
+            lines.append("  - rollout              真机实时推理启动向导（快捷直达）：双终端启动 GPU 服务端与 310 真机 dry/step/run")
     return "\n".join(lines)
 
 
@@ -249,10 +254,22 @@ def run_tool_interactive(
     return 0 if res is None else int(res)
 
 
-def run_tool_cli(tool: CliToolSpec, argv: Sequence[str]) -> int:
+def run_tool_cli(
+    tool: CliToolSpec,
+    argv: Sequence[str],
+    *,
+    input_fn: InputFn = builtins.input,
+    output_fn: OutputFn = builtins.print,
+) -> int:
     """延迟导入指定模块并以命令行参数模式调用其 ``main(argv)``。"""
     mod = _load_tool_module(tool)
-    rc = mod.main(list(argv))
+    params = inspect.signature(mod.main).parameters
+    kwargs: dict[str, object] = {}
+    if "input_fn" in params:
+        kwargs["input_fn"] = input_fn
+    if "output_fn" in params:
+        kwargs["output_fn"] = output_fn
+    rc = mod.main(list(argv), **kwargs)
     return 0 if rc is None else int(rc)
 
 
@@ -317,13 +334,16 @@ def run_category_menu(
         output_fn("=" * 76)
         for idx, tool in enumerate(cat.tools, start=1):
             output_fn(f"  {idx}) {tool.title} [{tool.name}] —— {tool.summary}")
+        if cat.key == "policy":
+            output_fn("  r) 真机实时推理启动向导 [rollout] —— 直接配置权重/桌面标定，启动 server 与 310 真机 dry/step/run")
         output_fn("  s) 一键运行本分类全部离线自检")
         if allow_back:
             output_fn("  b) 返回上一级总菜单")
         output_fn("  0) 退出 (0 / q)")
 
         try:
-            choice = input_fn("请输入编号: ").strip().lower()
+            prompt_hint = "请输入编号 [0-3 / r / s]: " if cat.key == "policy" else "请输入编号: "
+            choice = input_fn(prompt_hint).strip().lower()
         except (EOFError, KeyboardInterrupt):
             output_fn("\n已退出。")
             return 0
@@ -351,6 +371,9 @@ def run_category_menu(
             except Exception as exc:
                 output_fn(f"  启动 {choice} 出错: {type(exc).__name__}: {exc}")
             continue
+        if cat.key == "policy" and choice in ("r", "rollout"):
+            run_tool_cli(TOOL_BY_NAME["inference"], ["--rollout"], input_fn=input_fn, output_fn=output_fn)
+            continue
         output_fn("输入无效，请按菜单中的编号或字母选择。")
 
 
@@ -368,12 +391,13 @@ def run_root_menu(
         for idx, cat in enumerate(CATEGORIES, start=1):
             tool_names = "、".join(t.title for t in cat.tools)
             output_fn(f"  {idx}) {cat.title} [{cat.key}] —— 包含：{tool_names}")
+        output_fn("  r) 真机实时推理启动向导 [rollout] —— 双终端一键配置并启动 GPU 服务端与 310 真机 dry/step/run")
         output_fn("  s) 一键运行全仓离线自检")
         output_fn("  l) 查看全部工具详细说明")
         output_fn("  0) 退出 (0 / q)")
 
         try:
-            choice = input_fn("请选择分类编号 [0-4 / s / l]: ").strip().lower()
+            choice = input_fn("请选择分类或快捷编号 [0-4 / r / s / l]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             output_fn("\n已退出工具箱。")
             return 0
@@ -401,6 +425,9 @@ def run_root_menu(
             except Exception as exc:
                 output_fn(f"  启动 {choice} 出错: {type(exc).__name__}: {exc}")
             continue
+        if choice in ("r", "rollout"):
+            run_tool_cli(TOOL_BY_NAME["inference"], ["--rollout"], input_fn=input_fn, output_fn=output_fn)
+            continue
         output_fn("输入无效，请输入 1-4、分类名，或输入 0 退出。")
 
 
@@ -427,6 +454,13 @@ def main(
         return 0
     if head == "--self-check":
         return run_self_checks(None, output_fn=output_fn)
+    if head in ("rollout", "--rollout"):
+        return run_tool_cli(
+            TOOL_BY_NAME["inference"],
+            ["--rollout", *rest],
+            input_fn=input_fn,
+            output_fn=output_fn,
+        )
 
     if head in CATEGORY_BY_KEY:
         if not rest:
@@ -441,12 +475,19 @@ def main(
             return 0
         if sub == "--self-check":
             return run_self_checks(head, output_fn=output_fn)
+        if head == "policy" and sub in ("rollout", "--rollout"):
+            return run_tool_cli(
+                TOOL_BY_NAME["inference"],
+                ["--rollout", *rest[1:]],
+                input_fn=input_fn,
+                output_fn=output_fn,
+            )
         if sub in TOOL_BY_NAME and TOOL_BY_NAME[sub].category == head:
             tool = TOOL_BY_NAME[sub]
             sub_args = rest[1:]
             if not sub_args:
                 return run_tool_interactive(tool, input_fn=input_fn, output_fn=output_fn)
-            return run_tool_cli(tool, sub_args)
+            return run_tool_cli(tool, sub_args, input_fn=input_fn, output_fn=output_fn)
         output_fn(f"分类 {head!r} 下没有工具 {sub!r}。可用工具: {[t.name for t in CATEGORY_BY_KEY[head].tools]}")
         return 2
 
@@ -454,7 +495,7 @@ def main(
         tool = TOOL_BY_NAME[head]
         if not rest:
             return run_tool_interactive(tool, input_fn=input_fn, output_fn=output_fn)
-        return run_tool_cli(tool, rest)
+        return run_tool_cli(tool, rest, input_fn=input_fn, output_fn=output_fn)
 
     output_fn(f"未识别的分类或工具: {head!r}\n\n{format_help()}")
     return 2

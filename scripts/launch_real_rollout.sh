@@ -21,7 +21,7 @@ WORKSTATION_IP="${WORKSTATION_IP:-10.1.179.3}"
 HOST="${PI05_HOST:-0.0.0.0}"
 PORT="${PI05_PORT:-18080}"
 DEVICE="${PI05_DEVICE:-cuda:1}"
-CHECKPOINT="${PI05_CHECKPOINT:-${EXP_ROOT}/artifacts/train/pi05_b3_rec_30ep_vc_3k/checkpoints/003000/pretrained_model}"
+CHECKPOINT="${PI05_CHECKPOINT:-${EXP_ROOT}/artifacts/train/bottle_transfer_1227_72_pi05/checkpoints/008000/pretrained_model}"
 WORKSTATION_CONFIG="${PI05_SERVER_CONFIG:-${EXP_ROOT}/config/workstation_pi05.yaml}"
 
 ROBOT_HOST="${ROBOT_HOST:-ubuntu@10.1.244.50}"
@@ -53,7 +53,7 @@ Commands:
   sync      执行 scripts/sync_to_310.sh 同步最新机载代码
 
 Options:
-  --checkpoint PATH       覆盖权重目录（默认 003000；也可传 002000 等）
+  --checkpoint PATH       覆盖权重目录（默认 ${CHECKPOINT}）
   --device DEV            覆盖工作站 GPU（默认 ${DEVICE}）
   --port PORT             覆盖推理端口（默认 ${PORT}）
   --host HOST             覆盖服务端绑定地址（默认 ${HOST}）
@@ -238,6 +238,7 @@ case "${CMD}" in
   server)
     if [[ ! -d "${CHECKPOINT}" ]]; then
       echo "ERROR: Checkpoint directory not found: ${CHECKPOINT}" >&2
+      echo "请用 --checkpoint 指定已有的 pretrained_model 目录，或设置 PI05_CHECKPOINT。" >&2
       exit 1
     fi
     TOKEN="$(resolve_token)"

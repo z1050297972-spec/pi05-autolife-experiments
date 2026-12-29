@@ -170,10 +170,7 @@ def _read_yaml_or_json(path: Path) -> dict[str, Any]:
     return data
 
 
-def load_controller_ik_spec_kwargs(
-    urdf_path: Path | str, *, controller_mode: str = DEFAULT_CONTROLLER_MODE,
-) -> dict[str, Any]:
-    """仅离线规划加载机载控制器的预留角和限速。回读与正运动学保留原始角度。"""
+def _controller_settings(controller_mode: str) -> dict[str, Any]:
     if not isinstance(controller_mode, str) or controller_mode not in CONTROLLER_MODES:
         raise ValueError(f"controller_mode must be one of {CONTROLLER_MODES}, got {controller_mode!r}.")
     archive = _read_yaml_or_json(EXP_ROOT / AUTOLIFE_CONTROLLER_REL_PATH)
@@ -183,7 +180,23 @@ def load_controller_ik_spec_kwargs(
         or source.get("robot_version") != AUTOLIFE_URDF_REL_PATH.stem
     ):
         raise ValueError(f"Expected controller settings for {DEFAULT_NODE_ID} / {AUTOLIFE_URDF_REL_PATH.stem}.")
-    controller = archive["controller"]
+    return archive["controller"]
+
+
+def load_arm_jerk_limits_deg_s3(controller_mode: str = DEFAULT_CONTROLLER_MODE) -> np.ndarray:
+    key = f"ARM_JERK_LIMIT_{controller_mode}"
+    values = _controller_settings(controller_mode)[key]
+    limits = as_finite_vec(values, len(AUTOLIFE_ARM_JOINT_NAMES["left"]), key)
+    if np.any(limits <= 0.):
+        raise ValueError(f"{key} must be positive.")
+    return limits
+
+
+def load_controller_ik_spec_kwargs(
+    urdf_path: Path | str, *, controller_mode: str = DEFAULT_CONTROLLER_MODE,
+) -> dict[str, Any]:
+    """仅离线规划加载机载控制器的预留角和限速。回读与正运动学保留原始角度。"""
+    controller = _controller_settings(controller_mode)
     zones = controller["MOTOR_DEAD_ZONE"]
     margins = {}
     speeds = {}
@@ -390,6 +403,7 @@ __all__ = [
     "InitialPostureSolverConfig",
     "RobotPostureConfig",
     "Ros2PrepareConfig",
+    "load_arm_jerk_limits_deg_s3",
     "load_controller_ik_spec_kwargs",
     "load_posture_config",
 ]

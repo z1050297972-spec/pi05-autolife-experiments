@@ -46,7 +46,7 @@ Usage: $(basename "$0") <command> [options] [-- extra_args...]
 
 Commands:
   server    在工作站启动 π0.5 GPU 推理服务（默认 ${HOST}:${PORT}, ${DEVICE}）
-  dry       在 310 运行 Level 0 dry_run（默认 --steps 1，不动真机）
+  dry       在 310 运行 Level 0 dry_run（默认 1 块，--rtc 时 2 块，不下发动作）
   step      在 310 运行 Level 1 step_confirm（默认 --steps 3 --hz 0.5，交互确认）
   run       在 310 运行 Level 2 closed_loop_safe（默认 --steps 40 --k-exec 8 --hz 10.0）
   health    检查工作站推理服务 /health 状态
@@ -59,8 +59,10 @@ Options:
   --host HOST             覆盖服务端绑定地址（默认 ${HOST}）
   --workstation-ip IP     覆盖 310 访问的工作站 IP（默认 ${WORKSTATION_IP}）
   --robot-host USER@HOST  覆盖机器人 SSH 地址（默认 ${ROBOT_HOST}）
-  --steps N               覆盖 chunk 步数（dry:1 / step:3 / run:40）
+  --steps N               覆盖 chunk 步数（dry:1 / dry --rtc:2 / step:3 / run:40）
   --k-exec N              覆盖每 chunk 执行步数（run 默认 8）
+  --rtc                   开启实时分块推理，server 与 dry 或 run 两端均需指定
+                          仅支持双臂和 --k-exec 2..50，step_confirm 必须保持逐步确认
   --hz FLOAT              覆盖控制频率 Hz（step:0.5 / run:10.0）
   --image-encoding ENC    raw_rgb224 或 jpeg_q90（默认 ${IMAGE_ENCODING}）
   --table-calibration PATH  310 上实测的机器人桌面标定文件（省略则使用机器人配置）
@@ -76,6 +78,9 @@ Examples:
   bash scripts/launch_real_rollout.sh dry --table-calibration "\$ROBOT_TABLE"
   bash scripts/launch_real_rollout.sh step --table-calibration "\$ROBOT_TABLE"
   bash scripts/launch_real_rollout.sh run --table-calibration "\$ROBOT_TABLE"
+  # RTC 影子测试至少跑两个块，第二个块开始携带前缀
+  bash scripts/launch_real_rollout.sh server --rtc --checkpoint "\$TABLE_CHECKPOINT"
+  bash scripts/launch_real_rollout.sh dry --rtc --steps 2 --table-calibration "\$ROBOT_TABLE"
 EOF
 }
 
@@ -110,6 +115,7 @@ while [[ $# -gt 0 ]]; do
     --robot-host) ROBOT_HOST="$2"; shift 2 ;;
     --steps) STEPS="$2"; shift 2 ;;
     --k-exec) K_EXEC="$2"; shift 2 ;;
+    --rtc|--no-rtc) EXTRA_ARGS+=("$1"); shift ;;
     --hz) HZ="$2"; shift 2 ;;
     --image-encoding) IMAGE_ENCODING="$2"; shift 2 ;;
     --table-calibration) ROBOT_TABLE="$2"; shift 2 ;;
@@ -122,6 +128,18 @@ while [[ $# -gt 0 ]]; do
     *) echo "ERROR: Unknown option '$1'" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+DRY_STEPS=1
+for arg in "${EXTRA_ARGS[@]}"; do
+  case "${arg}" in
+    --rtc) DRY_STEPS=2 ;;
+    --no-rtc) DRY_STEPS=1 ;;
+  esac
+done
+if [[ "${DRY_STEPS}" == 2 && "${CMD}" != server && "${CMD}" != dry && "${CMD}" != run ]]; then
+  echo "ERROR: --rtc 仅支持 server、dry 和 run，step_confirm 必须逐步人工确认。" >&2
+  exit 2
+fi
 
 resolve_token() {
   if [[ -n "${TOKEN_OVERRIDE}" ]]; then
@@ -256,7 +274,7 @@ case "${CMD}" in
     ;;
   dry)
     TOKEN="$(resolve_token)"
-    run_robot_client "dry_run" "${TOKEN}" "1"
+    run_robot_client "dry_run" "${TOKEN}" "${DRY_STEPS}"
     ;;
   step)
     TOKEN="$(resolve_token)"

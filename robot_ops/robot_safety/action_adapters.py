@@ -295,6 +295,7 @@ class CanonicalEStar20DAdapter(ActionAdapter):
         active_arms: tuple[ArmSide, ...],
         config: SafetyConfig,
         prev_cmd_poses: Mapping[ArmSide, tuple[np.ndarray, np.ndarray]] | None = None,
+        hz: float | None = None,
         **_: Any,
     ) -> tuple[DesiredArmTargets, dict[ArmSide, _CoupledStepDiagnostic]]:
         arr = as_real_numeric_array(raw_action, "raw_action", ndim=1, dtype=np.float64, copy=True)
@@ -302,7 +303,7 @@ class CanonicalEStar20DAdapter(ActionAdapter):
         ws_min, ws_max = np.asarray(config.ws_min_m), np.asarray(config.ws_max_m)
         # 留出 1e-6 边界余量，避免二分收敛点因浮点舍入在下层 SafetyGuard 被临界截断
         eff_step = min(config.max_step_m, FACTORY_EEF_MAX_STEP_M - 1e-9) * (1.0 - 1e-6)
-        eff_rot = config.max_rot_deg * (1.0 - 1e-6)
+        eff_rot = config.rotation_step_deg(hz) * (1.0 - 1e-6)
         out: DesiredArmTargets = {}
         diags: dict[ArmSide, _CoupledStepDiagnostic] = {}
 

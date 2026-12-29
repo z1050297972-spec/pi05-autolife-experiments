@@ -39,6 +39,12 @@ def validate_action_chunk(chunk: np.ndarray | Sequence[Sequence[float]]) -> np.n
     return np.ascontiguousarray(arr, dtype=np.float32)
 
 
+def validate_server_generation_id(value: Any) -> str | None:
+    if value is not None and (type(value) is not str or not value.strip()):
+        raise ProtocolError("server_generation_id must be a non-empty string or null")
+    return value
+
+
 # 使用 slots 减少响应实例内存占用
 @dataclass(slots=True)
 class InferResponse:  # POST /infer 返回的已校验推理响应对象
@@ -60,6 +66,7 @@ class InferResponse:  # POST /infer 返回的已校验推理响应对象
     device: str = ""  # 推理设备标识（如 cuda:0）
     dtype: str = ""  # 模型推理数值精度字符串（如 bfloat16）
     server_generation_id: str | None = None  # 服务端进程/模型代际 ID，用于识别重启
+    rtc_applied: bool = False
 
     # 校验响应各字段类型、数值有限性、动作块形状与协议枚举
     def validate(self) -> None:
@@ -73,6 +80,8 @@ class InferResponse:  # POST /infer 返回的已校验推理响应对象
         for name in ("infer_ms", "decode_ms", "preprocess_ms", "postprocess_ms", "server_total_ms"):
             setattr(self, name, require_finite_float(getattr(self, name), f"response.{name}", min_val=0.0))
         self.has_norm_stats = require_strict_bool(self.has_norm_stats, "response.has_norm_stats")
+        self.rtc_applied = require_strict_bool(self.rtc_applied, "response.rtc_applied")
+        validate_server_generation_id(self.server_generation_id)
         if self.action_semantics not in VALID_ACTION_SEMANTICS:  # 动作语义必须属于白名单集合
             raise ProtocolError(  # 抛出未知动作语义异常
                 f"Response action_semantics must be one of {VALID_ACTION_SEMANTICS}, got {self.action_semantics!r}"  # 列出合法枚举与实际值
@@ -96,13 +105,14 @@ class InferResponse:  # POST /infer 返回的已校验推理响应对象
             "postprocess_ms": float(self.postprocess_ms),  # 后处理耗时（毫秒）
             "server_total_ms": float(self.server_total_ms),  # 服务端总耗时（毫秒）
             "has_norm_stats": bool(self.has_norm_stats),  # 是否启用真实归一化统计量
+            "rtc_applied": self.rtc_applied,
             "action_semantics": self.action_semantics,  # 动作语义枚举值
             "model_id": self.model_id,  # 模型标识字符串
             "device": self.device,  # 推理设备名称
             "dtype": self.dtype,  # 推理浮点精度名称
         }
         if self.server_generation_id is not None:  # 仅在存在代际 ID 时写入可选字段
-            out["server_generation_id"] = str(self.server_generation_id)  # 序列化为字符串
+            out["server_generation_id"] = self.server_generation_id
         return out  # 返回序列化字典
 
 
@@ -135,6 +145,7 @@ class HealthResponse:  # GET /health 端点返回的结构化健康状态响应
     state_q99: tuple[float, ...] | None = None  # 预处理器 observation.state 第 99 百分位
     num_inference_steps: int | None = None  # 扩散/流匹配推理去噪步数
     server_generation_id: str | None = None  # 服务端进程/模型代际 ID
+    rtc_enabled: bool = False
 
     # 将健康响应对象转换为可 JSON 序列化的字典
     def to_dict(self) -> dict[str, Any]:
@@ -151,6 +162,7 @@ class HealthResponse:  # GET /health 端点返回的结构化健康状态响应
             "action_dim": int(self.action_dim),  # 动作维度 D
             "expected_state_dim": int(self.expected_state_dim),  # 期望状态维度
             "has_norm_stats": bool(self.has_norm_stats),  # 归一化统计量可用标记
+            "rtc_enabled": require_strict_bool(self.rtc_enabled, "health.rtc_enabled"),
             "action_semantics": self.action_semantics,  # 动作语义
             "supported_encodings": list(self.supported_encodings),  # 元组转为 JSON 数组
             "required_cameras": list(self.required_cameras),  # 元组转为 JSON 数组
@@ -169,7 +181,7 @@ class HealthResponse:  # GET /health 端点返回的结构化健康状态响应
         if self.num_inference_steps is not None:  # 仅在指定推理步数时写入
             out["num_inference_steps"] = int(self.num_inference_steps)  # 转为 int 写入
         if self.server_generation_id is not None:  # 仅在存在服务端代际 ID 时写入
-            out["server_generation_id"] = str(self.server_generation_id)  # 转为字符串写入
+            out["server_generation_id"] = validate_server_generation_id(self.server_generation_id)
         return out  # 返回健康状态字典
 
     # 从 JSON 字典严格反序列化并校验 HealthResponse 实例
@@ -224,7 +236,8 @@ class HealthResponse:  # GET /health 端点返回的结构化健康状态响应
                 state_q01=_opt_float_tuple("state_q01"),  # 解析并校验 q01 分位数元组
                 state_q99=_opt_float_tuple("state_q99"),  # 解析并校验 q99 分位数元组
                 num_inference_steps=None if raw_steps is None else require_strict_int(raw_steps, "health.num_inference_steps"),  # 可选严格整数推理步数
-                server_generation_id=None if gen_id is None else str(gen_id),  # 可选代际 ID 转字符串
+                server_generation_id=validate_server_generation_id(gen_id),
+                rtc_enabled=require_strict_bool(data.get("rtc_enabled", False), "health.rtc_enabled"),
             )
         except KeyError as exc:  # 将缺键错误转为携带字段名的协议异常
             raise ProtocolError(f"Health payload missing required field: {exc}") from exc  # 向上抛出缺字段错误
@@ -305,7 +318,8 @@ def decode_infer_response(
             model_id=data["model_id"],  # 必填模型 ID
             device=str(data.get("device", "")),  # 可选设备字符串
             dtype=str(data.get("dtype", "")),  # 可选数值精度字符串
-            server_generation_id=None if data.get("server_generation_id") is None else str(data.get("server_generation_id")),  # 可选服务端代际 ID
+            server_generation_id=data.get("server_generation_id"),
+            rtc_applied=data.get("rtc_applied", False),
         )
     except KeyError as exc:  # 缺必填键时转为 ProtocolError
         raise ProtocolError(f"Response JSON missing required field: {exc}") from exc  # 报告缺失字段名

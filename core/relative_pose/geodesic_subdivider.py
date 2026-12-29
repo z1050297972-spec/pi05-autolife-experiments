@@ -13,6 +13,7 @@ from rigid_body import attach_distal_frame, detach_distal_frame
 from se3_math import (
     as_finite_float,
     as_finite_vec,
+    as_positive_int,
     axis_angle_to_rotmat,
     geodesic_angle_deg,
     make_validated_se3,
@@ -191,6 +192,7 @@ def subdivide_bimanual_tool_delta(
     max_body_substep_m: float = 0.008,
     max_rot_substep_deg: float = 2.5,
     max_scalar_substep: float = 0.0072,
+    max_substeps: int | None = None,
 ) -> SubdividedBimanualTrajectory:
     """将远端工具局部 SE(3) 增量与任意标量目标自适应细分为满足母体单步位移/转角/标量限幅的子步轨迹。"""
     T_bl_0 = validate_se3(T_base_body_left_0)
@@ -233,8 +235,11 @@ def subdivide_bimanual_tool_delta(
             math.ceil(ds / scalar_cap - 1e-12),
         )
 
+    limit = None if max_substeps is None else as_positive_int(max_substeps, "max_substeps")
     num_substeps = max(1, int(n_est))
     for attempt in range(8):
+        if limit is not None and num_substeps > limit:
+            raise ValueError(f"Required {num_substeps} substeps exceeds remaining budget {limit}.")
         alphas, bodies, tools, scalars, chunk_20d, max_b_step, max_b_rot, max_s_step = _evaluate_discrete_chain(
             num_substeps,
             T_base_tl_0,

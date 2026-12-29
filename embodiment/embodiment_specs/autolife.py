@@ -85,6 +85,8 @@ FACTORY_EEF_WS_MIN_M: tuple[float, float, float] = (0.05, -0.75, 0.25)
 FACTORY_EEF_WS_MAX_M: tuple[float, float, float] = (0.80, 0.75, 1.45)
 FACTORY_EEF_MAX_STEP_M: float = 0.05
 AUTOLIFE_GRIPPER_COMMAND_DEG: tuple[float, float] = (10.0, 360.0)
+# robot_v2_2 两侧连杆速度上限除以开度到关节角的最大斜率，向下取整供机载使用。
+AUTOLIFE_GRIPPER_MODEL_GAP_MPS: float = 0.07807196478
 
 DEFAULT_SAFE_WS_MIN_M: tuple[float, float, float] = (0.15, -0.60, 0.45)
 DEFAULT_SAFE_WS_MAX_M: tuple[float, float, float] = (0.70, 0.60, 1.30)
@@ -416,6 +418,7 @@ __all__ = [
     "AUTOLIFE_CONTROLLER_REL_PATH",
     "AUTOLIFE_GRIPPER_COMMAND_DEG",
     "AUTOLIFE_GRIPPER_MIMICS",
+    "AUTOLIFE_GRIPPER_MODEL_GAP_MPS",
     "AUTOLIFE_HEAD_FK_CHAIN",
     "AUTOLIFE_HEAD_FK_CHAIN_TO_HEAD_LINK",
     "AUTOLIFE_INIT_POSE_JSON_REL_PATH",

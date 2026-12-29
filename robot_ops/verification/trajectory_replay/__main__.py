@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import shutil
 import subprocess
@@ -52,6 +53,8 @@ def main(argv: list[str] | None = None, *, input_fn=input, output_fn=print) -> i
     p.add_argument("--init-pose-json", type=Path, help="指定全开固定起手快照")
     p.add_argument("--table-calibration", type=Path, help="指定机器人桌面实测标定")
     p.add_argument("--hz", type=float, help="离线仿真频率，默认读取机器人配置")
+    p.add_argument("--adaptive-substeps", action=argparse.BooleanOptionalAction, default=None,
+                   help="双手同步细分，默认跟随推理配置。可用 --no-adaptive-substeps 对照原时序")
     p.add_argument("--out-dir", type=Path, help="新的输出目录，不覆盖已有文件")
     p.add_argument("--no-video", action="store_true", help="只输出数值结果，不读写视频")
     args = p.parse_args(argv)
@@ -113,6 +116,7 @@ def _run(args: argparse.Namespace, input_fn: Callable[[str], str], output_fn: Ca
     cfg = robot_config["rollout"]
     k = as_finite_int(cfg["k_exec"], "k_exec", min_val=1)
     hz = as_finite_float(cfg["hz"] if args.hz is None else args.hz, "hz", min_val=0.5, max_val=100)
+    adaptive = cfg["adaptive_substeps"] if args.adaptive_substeps is None else args.adaptive_substeps
     parent = artifacts_dir("trajectory_replay")
     if root == default and profile.get("output_root"):
         parent = Path(profile["output_root"])
@@ -148,9 +152,25 @@ def _run(args: argparse.Namespace, input_fn: Callable[[str], str], output_fn: Ca
     output_fn(f"选中 {index}（{ep.source}） · {len(ep.states)} 帧 · 录制动作回放")
     output_fn(f"固定起手  {init_path}")
     output_fn(f"桌面标定  {table_source or '未提供，跳过桌面绘制和绝对误差'}")
-    run = simulate(ep.action_chunks(k), init_pose_json=frozen, hz=hz)
-    executed = len(run.frames) - 1
-    output_fn(f"仿真完成 {executed}/{len(ep.states)-1} 步   {run.stop_reason or '未触发停止'}")
+    chunks = ep.action_chunks(k)
+    requested_hz = hz
+    run = simulate(chunks, init_pose_json=frozen, hz=hz, adaptive_substeps=adaptive)
+    initial_jerk = run.max_joint_jerk_ratio
+    while adaptive and args.hz is None and not run.stop_reason and hz > .5:
+        ratio = run.max_joint_jerk_ratio
+        if ratio is None or ratio <= 1:
+            break
+        # 降频会改变子步数。三次方关系只用于选下一档，每次严格降频后重新验算。
+        hz = max(.5, min(math.ceil(hz) - 1, math.floor(hz / np.cbrt(ratio))))
+        output_fn(f"关节加加速度估算为配置上限的 {ratio:.2f} 倍，按 {hz:g} Hz 重新回放")
+        run = simulate(chunks, init_pose_json=frozen, hz=hz, adaptive_substeps=True)
+    if run.max_joint_jerk_ratio is not None and run.max_joint_jerk_ratio > 1:
+        output_fn(f"需复核：关节加加速度估算仍为配置上限的 {run.max_joint_jerk_ratio:.2f} 倍")
+    executed = len(run.source_ticks) - 1
+    substeps = len(run.frames) - 1
+    output_fn(f"仿真完成 {executed}/{len(ep.states)-1} 个录制目标，执行 {substeps} 拍   {run.stop_reason or '未触发停止'}")
+    output_fn(f"限幅 {run.clamped_steps} 步（腕部 {run.wrist_clamped_steps}，夹爪 {run.gripper_clamped_steps}）"
+              f"   腕部单步上限 {run.max_step_m * 1000:g} mm / {run.max_rot_deg:g}°")
     save_trajectories(out, ep, run, hz)
     report = {
         "status": "STOPPED" if run.stop_reason else "COMPLETED",
@@ -161,8 +181,15 @@ def _run(args: argparse.Namespace, input_fn: Callable[[str], str], output_fn: Ca
         "init_pose": str(init_path), "init_pose_source": raw.get("source"), "model_only": initial["model_only"],
         "table_pairing": initial["table_pairing"], "table_calibration": str(table_source) if table_source else None,
         "T_base_from_table": table, "origin_from_left_mm": ep.origin_from_left_mm,
+        "safety_max_step_m": run.max_step_m, "safety_max_rot_deg": run.max_rot_deg,
+        "safety_max_gripper_step_01": run.max_gripper_step_01,
         "safety_table_height_m": robot_config["safety"]["table_height_m"],
+        "wrist_clamped_steps": run.wrist_clamped_steps, "gripper_clamped_steps": run.gripper_clamped_steps,
         "recorded_fps": ep.fps, "simulation_hz": hz, "k_exec": k,
+        "requested_hz": requested_hz, "initial_joint_jerk_ratio": initial_jerk,
+        "max_joint_jerk_ratio": run.max_joint_jerk_ratio,
+        "joint_jerk_within_limit": None if run.max_joint_jerk_ratio is None else run.max_joint_jerk_ratio <= 1,
+        "adaptive_substeps": adaptive, "executed_substeps": substeps, "duration_s": substeps / hz,
         "requested_steps": len(ep.states)-1, "executed_steps": executed, "stop_reason": run.stop_reason,
         "clamped_steps": run.clamped_steps, "planned_steps": len(run.planned["left"])-1,
         "plan_stop_reason": run.plan_stop_reason, "arms": summarize_run(ep, run, table),

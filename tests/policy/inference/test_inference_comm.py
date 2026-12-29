@@ -1586,6 +1586,114 @@ class TestServerAndClientIntegration(unittest.TestCase):  # 验证工作站服�
             self.assertTrue(sum_nq.estopped)  # 缺分位数必须故障闭合急停
             self.assertIn("strict-init-state requires", sum_nq.stop_reason or "")  # 报错信息应指明缺少所需分位数
 
+    def test_inference_wrist_step_defaults_and_override(self) -> None:
+        from inference.configs import DEFAULT_ROBOT_CONFIG_PATH
+        from inference.robot.safety_fallback import FallbackSafetyConfig
+
+        config = ["--config", str(DEFAULT_ROBOT_CONFIG_PATH)]
+        self.assertEqual(parse_client_args([])[0].max_step_m, 0.025)
+        self.assertEqual(parse_client_args(config)[0].max_step_m, 0.025)
+        self.assertEqual(ClientConfig().max_step_m, 0.025)
+        self.assertEqual(FallbackSafetyConfig().max_step_m, 0.025)
+        args, _ = parse_client_args([*config, "--max-step-m", "0.012"])
+        self.assertEqual(args.max_step_m, 0.012)
+
+        api = load_safety_api(allow_fallback=False)
+        self.assertEqual(api.SafetyConfig().max_step_m, 0.015)
+        with self.assertRaises(ValueError):
+            build_safety_executor(api, mode="dry_run", max_step_m=0.05)
+        for overrides, expected in (({}, 0.025), ({"max_step_m": args.max_step_m}, 0.012)):
+            with build_safety_executor(api, mode="dry_run", install_signal_handlers=False, **overrides) as ex:
+                obs = ex.read_observation()
+                step = ex.validate_and_step(
+                    obs, target_poses={"right": (obs.right_pos + [0.03, 0, 0], obs.right_quat_xyzw)}
+                )
+                self.assertTrue(step.accepted and step.right.pos_step_clamped)
+                self.assertAlmostEqual(float(np.linalg.norm(step.right.clamped_delta_pos)), expected)
+                self.assertFalse(step.published)
+
+    def test_rollout_rotation_limit_and_cli_override(self) -> None:
+        from inference.configs import DEFAULT_ROBOT_CONFIG_PATH
+
+        config = ["--config", str(DEFAULT_ROBOT_CONFIG_PATH)]
+        args, _ = parse_client_args(config)
+        self.assertEqual((args.hz, args.max_step_m, args.max_rot_deg, args.max_gripper_step_01),
+                         (10.0, 0.025, 6.5, 0.15))
+        self.assertEqual(parse_client_args([*config, "--max-rot-deg", "3"])[0].max_rot_deg, 3.0)
+        api = load_safety_api(allow_fallback=False)
+        with build_safety_executor(api, mode="dry_run", max_rot_deg=args.max_rot_deg,
+                                   install_signal_handlers=False) as ex:
+            obs = ex.read_observation()
+            for angle, expected in ((6.0, 6.0), (8.0, 6.5)):
+                q = (Rotation.from_quat(obs.right_quat_xyzw) * Rotation.from_euler("x", angle, degrees=True)).as_quat()
+                step = ex.validate_and_step(obs, target_poses={"right": (obs.right_pos, q)})
+                self.assertTrue(step.accepted)
+                self.assertAlmostEqual(step.right.clamped_rot_deg, expected, places=5)
+                self.assertFalse(step.published)
+
+    def test_larger_rotation_still_rejects_six_degree_anchor_drift(self) -> None:
+        api = load_safety_api(allow_fallback=False)
+        with build_safety_executor(api, mode="closed_loop_safe", use_mock_robot=True,
+                                   max_rot_deg=6.5, install_signal_handlers=False) as ex:
+            obs = ex.read_observation()
+            anchor = obs.copy()
+            q = Rotation.from_quat(obs.right_quat_xyzw) * Rotation.from_euler("x", 6, degrees=True)
+            anchor.right_quat_xyzw = q.as_quat()
+            step = ex.validate_and_step(
+                obs, anchor_obs=anchor, target_poses={"right": (obs.right_pos, obs.right_quat_xyzw)},
+            )
+            self.assertFalse(step.accepted)
+            self.assertIn("drifted from anchor", step.rejection_reason)
+            self.assertFalse(ex.backend.published_eef_commands)
+            self.assertFalse(ex.backend.published_gripper_commands)
+            self.assertEqual(ex.config.max_anchor_rot_drift_deg, 5.0)
+            self.assertEqual(ex.config.base_test_session_max_rot_deg, 5.0)
+            self.assertEqual(ex.config.max_measured_eef_rot_vel_dps, 90.0)
+
+    def test_rotation_speed_budget_also_applies_without_coupled_steps(self) -> None:
+        from inference.robot.safety_adapter import register_calibrated_canonical_adapter
+        from se3_math import rotmat_to_rot6d_col_major
+
+        api = load_safety_api(allow_fallback=False)
+        with build_safety_executor(api, mode="dry_run", active_arms=("left", "right"),
+                                   max_rot_deg=6.5, install_signal_handlers=False) as ex:
+            self.assertTrue(register_calibrated_canonical_adapter(ex, api, couple_step_limits=False))
+            action = np.array([[0., 0., 0., 1., 0., 0., 0., 1., 0., 0.087] * 2])
+            action[0, 3:9] = rotmat_to_rot6d_col_major(Rotation.from_euler("x", 6, degrees=True).as_matrix())
+            request = api.ActionChunkInput(1, ex.read_observation(), action, "canonical_e_star_20d")
+            report = ex.execute_chunk(request, k_exec=1, hz=20.)
+            self.assertEqual(report.executed_steps, 1)
+            self.assertAlmostEqual(report.steps[0].left.clamped_rot_deg, 4.5, places=5)
+            self.assertEqual(report.published_steps, 0)
+
+    def test_inference_step_does_not_relax_feedback_guards(self) -> None:
+        from robot_safety import KinematicFuseMonitor
+
+        api = load_safety_api(allow_fallback=False)
+        with build_safety_executor(api, mode="closed_loop_safe", use_mock_robot=True, install_signal_handlers=False) as ex:
+            cfg = ex.config
+            self.assertEqual(cfg.ws_entry_tol_m, 0.015)
+            self.assertEqual(cfg.max_anchor_drift_m, 0.015)
+            self.assertEqual(cfg.max_rot_deg, 5.0)
+            self.assertEqual(cfg.max_gripper_step_01, 0.15)
+            obs = ex.read_observation()
+            anchor = obs.copy()
+            anchor.right_pos[0] += 0.020
+            step = ex.validate_and_step(
+                obs, anchor_obs=anchor,
+                target_poses={"right": (obs.right_pos.copy(), obs.right_quat_xyzw.copy())},
+            )
+            self.assertFalse(step.accepted)
+            self.assertIn("drifted from anchor", step.rejection_reason)
+            self.assertFalse(ex.backend.published_eef_commands)
+
+            fuse = KinematicFuseMonitor()
+            history = dict(last_pos={}, last_quat={}, last_step_p={}, last_step_r={})
+            self.assertIsNone(fuse.check(obs, cfg, **history))
+            jumped = obs.copy()
+            jumped.right_pos[0] += 0.050
+            self.assertIn("Feedback Position Jump", fuse.check(jumped, cfg, **history))
+
     def test_yaml_hyperparameter_configs_and_cli_override(self) -> None:  # 测试默认 YAML 超参配置文件加载、CLI 覆盖与拼写错误拦截
         from inference.configs import DEFAULT_ROBOT_CONFIG_PATH, DEFAULT_WORKSTATION_CONFIG_PATH  # 导入双端默认 YAML 配置路径
 

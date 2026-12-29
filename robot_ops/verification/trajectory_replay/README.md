@@ -21,9 +21,10 @@ python scripts/cli.py robot_ops trajectory_replay \
   --init-pose-json "$INIT" --table-calibration "$TABLE"
 ```
 
-- `--init-pose-json` 指向双爪全开的固定起手文件。没有对应的本机配置时使用仓库默认快照。起手不随选中的片段改变。
+- `--init-pose-json` 指向双爪全开的固定起手文件。兼容标定上限和控制器可达的最大开度。没有对应的本机配置时使用仓库默认快照。起手不随选中的片段改变。
 - `--table-calibration` 指向 AutoLife 的桌面标定。与起手内嵌变换或采集布局指纹冲突时拒绝回放。起手缺内嵌变换时标记 `unverified`。未提供标定时不绘制桌面，不计算相对于采集的绝对误差。
-- `--hz` 设定仿真和输出视频的频率，默认读取机器人配置。每步对应一帧，不重新采样。30 Hz 录制按 10 Hz 回放时，播放时长是录制时长的三倍。
+- `--adaptive-substeps` 启用双臂同步细分，默认读取标准推理配置并开启。用 `--no-adaptive-substeps` 对照原时序，每个原始目标只执行一拍。直接调用底层 `simulate` 时需显式传 `adaptive_substeps=True`。
+- `--hz` 固定仿真和视频频率。省略时从推理配置的频率开始。开启细分后，若整段回放的关节三阶差分估算超过控制器加加速度限值，离线程序会降低频率重新细分、复算，直到达标、保护停止或达到频率下界。此复算仅用于离线轨迹，不能预测实机控制器的内部平滑行为。
 - `--no-video` 只保存数值结果，不解码相机视频。渲染需要 C++17 编译器、Pillow、Noto Sans CJK 字体及支持 libx264 的 PyAV。
 - `--out-dir` 指定新目录。默认写入 `artifacts/verification/trajectory_replay/ep编号_时间戳/`，不覆盖已有文件。
 
@@ -41,10 +42,14 @@ python scripts/cli.py robot_ops trajectory_replay \
 | --- | --- |
 | `replay.mp4` | 左侧为 AutoLife 仿真反馈，右侧为同步录制画面，下方为原始桌面系轨迹、高度和开度。 |
 | `report.json` | 回放步数、保护原因、限幅和关节速度。`executed_vs_goal` 对照固定起手展开的理想目标，`executed_vs_recorded` 对照标定后录制的绝对位置。统计范围仅包含有仿真反馈的帧。 |
-| `frames.csv` | 每帧每手一行。录制坐标在桌面系，目标和反馈在基座系，长度单位见列名。 |
-| `trajectory.npz` | 选中片段的原始 20D 状态、动作（含末帧保持行），以及左右 E* 目标和反馈的 4×4 变换序列。 |
+| `frames.csv` | 每个录制帧每手一行。录制坐标在桌面系，目标和反馈在基座系，`simulation_s` 是对应目标完成时的仿真时间。未完成的目标不补写反馈和完成时间。 |
+| `trajectory.npz` | 原始 20D 状态、动作、左右 E* 目标和已完成端点的反馈。`source_ticks` 从 0 开始，将原始端点映射到控制拍。逐拍数组 `substep_joints_rad` 和 `substep_gap_m` 含起手，第二维为左、右手。 |
 | `init_pose.json` 和可选的 `table_calibration.*` | 本次回放读取的固定起手及桌面标定副本。 |
 
 正常完成返回 0。安全保护触发时报告为 `STOPPED` 并返回 2。视频保留停止时的机器人姿态，录制画面和轨迹继续显示，表格不补写停止后的反馈。仿真使用七轴机械臂运动学、四连杆夹爪和项目安全限制，不模拟真实受力、摩擦或物体接触。
 
-改变 `--hz` 会改变仿真速度和安全检查的时间间隔。极低的仿真频率可能使同一动作块的锚点超过配置的有效期。仅需慢放画面时请调整播放器速度。
+回放和标准推理入口共用 `config/robot_autolife_umi_ego.yaml`。10 Hz 时腕部单步平移上限 25 mm，旋转上限 6.5°，夹爪开度变化上限为标定行程的 0.15。转角还受腕部角速度上限约束，20 Hz 时为 4.5°。`safety_max_rot_deg` 记录本次有效转角上限。`wrist_clamped_steps` 和 `gripper_clamped_steps` 分别按步计数，同一步可能同时触发两项。`max_gripper_speed_ratio` 大于 1 表示需求超过模型连杆速度上限，即使轨迹完整回放也需复核。
+
+细分时，夹爪开度还受模型限速约束，10 Hz 下每拍约 7.42 mm。视频逐拍显示仿真反馈，原始画面和曲线在对应端点切换。`executed_steps` 统计完整录制目标，`executed_substeps` 统计实际仿真拍数，`duration_s` 为运动时长。若中途停止，已执行的部分子步仍计入后两项。
+
+`requested_hz` 和 `simulation_hz` 分别记录起始和最终仿真频率。`initial_joint_jerk_ratio` 与 `max_joint_jerk_ratio` 对应首次和末次估算。采样不足 4 帧时该值为空。显式固定频率时仍会报告超限，`COMPLETED` 仅表示走完轨迹。仅需慢放画面时请调整播放器速度。

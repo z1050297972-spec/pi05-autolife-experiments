@@ -13,6 +13,7 @@ from device_connect.autolife_ros2_protocol import (
     REQUIRED_EEF_COMMAND_KEYS,
 )
 from embodiment_specs import (
+    AUTOLIFE_GRIPPER_MODEL_GAP_MPS,
     ArmSide,
     DEFAULT_MIN_BIMANUAL_TIP_SEP_M,
     DEFAULT_NODE_ID,
@@ -35,6 +36,8 @@ from se3_math.validators import (
 
 ESTOP_MANUAL_RESET_ACK: str = "CONFIRM_MANUAL_RESET"
 
+_DEFAULT_STEP_M = 0.015
+_DEFAULT_ROT_DEG = 5.0
 HARD_MAX_ROT_DEG: float = 30.0
 HARD_MAX_TEST_SCALE_M: float = 0.02
 HARD_MIN_HZ: float = 0.5
@@ -147,8 +150,8 @@ class SafetyConfig(_DictMixin):
 
     mode: ExecutionMode = ExecutionMode.DRY_RUN
     active_arms: tuple[ArmSide, ...] = ("right",)
-    max_step_m: float = 0.015
-    max_rot_deg: float = 5.0
+    max_step_m: float = _DEFAULT_STEP_M
+    max_rot_deg: float = _DEFAULT_ROT_DEG
     max_gripper_step_01: float = 0.15
     ws_min_m: tuple[float, float, float] = DEFAULT_SAFE_WS_MIN_M
     ws_max_m: tuple[float, float, float] = DEFAULT_SAFE_WS_MAX_M
@@ -269,21 +272,21 @@ class SafetyConfig(_DictMixin):
         for ik in ("max_consecutive_stale_obs", "max_consecutive_tracking_stall"):
             set_attr(ik, as_positive_int(getattr(self, ik), ik))
 
-        wt = ms if self.ws_entry_tol_m is None else as_finite_float(self.ws_entry_tol_m, "ws_entry_tol_m")
+        wt = self.feedback_step_m if self.ws_entry_tol_m is None else as_finite_float(self.ws_entry_tol_m, "ws_entry_tol_m")
         if not (0.0 <= wt < FACTORY_EEF_MAX_STEP_M):
             raise ValueError(f"ws_entry_tol_m={wt} out of [0, {FACTORY_EEF_MAX_STEP_M}).")
         set_attr("ws_entry_tol_m", wt)
 
         for k, default, hi, strict in (
-            ("max_anchor_drift_m", min(0.015, ms), ms, False),
-            ("max_anchor_rot_drift_deg", min(5.0, mr), mr, False),
+            ("max_anchor_drift_m", self.feedback_step_m, ms, False),
+            ("max_anchor_rot_drift_deg", min(_DEFAULT_ROT_DEG, mr), mr, False),
             ("max_feedback_rot_jump_deg", None, 180.0, False),
             ("confirm_max_drift_m", min(0.005, 0.5 * ms), None, False),
             ("confirm_max_rot_drift_deg", min(1.0, 0.5 * mr), None, False),
             ("max_test_scale_m", None, min(HARD_MAX_TEST_SCALE_M, ms), False),
             ("max_test_rot_deg", min(2.0, mr), mr, False),
             ("base_test_session_max_drift_m", None, FACTORY_EEF_MAX_STEP_M, True),
-            ("base_test_session_max_rot_deg", mr, HARD_MAX_ROT_DEG, False),
+            ("base_test_session_max_rot_deg", min(_DEFAULT_ROT_DEG, mr), HARD_MAX_ROT_DEG, False),
             ("base_test_gripper_max_delta_01", None, 1.0, False),
             ("min_vel_dt_s", None, None, False),
             ("max_measured_eef_vel_mps", None, None, False),
@@ -326,6 +329,23 @@ class SafetyConfig(_DictMixin):
         )
 
     @property
+    def feedback_step_m(self) -> float:
+        """放大指令步长时，保持原有的反馈容差。"""
+        return min(self.max_step_m, _DEFAULT_STEP_M)
+
+    def rotation_step_deg(self, hz: float | None) -> float:
+        """按执行周期约束指令，避免提高频率后才由反馈超速熔断。"""
+        if hz is None:
+            return self.max_rot_deg
+        rate = as_finite_float(hz, "hz", min_val=HARD_MIN_HZ, max_val=HARD_MAX_HZ)
+        return min(self.max_rot_deg, self.max_measured_eef_rot_vel_dps / rate)
+
+    def gripper_substep_01(self, hz: float, span_m: float) -> float:
+        """在四连杆速度预算中保留 5% 余量，再与原单步开度保护取交集。"""
+        rate = as_finite_float(hz, "hz", min_val=HARD_MIN_HZ, max_val=HARD_MAX_HZ)
+        return min(self.max_gripper_step_01, .95 * AUTOLIFE_GRIPPER_MODEL_GAP_MPS / rate / span_m)
+
+    @property
     def inactive_arms(self) -> tuple[ArmSide, ...]:
         return tuple(a for a in VALID_ARM_SIDES if a not in self.active_arms)
 
@@ -339,6 +359,7 @@ class ActionChunkInput:
     test_scale_m: float = 0.01
     test_rot_scale_deg: float | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    adaptive_substeps: bool = False
 
 
 @dataclass(frozen=True)

@@ -15,6 +15,7 @@ from inference.shared.frame_header import MAX_PAYLOAD_BYTES, PROTOCOL_VERSION, P
 from inference.shared.request_codec import decode_infer_request  # 导入二进制/JSON 推理请求解码器
 from inference.shared.response_codec import HealthResponse, InferResponse, encode_infer_response, make_error_payload  # 导入响应载体、编码器与统一错误体构造函数
 from inference.workstation.mock_engine import EngineOutput, InferenceEngine  # 导入推理输出载体与引擎协议接口
+from policy_contract import CANONICAL_TABLE_STATE_FORMAT, EXPECTED_ACTION_SEMANTICS, STATE_20D_NAMES
 
 _LOGGER = logging.getLogger("inference.server")  # 获取推理服务端统一命名日志器
 
@@ -91,6 +92,7 @@ class InferenceServerApp:  # 封装 aiohttp 推理服务路由、鉴权与单卡
             state_q99=getattr(self.engine, "state_q99", None),  # 兼容可选状态 99% 分位数
             num_inference_steps=getattr(self.engine, "num_inference_steps", None),  # 兼容可选去噪推理步数
             server_generation_id=self._server_generation_id,  # 本进程唯一代际 ID，辅助客户端检测重启
+            rtc_enabled=getattr(self.engine, "rtc_enabled", False),
         )
         return web.json_response(health.to_dict(), status=200)  # 序列化健康快照并返回 HTTP 200
 
@@ -118,6 +120,21 @@ class InferenceServerApp:  # 封装 aiohttp 推理服务路由、鉴权与单卡
 
         try:  # 解码并校验推理请求帧头、图像及状态张量
             infer_req = decode_infer_request(raw_body)  # 将原始字节解码为 InferRequest
+            rtc_requested = infer_req.rtc_prefix is not None
+            if rtc_requested:
+                if getattr(self.engine, "rtc_enabled", False) is not True:
+                    raise ProtocolError("RTC prefix supplied but RTC is disabled")
+                if (
+                    self.engine.action_semantics != EXPECTED_ACTION_SEMANTICS
+                    or self.engine.has_norm_stats is not True
+                    or self.engine.action_dim != infer_req.rtc_prefix.shape[1]
+                    or self.engine.expected_state_dim != len(STATE_20D_NAMES)
+                    or getattr(self.engine, "expected_state_format", None) != CANONICAL_TABLE_STATE_FORMAT
+                    or infer_req.state.size != self.engine.expected_state_dim
+                ):
+                    raise ProtocolError("RTC requires calibrated canonical 20D actions and table-frame state")
+                if infer_req.rtc_prefix.shape[0] > self.engine.chunk_size:
+                    raise ProtocolError("RTC prefix exceeds the model chunk size")
         except ProtocolError as exc:  # 捕获协议或载荷校验失败
             return web.json_response(make_error_payload(str(exc), code="invalid_request"), status=exc.status_code)  # 按异常自带 HTTP 状态码返回错误
 
@@ -152,6 +169,9 @@ class InferenceServerApp:  # 封装 aiohttp 推理服务路由、鉴权与单卡
         worker_fut.add_done_callback(_release_on_done)  # 绑定回调确保无论正常结束、异常或外层取消都按真实执行结束释锁
         try:  # 等待推理结果并屏蔽外层协程取消对底层任务的影响
             out: EngineOutput = await asyncio.shield(worker_fut)  # 即使 HTTP 断开也保护底层 GPU 调用不被提前释放锁
+            rtc_applied = getattr(out, "rtc_applied", False)
+            if rtc_applied is not rtc_requested:
+                raise RuntimeError(f"Engine rtc_applied must be {rtc_requested} for this request")
             self._requests_served += 1  # 仅在成功产出结果后递增服务计数
         except ProtocolError as exc:  # 引擎内部抛出的协议/维度错误
             return web.json_response(make_error_payload(str(exc), code="invalid_request"), status=exc.status_code)  # 按异常状态码回传客户端
@@ -181,6 +201,7 @@ class InferenceServerApp:  # 封装 aiohttp 推理服务路由、鉴权与单卡
             device=self.engine.device,  # 实际执行设备名称
             dtype=self.engine.dtype,  # 实际执行计算精度
             server_generation_id=self._server_generation_id,  # 回传服务端代际 ID 便于检测重启换模型
+            rtc_applied=rtc_applied,
         )
         return web.Response(body=encode_infer_response(resp), status=200, content_type="application/json")  # 编码响应体并以 application/json 返回 200
 

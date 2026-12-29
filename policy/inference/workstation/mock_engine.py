@@ -23,6 +23,7 @@ class EngineOutput:
     preprocess_ms: float  # 预处理耗时（含状态校验、图像转换与 preprocessor），单位 ms
     infer_ms: float  # 模型前向推理核心耗时（纯计算或模拟睡眠），单位 ms
     postprocess_ms: float  # 后处理耗时（含反归一化与张量转 NumPy），单位 ms
+    rtc_applied: bool = False
 
 
 class InferenceEngine(Protocol):  # 定义工作站推理引擎的鸭子类型协议契约
@@ -43,6 +44,7 @@ class InferenceEngine(Protocol):  # 定义工作站推理引擎的鸭子类型�
     state_q01: tuple[float, ...] | None  # 标定集状态 1% 分位数，用于越界监测
     state_q99: tuple[float, ...] | None  # 标定集状态 99% 分位数，用于越界监测
     num_inference_steps: int | None  # 流匹配去噪推理步数
+    rtc_enabled: bool
 
     def warmup(self) -> float: ...  # 执行预热并返回耗时（ms）
     def infer(self, req: InferRequest) -> EngineOutput: ...  # 对单帧请求执行推理并返回动作块及耗时
@@ -51,6 +53,8 @@ class InferenceEngine(Protocol):  # 定义工作站推理引擎的鸭子类型�
 
 class MockPI05Engine:  # 纯 CPU 确定性模拟推理引擎实现，免 GPU 与重依赖
     """轻量级纯 CPU 确定性模拟引擎（零 ``torch`` / ``lerobot`` 导入）。"""
+
+    rtc_enabled = False
 
     def __init__(  # 初始化模拟引擎参数与对外健康检查元数据
         self,
@@ -94,6 +98,8 @@ class MockPI05Engine:  # 纯 CPU 确定性模拟推理引擎实现，免 GPU 与
         return (time.perf_counter() - t0) * 1000.0  # 返回预热总耗时（ms）
 
     def infer(self, req: InferRequest) -> EngineOutput:  # 校验状态维度并生成确定性正弦模拟动作块
+        if req.rtc_prefix is not None or req.rtc_delay:
+            raise ProtocolError("MockPI05Engine does not support RTC")
         t0 = time.perf_counter()  # 记录预处理计时起点（s）
         if self.has_norm_stats and req.state.shape[0] != self.expected_state_dim:  # 已标定模型要求状态维度严格相等
             raise ProtocolError(  # 抛出协议错误，映射为 HTTP 4xx 响应

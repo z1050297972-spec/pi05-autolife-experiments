@@ -1,4 +1,4 @@
-"""AutoLife 310 同 Wi-Fi 同步滚动推理客户端 —— 薄 CLI 入口与核心客户端符号导出。
+"""AutoLife 310 同步与 RTC 滚动推理客户端入口。
 
 严格零 ``torch`` / ``lerobot`` / ``aiohttp`` / ``pickle`` / ``common`` / ``stage_5`` 依赖。
 
@@ -72,8 +72,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     """构建机器人端 CLI 参数解析器，显式参数优先于配置文件。"""
     # 创建 ArgumentParser 实例并设置用途描述
     p = argparse.ArgumentParser(
-        # 说明该客户端为零 ML 依赖的同 Wi-Fi 同步推理入口
-        description="AutoLife 310 same-Wi-Fi synchronous pi0.5 inference client (zero torch/lerobot/aiohttp)."
+        description="AutoLife 310 pi0.5 inference client with optional RTC (zero torch/lerobot/aiohttp)."
     )  # 结束 parser 创建
     # 机器人端 YAML/JSON 超参配置文件路径（低于 CLI 显式参数优先级）
     p.add_argument("--config", default=None, help="Path to robot rollout hyperparameter YAML/JSON; CLI flags override config values")
@@ -85,6 +84,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--task", default="pick up the object on the table", help="Natural language task prompt for pi0.5")
     # 安全执行模式：默认 dry_run 只预测不下发真机运动
     p.add_argument("--mode", choices=("dry_run", "step_confirm", "closed_loop_safe"), default="dry_run", help="Safety execution mode (default: dry_run)")
+    p.add_argument(
+        "--rtc", dest="rtc_enabled", action=argparse.BooleanOptionalAction, default=False,
+        help="Enable real-time chunking with an RTC server, both arms and --k-exec 2..50. "
+             "Supported in dry_run and closed_loop_safe only. Use --no-rtc for step_confirm.",
+    )
     # 图像网络传输编码（原始 RGB 或 JPEG q90）
     p.add_argument("--image-encoding", choices=VALID_IMAGE_ENCODINGS, default="raw_rgb224", help="Image wire format: raw_rgb224 or jpeg_q90")
     # 机器人观测到策略 state 向量的编码格式
@@ -107,10 +111,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # 动作控制执行频率（Hz）
     p.add_argument("--hz", type=float, default=10.0, help="Execution rate in Hz (default: 10.0)")
     # closed_loop_safe 模式下每个 chunk 结束后的伺服稳定等待时间（s）
-    p.add_argument("--post-chunk-settle-s", type=float, default=0.0, help="Servo settle seconds after each closed_loop_safe chunk")
+    p.add_argument("--post-chunk-settle-s", type=float, default=0.0, help="Servo settle seconds after each synchronous closed_loop_safe chunk (ignored with RTC)")
     # 启用控制的机械臂列表，auto 按状态格式自动推导
     p.add_argument("--active-arms", default="auto", help="Comma-separated active arms ('left,right', 'right', 'left', or 'auto')")
-    p.add_argument("--max-step-m", type=float, default=0.015)  # 单步末端最大平移限幅（m）
+    p.add_argument("--max-step-m", type=float, default=ClientConfig.max_step_m)  # 单步末端最大平移限幅（m）
+    p.add_argument("--adaptive-substeps", action=argparse.BooleanOptionalAction, default=ClientConfig.adaptive_substeps,
+                   help="Subdivide bimanual targets before safety checks. k_exec counts original targets.")
     p.add_argument("--max-rot-deg", type=float, default=5.0)  # 单步末端最大旋转限幅（deg）
     p.add_argument("--max-gripper-step-01", type=float, default=0.15)  # 单步归一化夹爪最大变化量
     p.add_argument("--test-scale-m", type=float, default=0.01)  # 调试/缩放测试用平移尺度（m）
@@ -180,6 +186,16 @@ def parse_client_args(argv: list[str] | None = None) -> tuple[argparse.Namespace
     args = parser.parse_args(raw_argv)
     if args.state_format not in VALID_STATE_FORMATS:
         parser.error(f"Unsupported state_format: {args.state_format!r}")
+    if args.rtc_enabled is not False:
+        if not isinstance(args.active_arms, str):
+            parser.error("RTC requires --active-arms left,right")
+        try:
+            ClientConfig(
+                rtc_enabled=args.rtc_enabled, mode=args.mode, state_format=args.state_format,
+                active_arms=_resolve_active_arms(args.active_arms, args.state_format), k_exec=args.k_exec,
+            ).validate_rtc()
+        except ValueError as exc:
+            parser.error(str(exc))
     return args, cfg_path
 
 
@@ -257,8 +273,9 @@ def main(argv: list[str] | None = None) -> int:
 
     # 未显式指定看门狗超时时，取 obs 超时与 read 超时 + 1s 余量中的较大值
     command_timeout_s = float(args.command_timeout_s) if args.command_timeout_s is not None else max(float(args.obs_timeout_s), float(args.read_timeout_s) + 1.0)
-    # 仅在未要求真机 stage5 且处于 mock 机器人模式时允许回退安全 API
-    safety_api = load_safety_api(allow_fallback=(not args.require_real_stage5 and use_mock_robot))
+    safety_api = load_safety_api(allow_fallback=use_mock_robot and not (
+        args.require_real_stage5 or args.rtc_enabled or args.adaptive_substeps
+    ))
     # 装配安全执行器（含限幅、看门狗、工作空间边界、卡滞急停与信号处理）
     executor = build_safety_executor(
         safety_api,  # 已加载的 robot_safety API 模块
@@ -325,6 +342,7 @@ def main(argv: list[str] | None = None) -> int:
         init_state_ood_limit=args.init_state_ood_limit,
         virtual_camera=bool(args.virtual_camera),
         embodiment_config_path=emb_cfg_path,
+        rtc_enabled=args.rtc_enabled, adaptive_substeps=args.adaptive_substeps,
     )  # 结束 ClientConfig 构造
     # 实例化同步推理客户端并执行完整滚动会话
     summary = SyncInferenceClient(cfg, camera_rig=camera_rig, executor=executor, safety_api=safety_api).run()

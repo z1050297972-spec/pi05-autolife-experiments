@@ -47,6 +47,40 @@ from se3_math import (
 )
 
 
+def _recorded_standby():
+    """固定旧工位的头摄、腕高和踝角回归样本，生产预设可以独立更新。"""
+    from robot_safety import combine_feedback_to_observation
+    from verification.paths import LIVE_SNAPSHOT_EEF_JSON, LIVE_SNAPSHOT_JOINTS_JSON
+
+    measured = combine_feedback_to_observation(
+        json.loads(LIVE_SNAPSHOT_EEF_JSON.read_text(encoding="utf-8")),
+        json.loads(LIVE_SNAPSHOT_JOINTS_JSON.read_text(encoding="utf-8")),
+        wall_ns=0,
+    )
+    return replace(measured, left_gripper_01=1.0, right_gripper_01=1.0)
+
+
+def test_planned_rollout_preset_matches_table_and_fk():
+    from embodiment_specs import autolife_wrist_to_canonical
+    from se3_math import validate_se3
+    from verification.e2e_sim import make_autolife_arm_ik
+    from verification.e2e_sim.upstream_gates import verify_init_pose_fk
+
+    data = json.loads(DEFAULT_INIT_POSE_JSON.read_text(encoding="utf-8"))
+    assert data["model_only"] is True and data["motion_authorized"] is False
+    assert data["pika_layout_fingerprint"] and data["calibration_source"]
+    snap = load_rollout_init_pose_json()
+    ik = make_autolife_arm_ik(
+        neck_deg=snap["neck_deg"], base_body_joints_deg=snap["leg_waist_deg"], arm_rest_deg=snap["arm_rest_deg"]
+    )
+    dp, dr, hp, hr = verify_init_pose_fk(ik, snap)
+    assert max(dp, hp) < 0.05 and max(dr, hr) < 0.01
+    table = validate_se3(data["T_base_from_table"])
+    for side in ("left", "right"):
+        tip = autolife_wrist_to_canonical(snap["measured_T_wrist"][side], side)
+        np.testing.assert_allclose(tip, table @ validate_se3(data["T_table_from_E"][side]), atol=1e-8, rtol=0)
+
+
 def test_posture_config_needs_no_human_sample(tmp_path: Path) -> None:
     data = yaml.safe_load(DEFAULT_ROBOT_POSTURE_CONFIG_PATH.read_text(encoding="utf-8"))
     data.pop("pika", None)
@@ -126,7 +160,7 @@ def test_real_vs_model_strict_decoupling_and_round_trip(
     monkeypatch.setattr(arm_ik_mod, "Bimanual7DofArmIK", _forbid_urdf)
     monkeypatch.setattr(rk_mod, "load_urdf_kinematics", _forbid_urdf)
     monkeypatch.setattr(urdf_mod, "load_urdf_kinematics", _forbid_urdf)
-    target = load_rollout_observation(DEFAULT_INIT_POSE_JSON)
+    target = _recorded_standby()
     safety_gm = build_gripper_mapper(cfg).autolife
     assert isinstance(safety_gm, AutolifeGripperRangeMapper)
     assert execute_ros2_initial_wrist_pose(target, cfg)["converged"]
@@ -344,7 +378,7 @@ def test_cli_and_mock_ros2_end_to_end(monkeypatch: pytest.MonkeyPatch, tmp_path:
 def test_low_table_clearance_matches_safety_config_no_clamping() -> None:
     """回归测试 #1：低悬空高度 (0.01 m) 下腕部 Z < table+0.05m 不应被 SafetyConfig 隐式截断导致无法收敛。"""
     cfg = load_posture_config()
-    target = load_rollout_observation(DEFAULT_INIT_POSE_JSON)
+    target = _recorded_standby()
     for side in ("left", "right"):
         wrist = pose_to_se3(*target.get_arm_pose(side))
         tip = wrist @ cfg.T_wrist_from_e_star(side)
@@ -533,7 +567,7 @@ def test_ros2_read_count_reduction_and_fuse_exception_caught(monkeypatch: pytest
 
 def test_joint_limits_reject_incompatible_body_without_changing_pose() -> None:
     cfg = load_posture_config()
-    target = load_rollout_observation(DEFAULT_INIT_POSE_JSON)
+    target = _recorded_standby()
     limits = cfg.autolife_kinematics.joint_limits_deg.copy()
     limits["Joint_Ankle"] = (33.510, 33.512)
     narrow = replace(cfg, autolife_kinematics=replace(cfg.autolife_kinematics, joint_limits_deg=limits))

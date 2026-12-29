@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 import numpy as np  # 数值数组与线性代数工具
 
+from inference.robot.client_config import ClientConfig
 from policy_contract import ActionSemantics
 
 _LOGGER = logging.getLogger("inference.safety_adapter")  # 与适配层共用同一日志通道
@@ -38,7 +39,7 @@ class FallbackRobotObservation:  # 对应契约 C1 的 RobotObservation
 class FallbackSafetyConfig:  # 对应契约 C1 的 SafetyConfig
     mode: FallbackExecutionMode = FallbackExecutionMode.DRY_RUN  # 默认 dry-run 模式
     active_arms: tuple[str, ...] = ("right",)  # 默认启用右臂
-    max_step_m: float = 0.015  # 单步最大平移限幅，单位：米
+    max_step_m: float = ClientConfig.max_step_m  # 单步最大平移限幅，单位：米
     max_rot_deg: float = 5.0  # 单步最大旋转限幅，单位：度
     max_gripper_step_01: float = 0.15  # 单步夹爪最大变化量 [0, 1]
     ws_min_m: tuple[float, float, float] = (0.15, -0.60, 0.45)  # 工作空间下界 (x,y,z)，单位：米

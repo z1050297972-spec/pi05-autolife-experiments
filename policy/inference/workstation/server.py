@@ -120,6 +120,10 @@ def build_arg_parser() -> argparse.ArgumentParser:  # 声明服务端全部 CLI 
         default=None,  # 默认自动根据标定状态与动作维度推断
         help="Override action_semantics reported to client (auto-detected by default)",  # 参数用途说明
     )
+    parser.add_argument(
+        "--rtc", dest="rtc_enabled", action=argparse.BooleanOptionalAction, default=False,
+        help="Enable LeRobot RTC prefix guidance for calibrated canonical 20D checkpoints",
+    )
     parser.add_argument(  # 注册相机特征键映射覆盖选项
         "--camera-key-map",  # 参数名
         default=None,  # 默认由引擎自动解析相机键
@@ -153,7 +157,10 @@ def parse_server_args(argv: list[str] | None = None) -> tuple[argparse.Namespace
         section_keys=frozenset({"server", "model"}),  # 仅导入 YAML 中 server 与 model 两节字段
         kv_map_keys=frozenset({"camera_key_map"}),  # 将 dict 型 camera_key_map 转为 CLI 兼容的逗号分隔串
     )
-    return parser.parse_args(raw_argv), cfg_path  # 执行最终解析（CLI 参数优先于配置默认值）并返回配置路径
+    args = parser.parse_args(raw_argv)
+    if not isinstance(args.rtc_enabled, bool):
+        raise ValueError("rtc_enabled must be a boolean")
+    return args, cfg_path
 
 
 def main(argv: list[str] | None = None) -> None:  # 解析参数、校验令牌、构建引擎并阻塞运行 HTTP 服务
@@ -182,6 +189,8 @@ def main(argv: list[str] | None = None) -> None:  # 解析参数、校验令牌�
         raise SystemExit(f"ERROR: --num-inference-steps must be in [1, 100], got {args.num_inference_steps}")  # 越界立即退出
 
     if args.mock_model:  # 模拟模式：构建纯 CPU MockPI05Engine
+        if args.rtc_enabled:
+            raise SystemExit("ERROR: --rtc requires a real PI05 checkpoint and cannot be used with --mock-model")
         engine: InferenceEngine = MockPI05Engine(  # 按 CLI 参数初始化确定性模拟引擎
             model_id=args.model_id or "mock/pi05_base",  # 缺省使用 mock/pi05_base 标识
             chunk_size=args.mock_chunk_size,  # 设定模拟动作块步数
@@ -200,6 +209,7 @@ def main(argv: list[str] | None = None) -> None:  # 解析参数、校验令牌�
             num_inference_steps=args.num_inference_steps,  # 流匹配去噪步数
             action_semantics=args.action_semantics,  # 可选动作语义覆盖
             camera_key_map=camera_map or None,  # 空映射转为 None 以启用自动检测
+            rtc_enabled=args.rtc_enabled,
         )
 
     server = InferenceServerApp(engine, token=token, max_wait_ms=args.max_wait_ms)  # 封装引擎、鉴权令牌与背压等待阈值

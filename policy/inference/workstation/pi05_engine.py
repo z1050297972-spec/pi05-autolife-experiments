@@ -34,7 +34,8 @@ from inference.workstation.checkpoint_validator import (  # 导入本地 checkpo
     validate_canonical_checkpoint_contract,  # 校验 canonical_e_star_20d 模型契约完整性
     verify_and_strict_load_pi05_weights,  # 校验并按 strict=True 加载本地权重张量
 )
-from policy_contract import EXPECTED_ACTION_SEMANTICS
+from policy_contract import EXPECTED_ACTION_SEMANTICS, validate_canonical_20d_deploy
+from se3_math import as_finite_float, as_positive_int
 from inference.workstation.mock_engine import EngineOutput  # 复用统一的推理输出数据载体
 
 _LOGGER = logging.getLogger("inference.server")  # 获取推理服务端统一日志记录器
@@ -53,10 +54,14 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
         num_inference_steps: int = 10,  # 流匹配去噪采样步数，范围 [1, 100]
         action_semantics: ActionSemantics | None = None,  # 可选强制覆盖的动作语义标识
         camera_key_map: dict[str, str] | None = None,  # 可选的显式相机特征键映射覆盖表
+        rtc_enabled: bool = False,
     ) -> None:
         os.environ["HF_HUB_OFFLINE"] = "1"  # 实例化时再次确保 HF 离线开关生效（防止运行期被改写）
         os.environ["TRANSFORMERS_OFFLINE"] = "1"  # 实例化时再次确保 Transformers 离线开关生效
 
+        if not isinstance(rtc_enabled, bool):
+            raise ValueError("rtc_enabled must be a boolean")
+        self.rtc_enabled = rtc_enabled
         if isinstance(num_inference_steps, bool) or not isinstance(num_inference_steps, int):  # 排除 bool（int 子类）与非整数步数
             raise ValueError(f"num_inference_steps must be an int, got {num_inference_steps!r}")  # 非法类型立即报错
         if not (1 <= num_inference_steps <= 100):  # 限制去噪步数在合理计算预算区间 [1, 100]
@@ -84,6 +89,13 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
         self.dtype = dtype  # 保存推理数值精度字符串
         self.num_inference_steps = int(num_inference_steps)  # 保存流匹配去噪步数
         self.model_id = model_id or self._infer_model_id(ckpt_path)  # 优先采用显式 model_id，否则由路径推断
+        deploy_meta, self.expected_state_format, self.calibration_fingerprint = load_deploy_metadata(ckpt_path)
+        if self.rtc_enabled:
+            if deploy_meta is None:
+                raise RuntimeError("RTC requires autolife_deploy_meta.json")
+            validate_canonical_20d_deploy(deploy_meta)
+            if not isinstance(self.calibration_fingerprint, str) or not self.calibration_fingerprint.strip():
+                raise RuntimeError("RTC requires a calibration_fingerprint")
 
         _LOGGER.info(  # 输出离线配置加载参数便于现场排障
             "Loading offline pi0.5 config from %s (device=%s, dtype=%s, steps=%d)",  # 日志格式串
@@ -93,8 +105,17 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
         config.dtype = dtype  # 覆盖配置精度（如用 bfloat16 覆盖基座默认的 float32）
         config.device = device  # 绑定目标计算设备
         config.num_inference_steps = self.num_inference_steps  # 注入本次服务配置的去噪步数
+        if self.rtc_enabled and config.use_relative_actions:
+            raise RuntimeError("RTC canonical actions require use_relative_actions=false")
         config.use_relative_actions = False  # 禁用内部相对动作转换，确保输出语义与外层控制契约一致
+        config.rtc_config = None  # 以本次服务配置为准，不能由 checkpoint 隐式开启。
         config.validate_features()  # 校验输入输出特征定义完整性
+        if self.rtc_enabled:
+            if as_positive_int(deploy_meta.get("chunk_size"), "chunk_size") != config.chunk_size:
+                raise RuntimeError("RTC checkpoint chunk_size does not match deployment metadata")
+            if (config.input_features[OBS_STATE].shape != (deploy_meta["state_dim"],)
+                    or config.output_features[ACTION].shape != (deploy_meta["action_dim"],)):
+                raise RuntimeError("RTC model state_dim or action_dim does not match deployment metadata")
 
         self.policy = PI05Policy(config)  # 构建未加载权重的 π0.5 策略网络骨架
         loaded_tensors = verify_and_strict_load_pi05_weights(self.policy, ckpt_path)  # 校验并用 strict=True 载入全部权重张量
@@ -150,8 +171,9 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
         self.state_q01, self.state_q99 = (  # 仅在有标定统计量时提取状态 1% 与 99% 分位数
             extract_state_quantiles(self.preprocessor) if self.has_norm_stats else (None, None)  # 无统计量时置空
         )
-        deploy_meta, self.expected_state_format, self.calibration_fingerprint = load_deploy_metadata(ckpt_path)  # 读取部署元数据、状态格式与标定指纹
 
+        if self.rtc_enabled and self.action_semantics != EXPECTED_ACTION_SEMANTICS:
+            raise RuntimeError(f"RTC requires a calibrated {EXPECTED_ACTION_SEMANTICS} checkpoint")
         if self.action_semantics == EXPECTED_ACTION_SEMANTICS:  # 若声明为真机 20D 规范语义，强制执行契约校验
             validate_canonical_checkpoint_contract(  # 校验证书/标定统计/动作维度/处理器一致性
                 ckpt_path=ckpt_path,  # 本地 checkpoint 路径
@@ -162,12 +184,62 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
                 deploy_meta=deploy_meta,  # 已读取的部署元数据
             )
 
+        if self.rtc_enabled:
+            self._init_rtc()
+
         _LOGGER.info(  # 打印模型加载摘要供运维核对设备、维度、标定与相机映射
             "Loaded %s | device=%s dtype=%s chunk=(%d,%d) state_dim=%d "  # 摘要模板前半段
-            "has_norm_stats=%s action_semantics=%s cameras=%s",  # 摘要模板后半段
+            "has_norm_stats=%s action_semantics=%s cameras=%s rtc_enabled=%s",
             self.model_id, self.device, self.dtype, self.chunk_size, self.action_dim,  # 模型标识、设备、精度与动作块形状
             self.expected_state_dim, self.has_norm_stats, self.action_semantics, self.camera_feature_map,  # 状态维度、标定状态、语义与相机键映射
+            self.rtc_enabled,
         )
+
+    def _init_rtc(self) -> None:
+        from lerobot.configs import FeatureType, NormalizationMode
+        from lerobot.policies.rtc.configuration_rtc import RTCConfig
+        from lerobot.processor import NormalizerProcessorStep, UnnormalizerProcessorStep
+        from lerobot.rollout.inference.rtc import supports_rtc_inference
+        from lerobot.utils.constants import ACTION
+
+        if not supports_rtc_inference(self.policy):
+            raise RuntimeError("Loaded policy does not support RTC")
+        normalizers = [s for s in self.preprocessor.steps if isinstance(s, NormalizerProcessorStep)]
+        inverses = [s for s in self.postprocessor.steps if isinstance(s, UnnormalizerProcessorStep)]
+        if len(normalizers) != 1 or len(inverses) != 1:
+            raise RuntimeError("RTC requires one action normalization and inverse pair")
+        self._rtc_normalizer, inverse = normalizers[0], inverses[0]
+        mode = self._rtc_normalizer.norm_map.get(FeatureType.ACTION)
+        keys = {
+            NormalizationMode.QUANTILES: ("q01", "q99"),
+            NormalizationMode.QUANTILE10: ("q10", "q90"),
+            NormalizationMode.MIN_MAX: ("min", "max"),
+            NormalizationMode.MEAN_STD: ("mean", "std"),
+        }.get(mode)
+        if not keys or inverse.norm_map.get(FeatureType.ACTION) != mode:
+            raise RuntimeError("RTC requires matching non-identity action normalization")
+        # 分位数相等时，LeRobot 用 eps 作为物理动作与 RTC 前缀之间的缩放分母。
+        limits = np.finfo(np.float32)
+        try:
+            pre_eps, post_eps = (
+                as_finite_float(step.eps, "eps", min_val=limits.smallest_subnormal, max_val=limits.max)
+                for step in (self._rtc_normalizer, inverse)
+            )
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid RTC normalization eps: {exc}") from exc
+        if pre_eps != post_eps:
+            raise RuntimeError(f"Mismatched RTC normalization eps: {pre_eps} != {post_eps}")
+        before, after = self._rtc_normalizer.state_dict(), inverse.state_dict()
+        for key in keys:
+            name = f"{ACTION}.{key}"
+            stat = before.get(name)
+            if (stat is None or stat.shape != (self.action_dim,) or not self._torch.isfinite(stat).all()
+                    or name not in after or not self._torch.equal(stat, after[name])):
+                raise RuntimeError(f"Invalid or mismatched RTC normalization statistics for {name}")
+        self.policy.config.rtc_config = RTCConfig(enabled=True)
+        self.policy.init_rtc_processor()
+        if self.policy.rtc_processor is None:
+            raise RuntimeError("LeRobot did not initialize the RTC processor")
 
     @staticmethod  # 静态辅助方法，不依赖引擎实例状态
     def _infer_model_id(ckpt_path: Path) -> str:  # 从 HuggingFace 缓存目录名或文件夹名推断 model_id
@@ -211,15 +283,35 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
         }
 
     def infer(self, req: InferRequest) -> EngineOutput:  # 执行预处理、GPU 推理与 float32 后处理并统计各阶段耗时
+        if not self.rtc_enabled and (req.rtc_prefix is not None or req.rtc_delay):
+            raise ProtocolError("RTC is not enabled on this server")
         torch = self._torch  # 取出缓存的 torch 模块引用
         t0 = time.perf_counter()  # 记录预处理计时起点（s）
+        rtc_kwargs = {}
+        if self.rtc_enabled:
+            req.validate()
+        if req.rtc_prefix is not None:
+            from lerobot.processor import TransitionKey, create_transition
+
+            if len(req.rtc_prefix) > self.chunk_size:
+                raise ProtocolError(f"rtc_prefix exceeds model chunk_size={self.chunk_size}")
+            transition = create_transition(action=torch.from_numpy(req.rtc_prefix.copy()))
+            normalized = self._rtc_normalizer(transition)[TransitionKey.ACTION]
+            if not torch.isfinite(normalized).all():
+                raise ProtocolError("Non-finite RTC prefix after action normalization")
+            rtc_kwargs = {
+                "prev_chunk_left_over": normalized.to(self.device),
+                "inference_delay": req.rtc_delay,
+                "execution_horizon": len(req.rtc_prefix),
+            }
         batch = self.preprocessor(self._build_observation(req))  # 构建观测并经预处理器执行归一化、批化与上卡
         t_pre = (time.perf_counter() - t0) * 1000.0  # 计算预处理耗时（ms）
 
         self._cuda_sync()  # 推理计时前同步 CUDA，排除预处理异步核干扰
         t1 = time.perf_counter()  # 记录前向推理计时起点（s）
-        with torch.inference_mode():  # 禁用梯度与版本追踪以降低显存与调度开销
-            actions = self.policy.predict_action_chunk(batch)  # 调用策略预测整段动作块
+        # RTC 在去噪时局部启用 autograd，inference_mode 会阻断引导梯度。
+        with torch.no_grad() if rtc_kwargs else torch.inference_mode():
+            actions = self.policy.predict_action_chunk(batch, **rtc_kwargs)
         self._cuda_sync()  # 推理结束后同步 CUDA 以测得真实 GPU 执行时间
         t_inf = (time.perf_counter() - t1) * 1000.0  # 计算纯前向推理耗时（ms）
 
@@ -242,7 +334,10 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
         if not np.all(np.isfinite(chunk_np)):  # 拦截任何 NaN/Inf 防止异常指令流向真机控制器
             raise RuntimeError("Model produced NaN or Inf values in action chunk")  # 发现非有限值立即 fail-fast
         t_post = (time.perf_counter() - t2) * 1000.0  # 计算后处理耗时（ms）
-        return EngineOutput(chunk=np.ascontiguousarray(chunk_np, dtype=np.float32), preprocess_ms=t_pre, infer_ms=t_inf, postprocess_ms=t_post)  # 返回连续 float32 动作块及各阶段耗时
+        return EngineOutput(
+            chunk=np.ascontiguousarray(chunk_np, dtype=np.float32),
+            preprocess_ms=t_pre, infer_ms=t_inf, postprocess_ms=t_post, rtc_applied=bool(rtc_kwargs),
+        )
 
     def warmup(self) -> float:  # 执行一次全零虚拟前向推理以触发 CUDA/cuDNN 内核初始化与显存预分配
         _LOGGER.info("Running 1 dummy warmup pass on %s...", self.device)  # 记录预热启动日志
@@ -266,7 +361,7 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
         return elapsed_ms  # 返回预热总耗时（ms）
 
     def close(self) -> None:  # 卸载策略与处理器引用并释放 PyTorch CUDA 显存缓存
-        for attr in ("policy", "preprocessor", "postprocessor"):  # 逐项清理持有显存或大对象的属性
+        for attr in ("policy", "preprocessor", "postprocessor", "_rtc_normalizer"):
             if hasattr(self, attr):  # 兼容初始化中途失败时属性尚不存在的情况
                 delattr(self, attr)  # 删除引用以促发垃圾回收
         if self.device.startswith("cuda") and self._torch.cuda.is_available():  # 仅在 CUDA 可用时清理缓存池

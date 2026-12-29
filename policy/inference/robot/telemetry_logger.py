@@ -134,7 +134,10 @@ class RolloutLogger:  # 在线推理回放的结构化 JSONL 遥测与可选图�
         model_id: str,  # 服务端模型 checkpoint 标识
         safety_report: Any = None,  # 安全过滤报告（当前主字段）
         stage5_report: Any = None,  # 兼容旧调用方的 stage5 报告别名
-        images: Mapping[str, np.ndarray] | None = None,  # 可选的三路 RGB 图像字典用于留存
+        images: Mapping[str, np.ndarray] | None = None,
+        rtc_applied: bool = False,
+        rtc_offset: int = 0,
+        source_ticks: tuple[int, ...] | None = None,
     ) -> dict[str, Any]:  # 返回实际写入 JSONL 的结构化步记录字典
         raw_report = safety_report if safety_report is not None else stage5_report  # 优先使用 safety_report，缺失时兼容旧字段
         network_overhead_ms = max(0.0, float(rtt_ms) - float(server_total_ms))  # 估算网络往返与排队开销（下界截断为 0）
@@ -194,12 +197,18 @@ class RolloutLogger:  # 在线推理回放的结构化 JSONL 遥测与可选图�
             "has_norm_stats": bool(has_norm_stats),  # 服务端是否具备归一化统计量标记
             "action_semantics": action_semantics,  # 动作语义标识
             "model_id": model_id,  # 推理模型标识
-            "safety_report": report_dict,  # 已 JSON 化的安全检查报告
+            "safety_report": report_dict,
+            "rtc_applied": rtc_applied,
+            "rtc_offset": rtc_offset,
+            "source_ticks": source_ticks,
         }
         if saved_frames is not None:  # 仅在确实保存了图像帧时附加相对路径索引
             record["saved_frames"] = saved_frames  # 记录三路图像相对路径
         self._write_record(record)  # 追加写入 session.jsonl 并立即刷盘
         return record  # 返回记录供调用方测试或打印
+
+    def log_rtc_discard(self, frame_seq: int, reason: str) -> None:
+        self._write_record({"event": "rtc_discard", "ts_ns": time.time_ns(), "frame_seq": frame_seq, "reason": reason})
 
     def log_estop(  # 记录急停（E-Stop）触发事件与错误上下文
         self, *, reason: str, frame_seq: int, error_type: str | None = None, detail: str | None = None  # 急停原因、帧号与异常详情

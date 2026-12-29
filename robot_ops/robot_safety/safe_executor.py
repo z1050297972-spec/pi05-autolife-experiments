@@ -31,6 +31,7 @@ from robot_safety.mock_backend import MockRobotBackend
 from robot_safety.payload_validators import resolve_autolife_gripper_mapper
 from robot_safety.ros2_backend import ReadOnlyBackendView, RobotBackend, Ros2RobotBackend
 from robot_safety.safety_guard import ReadOnlyGuardView, SafetyGuard
+from robot_safety.substeps import plan_substeps
 from robot_safety.safety_types import (
     ActionChunkInput,
     ActionSemantics,
@@ -184,6 +185,12 @@ class SafeMotionExecutor:
         return self._config
 
     @property
+    def gripper_command_bounds_m(self) -> tuple[float, float]:
+        gm = self._gripper_mapper
+        lo, hi = gm.command_bounds_01
+        return gm.gripper_01_to_opening_m(lo), gm.gripper_01_to_opening_m(hi)
+
+    @property
     def guard(self) -> ReadOnlyGuardView:
         return self._guard_view
 
@@ -310,6 +317,7 @@ class SafeMotionExecutor:
         test_scale_m: float,
         test_rot_scale_deg: float | None,
         step_index: int,
+        hz: float | None,
     ) -> tuple[dict[ArmSide, tuple[np.ndarray, np.ndarray, float | None]], Any, Any, Any]:
         if sum(x is not None for x in (target_poses, delta_poses, raw_action)) != 1:
             raise ValueError("Specify exactly one of target_poses, delta_poses, or raw_action.")
@@ -342,6 +350,7 @@ class SafeMotionExecutor:
                 active_arms=self._config.active_arms,
                 config=self._config,
                 prev_cmd_poses=self._guard.get_last_cmd_poses(),
+                hz=hz,
             )
             # 20D 表示标定开度。先确定可达目标，再由安全层检查变化率和上一拍指令。
             raw_des = {
@@ -442,6 +451,8 @@ class SafeMotionExecutor:
         confirm_fn: Any,
         obs_timeout_s: float,
         arm_wd: bool,
+        hz: float | None = None,
+        adaptive_substeps: bool = False,
     ) -> SafeStepResult:
         cfg = self._config
         rej = lambda msg, estop=False, retry=False: SafeStepResult(
@@ -496,8 +507,9 @@ class SafeMotionExecutor:
             if step_index == 0 and cfg.mode != ExecutionMode.DRY_RUN:
                 assert cfg.confirm_max_drift_m is not None
                 assert cfg.confirm_max_rot_drift_deg is not None
-                max_pd = max(float(cfg.confirm_max_drift_m), float(cfg.max_step_m))
-                max_rd = max(float(cfg.confirm_max_rot_drift_deg), float(cfg.max_rot_deg))
+                max_pd = max(float(cfg.confirm_max_drift_m), cfg.feedback_step_m)
+                assert cfg.max_anchor_rot_drift_deg is not None
+                max_rd = max(float(cfg.confirm_max_rot_drift_deg), cfg.max_anchor_rot_drift_deg)
                 for s_arm in cfg.active_arms:
                     ap0, aq0 = anchor_obs.get_arm_pose(s_arm)
                     lp0, lq0 = obs.get_arm_pose(s_arm)
@@ -526,6 +538,7 @@ class SafeMotionExecutor:
                 test_scale_m=test_scale_m,
                 test_rot_scale_deg=test_rot_scale_deg,
                 step_index=step_index,
+                hz=hz,
             )
             r = self._guard.evaluate_step(
                 ref_obs,
@@ -536,6 +549,8 @@ class SafeMotionExecutor:
                 expected_epoch=entry_epoch,
                 bubble_constraints=bub,
                 tip_transforms=tip_transforms,
+                hz=hz if action_semantics == EXPECTED_ACTION_SEMANTICS else None,
+                adaptive_substeps=adaptive_substeps,
             )
             return _apply_coupled_diagnostics(r, ref_obs, diags, cfg), sanc
 
@@ -703,6 +718,17 @@ class SafeMotionExecutor:
             ts_ns=int(self._mono_fn()),
         )
 
+    def plan_substeps(
+        self, chunk: ActionChunkInput, *, k_exec: int, hz: float,
+        prefix_end: np.ndarray | None = None,
+    ) -> tuple[ActionChunkInput, tuple[int, ...]]:
+        tools = self._collect_tip_transforms()
+        if tools is None or set(tools) != set(VALID_ARM_SIDES):
+            raise ValueError("Adaptive substeps require both calibrated tool transforms.")
+        return plan_substeps(chunk, k_exec=k_exec, hz=hz, config=self._config,
+                             tools=tools, mapper=self._gripper_mapper, prefix_end=prefix_end,
+                             last_grippers=self._guard.get_last_cmd_grippers())
+
     def execute_chunk(
         self,
         chunk_input: ActionChunkInput,
@@ -711,6 +737,7 @@ class SafeMotionExecutor:
         *,
         confirm_fn: Callable[[str], bool] | None = None,
         pace_in_dry_run: bool = False,
+        before_step: Callable[[int], None] | None = None,
         obs_timeout_s: float | None = None,
     ) -> ChunkExecutionReport:
         t0_ns, entry_epoch, cfg = int(self._mono_fn()), self._guard.epoch, self._config
@@ -795,10 +822,19 @@ class SafeMotionExecutor:
 
             req_steps = min(k_req, int(raw_chunk.shape[0]))
             try:
+                max_age = cfg.anchor_max_age_s
+                if chunk_input.adaptive_substeps:
+                    # 已知末拍会超出锚点有效期时，在首拍前拒绝，逐拍检查仍保留。
+                    assert max_age is not None
+                    max_age -= (req_steps - 1) / hz_val
+                    if self._next_step_ns is not None and (cfg.mode == ExecutionMode.CLOSED_LOOP_SAFE or pace_in_dry_run):
+                        max_age -= max(0, self._next_step_ns - int(self._mono_fn())) / 1e9
+                    if max_age <= 0:
+                        raise ValueError("Substeps exceed the anchor time budget.")
                 anchor = self._guard.validate_observation(
                     chunk_input.anchor_obs,
                     check_freshness=True,
-                    max_age_s_override=cfg.anchor_max_age_s,
+                    max_age_s_override=max_age,
                 )
             except Exception as exc:
                 return _rep([], req_steps, True, f"Invalid/stale anchor_obs: {exc}", True, True)
@@ -825,6 +861,11 @@ class SafeMotionExecutor:
 
             results: list[SafeStepResult] = []
             v_obs = anchor.copy()
+            if cfg.mode == ExecutionMode.DRY_RUN and chunk_input.adaptive_substeps:
+                # 影子模式没有实机开合反馈，仅延续模拟开度，保留拍照锚点原值。
+                last_grip = self._guard.get_last_cmd_grippers()
+                v_obs.left_gripper_01 = last_grip.get("left", v_obs.left_gripper_01)
+                v_obs.right_gripper_01 = last_grip.get("right", v_obs.right_gripper_01)
             aborted = False
             reason: str | None = None
             for idx in range(req_steps):
@@ -845,6 +886,13 @@ class SafeMotionExecutor:
                         aborted = True
                         reason = self._guard.estop_reason or "Interrupted during pacing sleep."
                         break
+                if before_step is not None:
+                    try:
+                        before_step(idx)
+                    except Exception as exc:
+                        reason = f"Pre-step observation failed: {exc}"
+                        self._guard.trigger_estop(reason)
+                        return _rep(results, req_steps, True, reason)
                 res = self._step_locked(
                     v_obs,
                     entry_epoch,
@@ -860,6 +908,8 @@ class SafeMotionExecutor:
                     confirm_fn,
                     read_to,
                     False,
+                    hz=hz_val,
+                    adaptive_substeps=chunk_input.adaptive_substeps,
                 )
                 results.append(res)
                 if not res.accepted:

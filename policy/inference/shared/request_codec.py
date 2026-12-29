@@ -31,7 +31,12 @@ from inference.shared.frame_header import (
     require_strict_int,
     unpack_envelope_header,
 )
+from inference.shared.response_codec import validate_action_chunk
+from policy_contract import ACTION_20D_NAMES
 from se3_math.validators import as_real_numeric_array
+
+_RTC_DTYPE = np.dtype("<f4")
+MAX_RTC_STEPS = 50
 
 
 # 校验单路相机输入图像是否为 (224, 224, 3) uint8 RGB 数组并返回内存连续副本
@@ -133,6 +138,8 @@ class InferRequest:  # 客户端与工作站服务端之间传递的已校验推
     camera_timestamps_ns: dict[str, int] = field(default_factory=dict)  # 各路相机独立采集纳秒时间戳映射
     protocol_version: str = PROTOCOL_VERSION  # 请求所属协议版本号
     decode_ms: float = 0.0  # 服务端解码本帧耗时（毫秒），仅解码路径填充
+    rtc_prefix: np.ndarray | None = None  # 已换至本次起点的双手物理动作，未归一化
+    rtc_delay: int = 0
 
     # 全面校验请求元字段、状态向量、三路相机图像与时间戳合法性并规范化字段
     def validate(self) -> None:
@@ -148,6 +155,16 @@ class InferRequest:  # 客户端与工作站服务端之间传递的已校验推
             raise ProtocolError(f"task must be a non-empty string (<= {MAX_TASK_LEN} chars)")  # 报告非法任务文本
 
         self.state = validate_state_vector(self.state)  # 校验并规范化状态向量为连续 float32
+        steps = 0
+        if self.rtc_prefix is not None:
+            prefix = self.rtc_prefix
+            if not isinstance(prefix, np.ndarray) or prefix.dtype != np.float32:
+                raise ProtocolError("rtc_prefix must be a float32 ndarray")
+            if prefix.ndim != 2 or prefix.shape[1] != len(ACTION_20D_NAMES):
+                raise ProtocolError(f"rtc_prefix must have shape (H, {len(ACTION_20D_NAMES)}), got {prefix.shape}")
+            steps = require_strict_int(prefix.shape[0], "rtc_prefix_steps", min_val=1, max_val=MAX_RTC_STEPS)
+            self.rtc_prefix = validate_action_chunk(prefix)
+        self.rtc_delay = require_strict_int(self.rtc_delay, "rtc_delay", min_val=0, max_val=steps)
         if not isinstance(self.images, Mapping):  # images 字段必须为映射容器
             raise ProtocolError("images must be a mapping of camera_name -> ndarray")  # 拒绝非映射类型
         actual_keys, expected_keys = set(self.images.keys()), set(CAMERA_NAMES)  # 比较实际相机键集合与协议要求集合
@@ -191,6 +208,11 @@ def encode_infer_request(req: InferRequest, *, jpeg_quality: int = JPEG_QUALITY)
         "state": [float(x) for x in req.state.tolist()],  # 机器人状态向量转为标准 Python float 列表
         "cameras": camera_meta,  # 三路相机元数据列表
     }
+    if req.rtc_prefix is not None:
+        # 三路图像后追加小端 float32，旧服务端会拒绝多余尾部，避免静默忽略 RTC。
+        header_obj["rtc_prefix_steps"] = req.rtc_prefix.shape[0]
+        header_obj["rtc_delay"] = req.rtc_delay
+        blobs.append(req.rtc_prefix.astype(_RTC_DTYPE, copy=False).tobytes())
     try:  # 捕获 NaN/Inf 等导致 JSON 序列化失败的异常
         header_bytes = json.dumps(header_obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")  # 紧凑 UTF-8 编码并禁止 NaN/Inf
     except ValueError as exc:  # 将值错误包装为协议异常
@@ -250,6 +272,19 @@ def decode_infer_request(payload: bytes) -> InferRequest:
         offset += byte_length  # 前进游标至下一路图像起始位置
         images[cam_name] = _decode_image_bytes(raw_slice, encoding=image_encoding, camera_name=cam_name)  # 解码图像字节为 RGB224 数组
 
+    rtc_prefix = None
+    if any(key.startswith("rtc_") and key not in ("rtc_prefix_steps", "rtc_delay") for key in header):
+        raise ProtocolError("Unsupported RTC request field")
+    if "rtc_prefix_steps" in header:
+        if "rtc_delay" not in header:
+            raise ProtocolError("rtc_prefix_steps requires rtc_delay")
+        steps = require_strict_int(header["rtc_prefix_steps"], "rtc_prefix_steps", min_val=1, max_val=MAX_RTC_STEPS)
+        size = steps * len(ACTION_20D_NAMES) * _RTC_DTYPE.itemsize
+        if total_len - offset != size:
+            raise ProtocolError(f"rtc_prefix requires {size} bytes, got {total_len - offset}")
+        rtc_prefix = np.frombuffer(view[offset:], dtype=_RTC_DTYPE).reshape(steps, len(ACTION_20D_NAMES)).astype(np.float32)
+        offset += size
+
     if offset != total_len:  # 严禁帧尾存在未声明的多余脏字节
         raise ProtocolError(f"Trailing unexpected bytes in payload: consumed {offset}, total {total_len}")  # 报告末尾多余字节
 
@@ -266,6 +301,8 @@ def decode_infer_request(payload: bytes) -> InferRequest:
         state=validate_state_vector(header.get("state")),  # type: ignore[arg-type]
         images=images,  # 填入解码完成的三路图像字典
         camera_timestamps_ns=camera_timestamps_ns,  # 填入各路相机纳秒时间戳字典
+        rtc_prefix=rtc_prefix,
+        rtc_delay=header.get("rtc_delay", 0),
         decode_ms=(time.perf_counter() - t0) * 1000.0,  # 计算总解码耗时并换算为毫秒
     )
     req.validate()  # 执行最终不变量复核以确保返回对象完全合法
@@ -273,6 +310,7 @@ def decode_infer_request(payload: bytes) -> InferRequest:
 
 
 __all__ = [  # 显式声明模块对外导出的公共符号列表
+    "MAX_RTC_STEPS",
     "InferRequest",  # 推理请求数据类
     "decode_infer_request",  # 二进制帧请求解码函数
     "encode_infer_request",  # 二进制帧请求编码函数

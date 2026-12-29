@@ -35,7 +35,7 @@ from inference.workstation.checkpoint_validator import (  # 导入本地 checkpo
     verify_and_strict_load_pi05_weights,  # 校验并按 strict=True 加载本地权重张量
 )
 from policy_contract import EXPECTED_ACTION_SEMANTICS, validate_canonical_20d_deploy
-from se3_math import as_positive_int
+from se3_math import as_finite_float, as_positive_int
 from inference.workstation.mock_engine import EngineOutput  # 复用统一的推理输出数据载体
 
 _LOGGER = logging.getLogger("inference.server")  # 获取推理服务端统一日志记录器
@@ -218,6 +218,17 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
         }.get(mode)
         if not keys or inverse.norm_map.get(FeatureType.ACTION) != mode:
             raise RuntimeError("RTC requires matching non-identity action normalization")
+        # 分位数相等时，LeRobot 用 eps 作为物理动作与 RTC 前缀之间的缩放分母。
+        limits = np.finfo(np.float32)
+        try:
+            pre_eps, post_eps = (
+                as_finite_float(step.eps, "eps", min_val=limits.smallest_subnormal, max_val=limits.max)
+                for step in (self._rtc_normalizer, inverse)
+            )
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid RTC normalization eps: {exc}") from exc
+        if pre_eps != post_eps:
+            raise RuntimeError(f"Mismatched RTC normalization eps: {pre_eps} != {post_eps}")
         before, after = self._rtc_normalizer.state_dict(), inverse.state_dict()
         for key in keys:
             name = f"{ACTION}.{key}"

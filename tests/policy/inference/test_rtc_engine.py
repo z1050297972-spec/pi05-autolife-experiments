@@ -223,3 +223,25 @@ def test_rtc_refuses_model_declaring_additional_relative_actions(checkpoint):
     path.write_text(json.dumps({**json.loads(path.read_text()), "use_relative_actions": True}))
     with pytest.raises(RuntimeError, match="use_relative_actions"):
         PI05InferenceEngine(checkpoint=str(checkpoint), device="cpu", rtc_enabled=True)
+
+
+@pytest.mark.parametrize(("pre_eps", "post_eps"), [
+    (1e-8, 1e-4), (0, 0), (-1e-8, -1e-8), (1e-60, 1e-60),
+    (1e40, 1e40), (float("inf"), float("inf")), (True, True),
+])
+def test_rtc_refuses_invalid_eps_for_constant_gripper_quantiles(checkpoint, pre_eps, post_eps):
+    from safetensors.numpy import load_file, save_file
+
+    for processor, eps in (("preprocessor", pre_eps), ("postprocessor", post_eps)):
+        path = checkpoint / f"policy_{processor}.json"
+        config = json.loads(path.read_text())
+        step = next(s for s in config["steps"] if s["registry_name"].endswith("normalizer_processor"))
+        step["config"]["eps"] = eps
+        path.write_text(json.dumps(config))
+        stats_path = checkpoint / step["state_file"]
+        stats = load_file(stats_path)
+        stats["action.q99"][9] = stats["action.q01"][9] = 0.0
+        save_file(stats, stats_path)
+
+    with pytest.raises(RuntimeError, match="eps"):
+        PI05InferenceEngine(checkpoint=str(checkpoint), device="cpu", rtc_enabled=True)

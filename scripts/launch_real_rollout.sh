@@ -46,7 +46,7 @@ Usage: $(basename "$0") <command> [options] [-- extra_args...]
 
 Commands:
   server    在工作站启动 π0.5 GPU 推理服务（默认 ${HOST}:${PORT}, ${DEVICE}）
-  dry       在 310 运行 Level 0 dry_run（默认 --steps 1，不动真机）
+  dry       在 310 运行 Level 0 dry_run（默认 1 块，--rtc 时 2 块，不下发动作）
   step      在 310 运行 Level 1 step_confirm（默认 --steps 3 --hz 0.5，交互确认）
   run       在 310 运行 Level 2 closed_loop_safe（默认 --steps 40 --k-exec 8 --hz 10.0）
   health    检查工作站推理服务 /health 状态
@@ -59,7 +59,7 @@ Options:
   --host HOST             覆盖服务端绑定地址（默认 ${HOST}）
   --workstation-ip IP     覆盖 310 访问的工作站 IP（默认 ${WORKSTATION_IP}）
   --robot-host USER@HOST  覆盖机器人 SSH 地址（默认 ${ROBOT_HOST}）
-  --steps N               覆盖 chunk 步数（dry:1 / step:3 / run:40）
+  --steps N               覆盖 chunk 步数（dry:1 / dry --rtc:2 / step:3 / run:40）
   --k-exec N              覆盖每 chunk 执行步数（run 默认 8）
   --rtc                   开启实时分块推理，server 与 dry 或 run 两端均需指定
                           仅支持双臂和 --k-exec 2..50，step_confirm 必须保持逐步确认
@@ -129,14 +129,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "${CMD}" != server && "${CMD}" != dry && "${CMD}" != run ]]; then
-  for arg in "${EXTRA_ARGS[@]}"; do
-    if [[ "${arg}" == --rtc ]]; then
+DRY_STEPS=1
+for arg in "${EXTRA_ARGS[@]}"; do
+  if [[ "${arg}" == --rtc ]]; then
+    DRY_STEPS=2
+    if [[ "${CMD}" != server && "${CMD}" != dry && "${CMD}" != run ]]; then
       echo "ERROR: --rtc 仅支持 server、dry 和 run，step_confirm 必须逐步人工确认。" >&2
       exit 2
     fi
-  done
-fi
+  fi
+done
 
 resolve_token() {
   if [[ -n "${TOKEN_OVERRIDE}" ]]; then
@@ -270,7 +272,7 @@ case "${CMD}" in
     ;;
   dry)
     TOKEN="$(resolve_token)"
-    run_robot_client "dry_run" "${TOKEN}" "1"
+    run_robot_client "dry_run" "${TOKEN}" "${DRY_STEPS}"
     ;;
   step)
     TOKEN="$(resolve_token)"

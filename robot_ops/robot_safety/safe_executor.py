@@ -184,6 +184,12 @@ class SafeMotionExecutor:
         return self._config
 
     @property
+    def gripper_command_bounds_m(self) -> tuple[float, float]:
+        gm = self._gripper_mapper
+        lo, hi = gm.command_bounds_01
+        return gm.gripper_01_to_opening_m(lo), gm.gripper_01_to_opening_m(hi)
+
+    @property
     def guard(self) -> ReadOnlyGuardView:
         return self._guard_view
 

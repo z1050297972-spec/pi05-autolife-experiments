@@ -20,15 +20,15 @@ from robot_posture.rollout_init_pose import DEFAULT_INIT_POSE_JSON, load_rollout
 from robot_safety import ExecutionMode, SafeMotionExecutor, SafetyConfig
 
 
-def _run(tmp_path, *, mode="closed_loop_safe", steps=3, respond=None, k=4):
+def _run(tmp_path, *, mode="closed_loop_safe", steps=3, respond=None, k=4, settle=0., timeout=2., rtc=True, robot=None):
     api = load_safety_api(allow_fallback=False)
     opts = SafetyConfig(
         mode=ExecutionMode(mode), active_arms=("left", "right"), install_signal_handlers=False,
-        command_timeout_s=2., anchor_max_age_s=2.,
+        command_timeout_s=timeout, anchor_max_age_s=2.,
     )
-    executor = SafeMotionExecutor.from_mock(opts, initial_obs=load_rollout_observation(DEFAULT_INIT_POSE_JSON))
+    executor = robot or SafeMotionExecutor.from_mock(opts, initial_obs=load_rollout_observation(DEFAULT_INIT_POSE_JSON))
     register_calibrated_canonical_adapter(executor, api)
-    start = executor.read_observation()
+    start = executor.read_observation() if robot is None else None
     requests = []
     health = HealthResponse(
         status="ok", ready=True, busy=False, model_id="test-pi05", checkpoint="local",
@@ -58,7 +58,7 @@ def _run(tmp_path, *, mode="closed_loop_safe", steps=3, respond=None, k=4):
     cfg = ClientConfig(
         mode=mode, active_arms=opts.active_arms, steps=steps, hz=20, k_exec=k,
         server_url="http://test", token="offline", T_base_from_table=np.eye(4),
-        rtc_enabled=True, install_signal_handlers=False, log_dir=tmp_path,
+        rtc_enabled=rtc, post_chunk_settle_s=settle, install_signal_handlers=False, log_dir=tmp_path,
     )
     with httpx.Client(transport=httpx.MockTransport(mock_server)) as http:
         result = SyncInferenceClient(
@@ -118,4 +118,95 @@ def test_prefetch_failure_stops_active_tail_before_end(tmp_path, failure):
     assert len(packets) == 2 and summary.estopped
     assert len(backend.published_eef_commands) < 6
     assert "rtc_prefetch_failed" in summary.stop_reason
+
+
+def test_rtc_shortens_lookahead_for_real_wrist_travel(tmp_path):
+    def move(frame, reply, executor):
+        if frame.frame_seq == 1:
+            time.sleep(0.18)
+        reply.chunk[:, 0] *= 5
+
+    result, packets, start, backend = _run(tmp_path, steps=2, k=6, respond=move)
+    assert result.steps_completed == 2 and not result.estopped, result.stop_reason
+    assert 1 <= packets[1].rtc_delay <= 3
+    xyz = np.array([r["pos_left_in_robot"] for r in backend.published_eef_commands])
+    np.testing.assert_allclose(np.linalg.norm(xyz - start.left_pos, axis=1), np.arange(1, 13) * .005, atol=2e-6)
+
+
+def test_prefetch_sends_the_same_achievable_gap_as_the_controller(tmp_path):
+    def wide(frame, reply, executor):
+        reply.chunk[:, 9] = 0.095
+
+    result, packets, _, backend = _run(tmp_path, steps=2, respond=wide)
+    assert not result.estopped, result.stop_reason
+    assert len(packets) == 2
+    assert backend.published_gripper_commands[3]["left_gripper_target_joints_position"] == [10.0]
+    np.testing.assert_allclose(packets[1].rtc_prefix[:, 9], 0.0875, atol=1e-7)
+    np.testing.assert_allclose(packets[1].rtc_prefix[:, 19], 0.087, atol=1e-7)
+
+
+def test_clamp_recovery_uses_one_control_tick_instead_of_sync_settling(tmp_path):
+    def jump(frame, reply, executor):
+        if frame.frame_seq == 1:
+            reply.chunk[3, 0] = 0.030
+
+    result, packets, _, backend = _run(tmp_path, steps=2, respond=jump, settle=.45, timeout=.25)
+    assert not result.estopped, result.stop_reason
+    assert result.steps_completed == 2 and len(packets) == 3
+    assert len(backend.published_eef_commands) == 8
+
+
+def test_initial_read_failure_retains_sync_diagnostic(tmp_path):
+    opts = SafetyConfig(mode=ExecutionMode.DRY_RUN, active_arms=("left", "right"), install_signal_handlers=False)
+    from robot_safety.mock_backend import MockRobotBackend
+
+    backend = MockRobotBackend(read_only=True)
+    backend.inject_read_error(RuntimeError("ROS observation channel closed"))
+    executor = SafeMotionExecutor(opts, backend=backend)
+    result, packets, _, _ = _run(tmp_path, mode="dry_run", rtc=False, robot=executor)
+    assert result.estopped and result.stop_reason.startswith("read_observation_failed:")
+    assert not packets
+
+
+def test_background_inference_overlaps_execution_without_another_ros_writer(tmp_path):
+    overlap = threading.Event()
+
+    def observe(frame, reply, executor):
+        if frame.frame_seq == 1:
+            time.sleep(0.14)
+        else:
+            # 第二条响应在第一个窗口最后一条指令下发之前不返回。
+            backend = executor.backend
+            before = len(backend.published_eef_commands)
+            until = time.monotonic() + 1
+            while len(backend.published_eef_commands) < 5 and time.monotonic() < until:
+                time.sleep(0.002)
+            if 0 < before < 5 and len(backend.published_eef_commands) == 5:
+                overlap.set()
+
+    summary, _, _, backend = _run(tmp_path, steps=2, k=5, respond=observe)
+    assert not summary.estopped, summary.stop_reason
+    assert overlap.is_set()
+    assert len(backend.published_eef_commands) == len(backend.published_gripper_commands) == 10
+
+
+def test_shadow_mode_exercises_rtc_without_any_motion(tmp_path):
+    result, packets, _, backend = _run(tmp_path, mode="dry_run", steps=2)
+    assert result.steps_completed == 2 and not result.estopped
+    assert packets[0].rtc_prefix is None and packets[1].rtc_prefix is not None
+    assert not backend.published_eef_commands and not backend.published_gripper_commands
+    records = [json.loads(line) for line in result.log_path.read_text().splitlines()]
+    assert [(r["rtc_applied"], r["rtc_offset"]) for r in records if r["event"] == "step"] == [
+        (False, 0), (True, packets[1].rtc_delay)
+    ]
+
+
+def test_unusable_remaining_rotation_never_crosses_the_transport(tmp_path):
+    def invalid(frame, reply, executor):
+        reply.chunk[4, 3:9] = 0.0
+
+    result, packets, _, backend = _run(tmp_path, steps=2, respond=invalid)
+    assert result.estopped and result.stop_reason
+    assert len(packets) == 1
+    assert 0 < len(backend.published_eef_commands) < 4
 

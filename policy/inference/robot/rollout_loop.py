@@ -28,7 +28,8 @@ from inference.robot.safety_adapter import SafetyAPI  # 导入安全层接口适
 from inference.robot.shm_camera import CameraFrameBundle, CameraRig, VirtualizingCameraRig  # 导入共享内存相机组协议与虚拟相机包装器
 from inference.robot.state_encoder import observation_to_state_vector  # 导入观测到模型状态向量的编码函数
 from inference.robot.telemetry_logger import RolloutLogger, RolloutStats  # 导入 JSONL 会话与帧遥测记录器
-from policy_contract import reanchor_action_chunk_20d
+from policy_contract import ARM_OFFSETS, reanchor_action_chunk_20d, rollout_action_chunk_on_autolife
+from se3_math import se3_error
 from inference.shared.frame_header import PROTOCOL_VERSION, ProtocolError  # 导入客户端与服务端共享的协议版本号常量
 from inference.shared.request_codec import InferRequest  # 导入推理请求数据契约类
 from inference.shared.response_codec import HealthResponse, InferResponse  # 导入健康检查与推理响应数据契约类
@@ -297,9 +298,13 @@ class SyncInferenceClient:
             "camera_health": cam_health,  # 启动前相机健康检查快照
         }
 
-    def _capture(self, seq: int) -> _Frame:
+    def _capture(self, seq: int) -> _Frame | None:
         started = time.perf_counter()
-        obs = self.executor.read_observation(timeout_s=self.config.obs_timeout_s)
+        try:
+            obs = self.executor.read_observation(timeout_s=self.config.obs_timeout_s)
+        except Exception as exc:
+            self._fail_on_exception("read_observation_failed", exc, frame_seq=seq)
+            return None
         t0 = time.perf_counter()
         bundle = self.camera_rig.capture(
             max_frame_age_ms=self.config.max_frame_age_ms, max_skew_ms=self.config.max_camera_skew_ms
@@ -323,6 +328,26 @@ class SyncInferenceClient:
         if resp.rtc_applied != (req.rtc_prefix is not None):
             raise ProtocolError("rtc_applied does not match the requested prefix")
         return resp, rtt, size
+
+    def _rtc_lead(self, actions: np.ndarray, rtt_ms: float) -> int:
+        """取可由旧窗口覆盖的推理步数，重叠期间保留首次发布的腕部漂移检查。"""
+        limit = min(max(1, len(actions) - 1), max(1, math.ceil(rtt_ms * self.config.hz / 1000)))
+        if limit == 1:
+            return limit
+        # 只比较腕部相对运动，同一基座系下的刚体变换不改变距离和转角。
+        path = rollout_action_chunk_on_autolife(
+            np.eye(4), np.eye(4), actions[-limit - 1:], reference=self.config.gripper_reference,
+        )
+        cfg = self.executor.config
+        for lead in range(limit, 1, -1):
+            for side in cfg.active_arms:
+                wrist = path[side]["T_B_robot"]
+                err = se3_error(wrist[-1 - lead], wrist[-1])
+                if err["pos_err_mm"] >= cfg.max_step_m * 1000 or err["rot_err_deg"] >= cfg.max_rot_deg:
+                    break
+            else:
+                return lead
+        return 1
 
     def _prefetch(self, req: InferRequest, health: HealthResponse) -> tuple[InferResponse, float, int]:
         try:
@@ -352,6 +377,8 @@ class SyncInferenceClient:
                 if pending is None:
                     frame_seq += 1
                     frame = self._capture(frame_seq)
+                    if frame is None or self._should_stop():
+                        break
                     if stats.steps_completed == 0:
                         check_initial_state(
                             frame.req.state, health, strict=self.config.strict_init_state,
@@ -394,17 +421,24 @@ class SyncInferenceClient:
             try:
                 options = {}
                 if worker is not None and another:
-                    lead = min(max(1, count - 1), max(1, math.ceil(rtt_ms * self.config.hz / 1000)))
+                    lead = self._rtc_lead(chunk_input.raw_chunk[:count], rtt_ms)
 
                     def prefetch(completed: int) -> None:
                         nonlocal pending
                         if completed != count - lead or self._should_stop():
                             return
                         upcoming = self._capture(frame_seq + 1)
+                        if upcoming is None or self._should_stop():
+                            return
                         tail = chunk_input.raw_chunk[completed:completed + self.config.k_exec]
-                        upcoming.req.rtc_prefix = reanchor_action_chunk_20d(
+                        prefix = reanchor_action_chunk_20d(
                             tail, infer_req.state, upcoming.req.state
                         ).astype(np.float32)
+                        # 只投影设备指令范围。若执行中进一步限幅，整次预取将作废。
+                        for arm in ARM_OFFSETS:
+                            gap = prefix[:, arm + 9]
+                            np.clip(gap, *self.executor.gripper_command_bounds_m, out=gap)
+                        upcoming.req.rtc_prefix = prefix
                         upcoming.req.rtc_delay = lead
                         pending = upcoming, worker.submit(self._prefetch, upcoming.req, health)
 
@@ -482,12 +516,11 @@ class SyncInferenceClient:
                     pending = None
                     # 放弃已过时的计划。按原控制周期读取下一拍反馈，避免把同拍回读当成跟踪结果。
                     if self.config.mode == "closed_loop_safe":
-                        self._settle_after_chunk(minimum_s=1.0 / self.config.hz)
+                        self._settle_after_chunk(delay=1.0 / self.config.hz)
             elif another and worker is None:
-                self._settle_after_chunk()  # 闭环模式下等待机械振动衰减后再采下一帧
+                self._settle_after_chunk(delay=self.config.post_chunk_settle_s)
 
-    def _settle_after_chunk(self, *, minimum_s: float = 0.0) -> None:  # 闭环块间短时分片等待，同时保持对停机请求的低延迟响应
-        delay = max(self.config.post_chunk_settle_s, minimum_s)
+    def _settle_after_chunk(self, *, delay: float) -> None:  # 闭环块间短时分片等待，同时保持对停机请求的低延迟响应
         if self.config.mode != "closed_loop_safe" or delay <= 0.0:  # 仅闭环模式且配置正等待时长时启用
             return  # 跳过等待
         settle_end = time.perf_counter() + delay  # 计算稳定等待结束的单调时间戳
@@ -514,6 +547,8 @@ class SyncInferenceClient:
 
     def _finish(self, stats: RolloutStats) -> SessionSummary:  # 写入 session_end 日志并构建不可变会话汇总
         estopped = bool(self.executor.is_estopped)  # 读取执行器最终急停锁定状态
+        if estopped and self._stop_reason is None:
+            self._stop_reason = getattr(self.executor, "estop_reason", None) or "safety_estopped"
         log_path = self._logger.jsonl_path if self._logger is not None else None  # 获取 session.jsonl 输出路径（未启日志则为 None）
         if self._logger is not None:  # 若日志记录器仍打开则追加结束事件
             try:  # 保护结束记录写入异常

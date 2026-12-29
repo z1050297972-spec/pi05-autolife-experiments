@@ -161,3 +161,10 @@ def test_launcher_rejects_step_rtc_before_contacting_server(tmp_path, options):
 def test_launcher_help_describes_rtc(tmp_path):
     proc = _launch(tmp_path, "--help")
     assert proc.returncode == 0 and "--rtc" in proc.stdout
+
+
+@pytest.mark.parametrize(("flags", "steps"), [((), 1), (("--rtc",), 2), (("--rtc", "--steps", "5"), 5)])
+def test_dry_launcher_exercises_a_second_inference_for_rtc(tmp_path, flags, steps):
+    proc = _launch(tmp_path, "dry", *flags)
+    assert proc.returncode == 0
+    assert f"--steps {steps} " in proc.stdout.splitlines()[-1] + " "

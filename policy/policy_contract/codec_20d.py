@@ -34,10 +34,12 @@ from se3_math import (
     as_finite_int,
     as_float_array,
     as_real_numeric_array,
+    make_se3,
     pose9d_col_major_to_se3,
     rot6d_col_major_to_rotmat,
     se3_to_pose9d_col_major,
     so3_orthogonality_metrics,
+    strict_rot6d_col_major_to_rotmat,
     validate_se3,
 )
 
@@ -206,6 +208,28 @@ def encode_chunk_anchored_actions_20d(
         tk = min(t0 + k + 1, L - 1)
         out[k, 9], _ = parse_gripper_m(gl_arr[tk], "g_left_m", max_open_m=max_open_m, clip=clip_gripper)
         out[k, 19], _ = parse_gripper_m(gr_arr[tk], "g_right_m", max_open_m=max_open_m, clip=clip_gripper)
+    return out
+
+
+def reanchor_action_chunk_20d(actions: Any, old_state: Any, new_state: Any) -> np.ndarray:
+    """用两次桌面系指尖状态将剩余累计动作换至新指尖锚点，保持桌面目标不变。
+
+    输入为已切片、反归一化的非空 (K, 20) 动作块。返回 float64 副本，绝对开度（米）留给安全层限幅。
+    """
+    out = as_real_numeric_array(actions, "actions", ndim=2, copy=True)
+    if out.shape[0] < 1 or out.shape[1] != 20:
+        raise ValueError(f"Expected actions shape (K>=1, 20), got {out.shape}.")
+    old = as_float_array(old_state, (20,), "old_state")
+    new = as_float_array(new_state, (20,), "new_state")
+    for offset in ARM_OFFSETS:
+        xyz = slice(offset, offset + 3)
+        rot6d = slice(offset + 3, offset + 9)
+        T_new, T_old, *deltas = (
+            make_se3(strict_rot6d_col_major_to_rotmat(row[rot6d]), row[xyz]) for row in (new, old, *out)
+        )
+        T_new_from_old = express_pose_in_reference(T_new, T_old)
+        for row, delta in zip(out, deltas, strict=True):
+            row[offset : offset + 9] = se3_to_pose9d_col_major(T_new_from_old @ delta)
     return out
 
 
@@ -439,6 +463,7 @@ __all__ = [
     "encode_trajectory_step_actions_20d",
     "pack_bimanual_action_20d",
     "pack_state_20d_from_se3",
+    "reanchor_action_chunk_20d",
     "rollout_action_chunk_on_autolife",
     "unpack_bimanual_action_20d",
     "unpack_state_20d",

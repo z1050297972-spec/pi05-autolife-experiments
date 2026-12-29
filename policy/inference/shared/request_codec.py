@@ -273,7 +273,11 @@ def decode_infer_request(payload: bytes) -> InferRequest:
         images[cam_name] = _decode_image_bytes(raw_slice, encoding=image_encoding, camera_name=cam_name)  # 解码图像字节为 RGB224 数组
 
     rtc_prefix = None
+    if any(key.startswith("rtc_") and key not in ("rtc_prefix_steps", "rtc_delay") for key in header):
+        raise ProtocolError("Unsupported RTC request field")
     if "rtc_prefix_steps" in header:
+        if "rtc_delay" not in header:
+            raise ProtocolError("rtc_prefix_steps requires rtc_delay")
         steps = require_strict_int(header["rtc_prefix_steps"], "rtc_prefix_steps", min_val=1, max_val=_MAX_RTC_STEPS)
         size = steps * len(ACTION_20D_NAMES) * _RTC_DTYPE.itemsize
         if total_len - offset != size:

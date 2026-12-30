@@ -41,6 +41,10 @@ class MockCameraRig:
         self._fail_on_step = fail_on_step  # 保存故障注入目标步号
         self._native_width = int(native_width)
         self._native_height = int(native_height)
+        self.recording_options = {
+            "image_dir": str(image_dir) if image_dir else None,
+            "native_width": native_width, "native_height": native_height,
+        }
         self._image_dir = Path(image_dir) if image_dir else None  # 若提供目录则转为 Path 对象
         self._file_lists: dict[str, list[Path]] = {}  # 各相机对应的有序回放图片路径列表
         # 启用目录回放模式时预扫描并校验三路相机图像文件
@@ -179,6 +183,7 @@ class MockCameraRig:
 
         # 初始化本帧三路 RGB 图像字典
         images: dict[str, np.ndarray] = {}
+        native_bgr = {}
         # 初始化本帧三路纳秒时间戳字典
         timestamps_ns: dict[str, int] = {}
         # 按协议顺序依次生成或读取每路相机画面与时间戳
@@ -198,10 +203,12 @@ class MockCameraRig:
                     raise CameraCaptureError(f"Failed to read mock image: {img_path}")
                 # 转换为标准 224x224 RGB 数组
                 images[cam] = bgr_to_rgb224(bgr)
+                native_bgr[cam] = bgr
             # 无目录清单时生成确定性合成 RGB 图像
             else:
                 # 合成当前相机和步号对应的 224x224 图像
                 images[cam] = self._make_synthetic_rgb224(cam, self._step)
+                native_bgr[cam] = images[cam][:, :, ::-1]
             # 仅对最后一路相机叠加人工偏斜偏移，以精确产生 synthetic_skew_ms 跨路差值
             cam_offset_ns = skew_ns if idx == len(CAMERA_NAMES) - 1 else 0
             # 计算模拟时间戳并钳制至少为 1 ns，防止非正时间戳
@@ -220,7 +227,7 @@ class MockCameraRig:
             # 抛出多路偏斜超限异常（附实际偏斜与阈值）
             raise CameraCaptureError(f"Excessive mock camera skew: skew_ms={skew_ms:.1f} > limit={max_skew_ms:.1f}")
         # 封装并返回标准三路相机帧束对象
-        return CameraFrameBundle(images=images, timestamps_ns=timestamps_ns, capture_ts_ns=now_ns, max_age_ms=max_age, skew_ms=skew_ms)
+        return CameraFrameBundle(images, timestamps_ns, now_ns, max_age, skew_ms, native_bgr)
 
     def _make_synthetic_bgr(self, cam_name: str, step: int, width: int, height: int) -> np.ndarray:
         import cv2

@@ -49,6 +49,7 @@ class CameraFrameBundle:  # 三路相机同步采集结果容器
     capture_ts_ns: int  # 采集完成时刻的墙钟时间戳，单位：纳秒
     max_age_ms: float  # 三路中的最大帧龄，单位：毫秒
     skew_ms: float  # 三路间最大时间差，单位：毫秒
+    native_bgr: dict[str, np.ndarray] | None = None
 
 
 @dataclass(slots=True)
@@ -60,6 +61,7 @@ class NativeCameraFrameBundle:
     capture_ts_ns: int
     max_age_ms: float
     skew_ms: float
+    source_bgr: dict[str, np.ndarray] | None = None
 
     def to_rgb224(self) -> CameraFrameBundle:
         return CameraFrameBundle(
@@ -68,6 +70,7 @@ class NativeCameraFrameBundle:
             capture_ts_ns=self.capture_ts_ns,
             max_age_ms=self.max_age_ms,
             skew_ms=self.skew_ms,
+            native_bgr=self.source_bgr if self.source_bgr is not None else self.bgr_images,
         )
 
 
@@ -162,23 +165,28 @@ def _read_shm_consumers(  # 统一从彩色或 JPEG 共享内存消费者取帧
 
                     arr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
                 return arr, ts_ns  # 返回 BGR 帧与时间戳
-    if jpeg_consumer is not None:  # 无彩色流或暂无帧时尝试 JPEG 消费者
-        res = jpeg_consumer.get_latest(nonblock=True, with_meta=True)  # 非阻塞读取最新 JPEG 帧及元数据
-        if res is not None:  # 若存在压缩帧
-            raw_jpeg, meta = _unpack_consumer_result(res)  # 拆解原始 JPEG 字节与元数据
-            if raw_jpeg is not None:  # 确认字节流非空
-                ts_ns = _extract_meta_ts_ns(meta)  # 提取生产者时间戳（纳秒）
-                if ts_ns is None:  # 同样禁止无时间戳 JPEG 帧
-                    raise CameraCaptureError(  # 抛出采集异常
-                        f"{backend_tag} JPEG camera '{camera_label}' returned frame without producer timestamp"
-                    )
-                import cv2
+    sample = _read_shm_jpeg(jpeg_consumer, camera_label, backend_tag)
+    if sample is not None:
+        import cv2
 
-                buf = raw_jpeg if isinstance(raw_jpeg, np.ndarray) else np.frombuffer(bytes(raw_jpeg), dtype=np.uint8)
-                frame = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-                if frame is not None:  # 解码成功则返回
-                    return frame, ts_ns  # 返回 BGR 帧与时间戳
-    return None  # 两个消费者均暂无可用帧
+        packet, ts_ns = sample
+        frame = cv2.imdecode(np.frombuffer(packet, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if frame is not None:
+            return frame, ts_ns
+    return None
+
+
+def _read_shm_jpeg(consumer: Any, label: str, backend: str) -> tuple[bytes, int] | None:
+    if consumer is None:
+        return None
+    result = consumer.get_latest(nonblock=True, with_meta=True)
+    packet, meta = _unpack_consumer_result(result)
+    if packet is None:
+        return None
+    ts = _extract_meta_ts_ns(meta)
+    if ts is None:
+        raise CameraCaptureError(f"{backend} JPEG camera '{label}' returned frame without producer timestamp")
+    return bytes(packet), ts
 
 
 class _AutolifeSdkCameraWrapper:  # 直连 AutoLife 机器人 SDK 的 SHM 读取封装
@@ -221,6 +229,9 @@ class _AutolifeSdkCameraWrapper:  # 直连 AutoLife 机器人 SDK 的 SHM 读取
         self._is_rgb = bool(color_out is not None and getattr(color_out, "pixel_format", "BGR") == "RGB")
         # 按存在情况打开 JPEG 流消费者
         self._jpeg_consumer = open_camera_shm_consumer(jpeg_out, name=f"{camera_label}_jpeg") if jpeg_out is not None else None
+
+    def read_jpeg_with_ts(self) -> tuple[bytes, int] | None:
+        return _read_shm_jpeg(self._jpeg_consumer, self.camera_label, "SDK")
 
     def read_bgr_with_ts(self) -> tuple[np.ndarray, int] | None:  # 通过统一辅助函数读取带时间戳 BGR 帧
         return _read_shm_consumers(  # 委托读取彩色或 JPEG 消费者
@@ -281,6 +292,9 @@ class _VoidCogCameraWrapper:  # 基于 void-cog 仓库 RgbdCamera 的封装
         from run.camera.camera import RgbdCamera  # type: ignore[import-not-found]
         return RgbdCamera  # 返回导入的类
 
+    def read_jpeg_with_ts(self) -> tuple[bytes, int] | None:
+        return _read_shm_jpeg(getattr(self._cam, "_jpeg_consumer", None), self.camera_label, "void-cog")
+
     def read_bgr_with_ts(self) -> tuple[np.ndarray, int] | None:  # 仅读取带生产者时间戳的 SHM 消费者帧
         sample = _read_shm_consumers(  # 尝试从底层私有 SHM 消费者取帧
             color_consumer=getattr(self._cam, "_color_consumer", None),  # 彩色 SHM 消费者
@@ -314,6 +328,11 @@ class AutoLifeCameraRig:  # 三路同步 SHM 相机组管理类
         self._read_retries = max(1, int(read_retries))  # 至少尝试读取 1 次
         self._retry_sleep_s = max(0.0, float(retry_sleep_s))  # 重试间隔钳制为非负（秒）
         self._readers: dict[str, Any] = {}  # 保存各相机打开的读取器对象
+        # 录像可能恰逢生产者换槽。只在独立读者中短暂重试，避免牵连控制取帧。
+        self.recording_options = {
+            "camera_labels": self._labels, "robot_model": robot_model, "robot_version": robot_version,
+            "void_cog_root": void_cog_root, "shm_dir": shm_dir, "read_retries": 4, "retry_sleep_s": .004,
+        }
         try:
             for cam_name in CAMERA_NAMES:
                 self._readers[cam_name] = self._open_single_camera(
@@ -363,6 +382,16 @@ class AutoLifeCameraRig:  # 三路同步 SHM 相机组管理类
             "max_age_ms": bundle.max_age_ms,  # 当前最大帧龄（毫秒）
             "skew_ms": bundle.skew_ms,  # 当前跨相机时间偏移（毫秒）
         }
+
+    def read_video_sample(self, camera: str) -> tuple[bytes | np.ndarray, int]:
+        """独立录像读者优先透传硬件 JPEG，避免解码再编码。"""
+        read_jpeg = getattr(self._readers[camera], "read_jpeg_with_ts", None)
+        if read_jpeg is not None:
+            sample = read_jpeg()
+            if sample is not None:
+                return sample
+        native = self.capture_native_bgr(cameras=(camera,))
+        return native.bgr_images[camera], native.timestamps_ns[camera]
 
     def capture_native_bgr(
         self,
@@ -524,6 +553,7 @@ class VirtualizingCameraRig:
             raise CameraCaptureError(str(exc)) from exc
         return NativeCameraFrameBundle(
             bgr_images=remapped,
+            source_bgr=native.bgr_images,
             timestamps_ns=native.timestamps_ns,
             capture_ts_ns=native.capture_ts_ns,
             max_age_ms=native.max_age_ms,

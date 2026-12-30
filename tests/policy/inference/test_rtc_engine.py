@@ -121,6 +121,78 @@ def test_disabled_pi05_is_synchronous_and_rejects_prefixes(checkpoint):
         engine.infer(request(3, 1))
 
 
+def test_workstation_logs_preprocessor_and_policy_before_unnormalizing(checkpoint, tmp_path):
+    import cv2
+    from lerobot.utils.constants import (
+        OBS_LANGUAGE_ATTENTION_MASK,
+        OBS_LANGUAGE_TOKENS,
+        OBS_STATE,
+    )
+
+    root = tmp_path / "rollouts"
+    engine = PI05InferenceEngine(checkpoint=str(checkpoint), device="cpu", model_log_dir=root, rtc_enabled=True)
+    req = request(3, 1)
+    req.request_id = "test_run-000001"
+    req.images["head"][:, :, 0] = 255
+    req.state[9] += 0.02
+    try:
+        engine.warmup()
+        out = engine.infer(req)
+    finally:
+        engine.close()
+    assert [p.name for p in root.iterdir()] == ["test_run"]
+    folder = root / "test_run" / "model"
+    with np.load(folder / "step_000001.npz", allow_pickle=False) as log:
+        assert log["request_id"].item() == req.request_id
+        assert log[f"pre.{OBS_STATE}"][0, 9] == pytest.approx(0.5, abs=1e-6)
+        assert log[f"pre.{OBS_LANGUAGE_TOKENS}"].shape == (1, 1)
+        assert log[f"pre.{OBS_LANGUAGE_ATTENTION_MASK}"].item()
+        np.testing.assert_array_equal(log[f"pre.{HEAD_CAM_KEY}"][0, :, 0, 0], [1., 0., 0.])
+        np.testing.assert_allclose(log["rtc.prev_chunk_left_over"], 0, atol=1e-6)
+        assert log["rtc.inference_delay"].item() == 1
+        np.testing.assert_allclose(log["policy_output"], 0, atol=1e-5)
+        np.testing.assert_array_equal(log["chunk"], out.chunk)
+        assert log["chunk"][0, 9] == pytest.approx(0.04)
+    for name, rgb in req.images.items():
+        image = cv2.imread(str(folder / f"step_000001_{name}.png"))
+        np.testing.assert_array_equal(image[:, :, ::-1], rgb)
+
+    from inference.workstation.rollout_report import build_report
+
+    # 服务器已写完，客户端收响应时断线。仍应能核对相同请求的输入和模型输出。
+    (folder.parent / "session.jsonl").write_text("\n".join(map(json.dumps, [
+        {"event": "session_start", "session_id": "test_run"},
+        {"event": "capture", "frame_seq": 1, "request_id": req.request_id, "client_ts_ns": req.client_ts_ns},
+        {"event": "estop", "frame_seq": 1, "reason": "network_timeout_or_disconnect"},
+        {"event": "session_end", "steps_completed": 0, "estopped": True},
+    ])))
+    index = build_report(folder.parent)
+    assert index["frames"][0]["model"] == "model/step_000001.npz"
+    assert not index["frames"][0].get("predicted")
+    assert set(index["frames"][0]["model_frames"]) == set(req.images)
+
+
+def test_failed_model_forward_retains_preprocessed_inputs_without_fake_actions(checkpoint, tmp_path, monkeypatch):
+    from lerobot.utils.constants import OBS_STATE
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("test denoiser failed")
+
+    engine = PI05InferenceEngine(checkpoint=str(checkpoint), device="cpu", model_log_dir=tmp_path / "rollouts")
+    monkeypatch.setattr(engine.policy.model, "sample_actions", fail)
+    req = request()
+    req.request_id = "failed_run-000001"
+    try:
+        with pytest.raises(RuntimeError, match="test denoiser failed"):
+            engine.infer(req)
+    finally:
+        engine.close()
+    with np.load(tmp_path / "rollouts/failed_run/model/step_000001.npz", allow_pickle=False) as log:
+        assert log["failed_stage"].item() == "policy"
+        assert f"pre.{OBS_STATE}" in log
+        assert "policy_output" not in log and "chunk" not in log
+
+
 def test_native_rtc_normalizes_and_guides_only_the_requested_prefix(checkpoint):
     engine = PI05InferenceEngine(checkpoint=str(checkpoint), device="cpu", num_inference_steps=1, rtc_enabled=True)
     assert engine.rtc_enabled is True

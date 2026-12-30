@@ -5,12 +5,17 @@ from __future__ import annotations  # 延迟解析类型注解，减少运行时
 from dataclasses import asdict, dataclass, field, is_dataclass  # 用于将 dataclass 报告对象递归展开为字典
 import json  # 严格模式 JSONL 序列化（禁用 NaN/Infinity）
 from pathlib import Path
+import threading
 import time
-from typing import Any, Mapping
+from collections.abc import Callable, Mapping
+from typing import Any
 
 import numpy as np
 
-from inference.shared.frame_header import CAMERA_NAMES  # 复用 C2 协议约定的三路固定相机顺序
+from inference.shared.frame_header import CAMERA_NAMES, JPEG_QUALITY
+from inference.shared.log_writer import LogWriter, request_id_for_frame
+from inference.shared.request_codec import InferRequest
+from inference.shared.response_codec import InferResponse
 
 
 def _to_jsonable(obj: Any) -> Any:  # 递归把任意常见报告对象转为严格 JSON 基础类型
@@ -63,12 +68,14 @@ class RolloutLogger:  # 在线推理回放的结构化 JSONL 遥测与可选图�
     """追加写 ``session.jsonl`` 遥测记录器，并支持按步保存三路 RGB 帧。"""
 
     def __init__(
-        self, log_dir: str | Path, *, save_frames: bool = False, frame_ext: str = "jpg", stats: RolloutStats | None = None
+        self, log_dir: str | Path, *, save_frames: bool = False, frame_ext: str = "jpg", stats: RolloutStats | None = None,
+        on_write_error: Callable[[int, Exception], None] | None = None,
     ) -> None:
         self._standalone = stats is None
+        self._on_write_error = on_write_error
         self._stats = stats if stats is not None else RolloutStats()
         self.log_dir = Path(log_dir)  # 规范化日志根目录为 Path 对象
-        self.log_dir.mkdir(parents=True, exist_ok=True)  # 递归创建日志目录（已存在则幂等跳过）
+        self.log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.jsonl_path = self.log_dir / "session.jsonl"  # 会话遥测主日志文件路径
         self.save_frames = bool(save_frames)  # 标准化是否落盘三路相机图像的布尔开关
         self.frame_ext = frame_ext.lstrip(".").lower()  # 去除前导点并转小写以统一扩展名格式
@@ -77,34 +84,98 @@ class RolloutLogger:  # 在线推理回放的结构化 JSONL 遥测与可选图�
         self.frames_dir = self.log_dir / "frames"  # 三路 RGB 帧落盘子目录路径
         if self.save_frames:  # 仅在启用存帧时创建 frames 子目录
             self.frames_dir.mkdir(parents=True, exist_ok=True)  # 确保帧目录存在
+            (self.log_dir / "native").mkdir(exist_ok=True)
 
-        self._fh = self.jsonl_path.open("a", encoding="utf-8")  # 以 UTF-8 追加模式打开日志文件（崩溃不丢历史）
+        self._fh = self.jsonl_path.open("a" if self._standalone else "x", encoding="utf-8")
+        self._write_lock = threading.Lock()
+        self._records = LogWriter("rollout-json", 128)
+        self._frames = LogWriter("rollout-frames", 4)
+        self._video = None
+        self._session_id = None
         self._total_clipped = 0  # 累计安全限幅裁剪的动作步数
         self._total_rejected = 0  # 累计安全检查拒绝的动作步数
 
-    def _write_record(self, record: dict[str, Any]) -> None:  # 序列化单条记录为紧凑 JSONL 行并立即刷盘
-        # 禁用 NaN/Infinity 输出并使用紧凑分隔符减小日志体积
+    def _write_record(self, record: dict[str, Any]) -> None:
+        record.setdefault("ts_ns", time.time_ns())
+        record.setdefault("monotonic_ns", time.monotonic_ns())
+        if self._session_id and record.get("frame_seq") and "request_id" not in record:
+            record["request_id"] = request_id_for_frame(self._session_id, record["frame_seq"])
+        if self._records.error:
+            raise OSError(self._records.error)
+        if not self._records.submit(self._write_event, record):
+            raise OSError("Rollout JSONL queue full")
+
+    def _write_event(self, record: dict[str, Any]) -> None:
+        try:
+            self._write_line(record)
+        except Exception as exc:
+            if self._on_write_error and record["event"] != "estop":
+                self._on_write_error(record.get("frame_seq", 0), exc)
+            raise
+
+    def _write_line(self, record: dict[str, Any]) -> None:
         line = json.dumps(_to_jsonable(record), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        self._fh.write(line + "\n")  # 写入单条 JSONL 记录并附换行符
-        self._fh.flush()  # 立即 flush 确保急停或异常退出时数据不丢失
+        with self._write_lock:
+            self._fh.write(line + "\n")
+            self._fh.flush()
+
+    def log_stage(self, event: str, req: InferRequest | None = None, **fields: Any) -> None:
+        if req is not None:
+            fields.update(frame_seq=req.frame_seq, request_id=req.request_id)
+        self._write_record({"event": event, **fields})
+
+    def log_prediction(self, req: InferRequest, resp: InferResponse, rtt_ms: float, payload_bytes: int) -> None:
+        self.log_stage(
+            "prediction", req, chunk=resp.chunk, rtc_prefix=req.rtc_prefix, rtc_offset=req.rtc_delay,
+            rtc_applied=resp.rtc_applied, server_ts_ns=resp.server_ts_ns, server_generation_id=resp.server_generation_id,
+            action_semantics=resp.action_semantics, model_id=resp.model_id, payload_bytes=payload_bytes,
+            rtt_ms=rtt_ms, infer_ms=resp.infer_ms, server_total_ms=resp.server_total_ms,
+        )
 
     def log_session_start(self, metadata: Mapping[str, Any]) -> None:  # 写入会话启动事件及运行配置元数据
-        self._write_record({"event": "session_start", "ts_ns": time.time_ns(), **dict(metadata)})  # 合并事件名、纳秒时间戳与元数据
+        self._session_id = metadata.get("session_id")
+        self._write_line({"event": "session_start", "ts_ns": time.time_ns(), **dict(metadata)})  # 合并事件名、纳秒时间戳与元数据
 
-    def _save_step_frames(self, frame_seq: int, images: Mapping[str, np.ndarray]) -> dict[str, str]:
-        import cv2
+    def start_video(self, camera: Any, fps: float) -> None:
+        from inference.robot.video_recorder import VideoRecorder
 
-        saved: dict[str, str] = {}
-        for cam in CAMERA_NAMES:  # 按协议固定顺序遍历 head/left_wrist/right_wrist
-            if cam not in images:  # 跳过缺失的相机键
-                continue  # 继续处理下一路相机
-            fname = f"step_{frame_seq:06d}_{cam}.{self.frame_ext}"  # 6 位补零序号便于按字典序回放
-            out_path = self.frames_dir / fname  # 拼出磁盘输出绝对/相对路径
-            bgr = cv2.cvtColor(images[cam], cv2.COLOR_RGB2BGR)  # OpenCV imwrite 期望 BGR 通道顺序
-            if not cv2.imwrite(str(out_path), bgr):  # 检查写入返回值，防止磁盘满或编码失败被静默忽略
-                raise OSError(f"cv2.imwrite failed for {out_path}")  # 写盘失败立即抛 OSError
-            saved[cam] = str(Path("frames") / fname)  # JSONL 中记录相对 log_dir 的便携路径
-        return saved  # 返回本步成功落盘的帧映射字典
+        self._video = VideoRecorder(self.log_dir, fps)
+        self._video.start(camera)
+
+    def save_images(
+        self, frame_seq: int, images: Mapping[str, np.ndarray], native: Mapping[str, np.ndarray] | None,
+    ) -> dict[str, dict[str, str]]:
+        if not self.save_frames:
+            return {}
+        paths = {"saved_frames": {cam: f"frames/step_{frame_seq:06d}_{cam}.{self.frame_ext}" for cam in CAMERA_NAMES}}
+        # SDK 可能复用共享内存。交接前只复制这次推理实际读取的帧，不再向相机取样。
+        snapshots = {cam: images[cam].copy() for cam in CAMERA_NAMES}
+        originals = {}
+        if native is not None:
+            paths["native_frames"] = {cam: f"native/step_{frame_seq:06d}_{cam}.png" for cam in CAMERA_NAMES}
+            originals = {cam: native[cam].copy() for cam in CAMERA_NAMES}
+        if self._frames.submit(self._save_images, frame_seq, paths, snapshots, originals):
+            return paths
+        self._write_record({"event": "frame_error", "frame_seq": frame_seq, "reason": "queue_full"})
+        return {}
+
+    def _save_images(self, seq: int, paths: dict, images: dict, native: dict) -> None:
+        try:
+            import cv2
+
+            for cam in CAMERA_NAMES:
+                bgr = cv2.cvtColor(images[cam], cv2.COLOR_RGB2BGR)
+                if not cv2.imwrite(str(self.log_dir / paths["saved_frames"][cam]), bgr,
+                                   [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]):
+                    raise OSError(f"Cannot save {cam} input")
+                if native and not cv2.imwrite(str(self.log_dir / paths["native_frames"][cam]), native[cam],
+                                              [cv2.IMWRITE_PNG_COMPRESSION, 0]):
+                    raise OSError(f"Cannot save {cam} native frame")
+        except Exception as exc:
+            if self._on_write_error:
+                self._on_write_error(seq, exc)
+            self._write_record({"event": "frame_error", "frame_seq": seq, "reason": str(exc)})
+            raise
 
     def log_step(  # 记录单个控制步的时延分解、相机同步指标、状态/动作统计与安全报告
         self,  # 当前记录器实例
@@ -135,17 +206,21 @@ class RolloutLogger:  # 在线推理回放的结构化 JSONL 遥测与可选图�
         safety_report: Any = None,  # 安全过滤报告（当前主字段）
         stage5_report: Any = None,  # 兼容旧调用方的 stage5 报告别名
         images: Mapping[str, np.ndarray] | None = None,
+        frame_paths: dict[str, dict[str, str]] | None = None,
         rtc_applied: bool = False,
         rtc_offset: int = 0,
         source_ticks: tuple[int, ...] | None = None,
     ) -> dict[str, Any]:  # 返回实际写入 JSONL 的结构化步记录字典
         raw_report = safety_report if safety_report is not None else stage5_report  # 优先使用 safety_report，缺失时兼容旧字段
         network_overhead_ms = max(0.0, float(rtt_ms) - float(server_total_ms))  # 估算网络往返与排队开销（下界截断为 0）
-        saved_frames = self._save_step_frames(frame_seq, images) if (self.save_frames and images is not None) else None  # 按需落盘本步图像
+        if images is not None:
+            frame_paths = self.save_images(frame_seq, images, None)
 
-        report_dict = _to_jsonable(raw_report)  # 预先转换安全报告以便同时提取统计量与写入日志
-        clipped = int(report_dict.get("clipped_steps", 0)) if isinstance(report_dict, dict) else 0  # 提取本步裁剪步数
-        rejected = int(report_dict.get("rejected_steps", 0)) if isinstance(report_dict, dict) else 0  # 提取本步拒绝步数
+        report_dict = _to_jsonable(raw_report) if self._standalone else raw_report
+        if isinstance(report_dict, Mapping):
+            clipped, rejected = int(report_dict.get("clipped_steps", 0)), int(report_dict.get("rejected_steps", 0))
+        else:
+            clipped, rejected = int(getattr(raw_report, "clipped_steps", 0)), int(getattr(raw_report, "rejected_steps", 0))
 
         if self._standalone:
             fields = report_dict if isinstance(report_dict, dict) else {}
@@ -202,8 +277,8 @@ class RolloutLogger:  # 在线推理回放的结构化 JSONL 遥测与可选图�
             "rtc_offset": rtc_offset,
             "source_ticks": source_ticks,
         }
-        if saved_frames is not None:  # 仅在确实保存了图像帧时附加相对路径索引
-            record["saved_frames"] = saved_frames  # 记录三路图像相对路径
+        if frame_paths:
+            record.update(frame_paths)
         self._write_record(record)  # 追加写入 session.jsonl 并立即刷盘
         return record  # 返回记录供调用方测试或打印
 
@@ -222,8 +297,20 @@ class RolloutLogger:  # 在线推理回放的结构化 JSONL 遥测与可选图�
             "detail": detail,  # 可选异常详细信息
         })
 
-    def log_session_end(self, *, estopped: bool, stop_reason: str | None = None) -> dict[str, Any]:  # 写入会话结束事件与延迟/安全汇总统计
-        summary: dict[str, Any] = {  # 组装会话级汇总报告
+    def drain(self) -> None:
+        if self._video:
+            self._video.stop()
+        self._frames.close()
+        self._records.close()
+
+    def log_session_end(self, *, estopped: bool, stop_reason: str | None = None) -> dict[str, Any]:
+        self.drain()
+        summary: dict[str, Any] = {
+            "video": self._video.summary if self._video else None,
+            "frame_sets_written": self._frames.written,
+            "frame_sets_failed": self._frames.failed,
+            "frame_sets_dropped": self._frames.dropped,
+            "log_error": self._records.error,
             "event": "session_end",  # 事件类型标识：会话结束
             "ts_ns": time.time_ns(),  # 结束时刻纳秒时间戳
             "steps_completed": self._stats.steps_completed,
@@ -236,10 +323,11 @@ class RolloutLogger:  # 在线推理回放的结构化 JSONL 遥测与可选图�
             "infer_ms_mean": round(self._stats.infer_ms_mean, 3) if self._stats.infers_ms else None,
             "infer_ms_p95": round(float(np.percentile(self._stats.infers_ms, 95)), 3) if self._stats.infers_ms else None,
         }
-        self._write_record(summary)  # 追加写入结束汇总记录并刷盘
+        self._write_line(summary)  # 追加写入结束汇总记录并刷盘
         return summary  # 返回汇总字典供上层展示
 
     def close(self) -> None:  # 幂等刷盘并关闭 JSONL 文件句柄
+        self.drain()
         if not self._fh.closed:  # 防止重复关闭已关闭的文件流
             self._fh.flush()  # 关闭前确保缓冲区全部落盘
             self._fh.close()  # 释放底层文件描述符

@@ -163,6 +163,70 @@ def test_launcher_help_describes_rtc(tmp_path):
     assert proc.returncode == 0 and "--rtc" in proc.stdout
 
 
+def test_launcher_groups_model_and_robot_outputs_and_keeps_operators_video_rate(tmp_path):
+    from inference.configs import DEFAULT_WORKSTATION_CONFIG_PATH
+    from inference.workstation.server import parse_server_args
+
+    proc = _launch(tmp_path, "dry", "--video-fps", "5", "--no-collect")
+    assert proc.returncode == 0, proc.stderr
+    command = proc.stdout.splitlines()[-1].split()
+    session = command[command.index("--session-id") + 1]
+    assert "dry_run" in session
+    assert command[command.index("--video-fps") + 1] == "5"
+    robot = ["--config", str(DEFAULT_ROBOT_CONFIG_PATH)]
+    assert parse_client_args(robot)[0].video_fps == 10
+    assert parse_client_args([*robot, "--video-fps", "0"])[0].video_fps == 0
+    workstation = ["--config", str(DEFAULT_WORKSTATION_CONFIG_PATH)]
+    assert parse_server_args(workstation)[0].save_model_io is True
+    assert parse_server_args([*workstation, "--no-save-model-io"])[0].save_model_io is False
+
+
+@pytest.mark.parametrize("flag,value", [
+    ("--video-fps", "-1"), ("--video-fps", "nan"), ("--video-fps", "31"), ("--session-id", "../escape"),
+])
+def test_log_options_fail_before_device_setup(flag, value):
+    with pytest.raises(SystemExit) as error:
+        parse_client_args([flag, value])
+    assert error.value.code == 2
+
+
+def test_collect_checks_identity_before_overwriting_robot_logs(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    for name in ("dirname", "mkdir", "rsync"):
+        (tmp_path / name).symlink_to(shutil.which(name))
+    ssh = tmp_path / "ssh"
+    ssh.write_text('#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != rsync ]; do shift; done\n'
+                   '[ "$1" = rsync ] || exit 10\nexec "$@"\n')
+    ssh.chmod(0o700)
+    local = tmp_path / "local" / "run1"
+    remote = tmp_path / "remote"
+    for directory in (local, remote):
+        (directory / "frames").mkdir(parents=True)
+        (directory / "frames" / "test.jpg").write_bytes(str(directory).encode())
+    previous = '{"event":"session_start","session_id":"run1"}\n'
+    (local / "session.jsonl").write_text(previous)
+    (remote / "session.jsonl").write_text('{"event":"session_start","session_id":"different"}\n')
+    (remote / ".session_token").write_text("do-not-collect")
+
+    def collect():
+        return subprocess.run(
+            [shutil.which("bash"), "scripts/launch_real_rollout.sh", "collect", "run1",
+             "--log-dir", str(remote), "--robot-host", "stub"], cwd=root, text=True,
+            capture_output=True, timeout=10, check=False,
+            env={"PATH": str(tmp_path), "HOME": str(tmp_path), "LOCAL_PYTHON": sys.executable,
+                 "PI05_LOCAL_ROLLOUT_DIR": str(local.parent), "OPENBLAS_NUM_THREADS": "1"},
+        )
+
+    assert collect().returncode != 0
+    assert (local / "session.jsonl").read_text() == previous
+    assert (local / "frames" / "test.jpg").read_text() == str(local)
+    (remote / "session.jsonl").write_text(previous + '{"event":"session_end","steps_completed":0}\n')
+    result = collect()
+    assert result.returncode == 0, result.stderr
+    assert (local / "frames" / "test.jpg").read_text() == str(remote)
+    assert (local / "index.html").is_file() and not (local / ".session_token").exists()
+
+
 @pytest.mark.parametrize(("flags", "steps"), [((), 1), (("--rtc",), 2), (("--rtc", "--steps", "5"), 5)])
 def test_dry_launcher_exercises_a_second_inference_for_rtc(tmp_path, flags, steps):
     proc = _launch(tmp_path, "dry", *flags)

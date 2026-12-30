@@ -11,6 +11,7 @@ import pytest
 
 from inference.robot.client import ClientConfig, SyncInferenceClient
 from inference.robot.mock_camera import MockCameraRig
+from inference.robot.shm_camera import VirtualizingCameraRig
 from inference.robot.safety_adapter import load_safety_api, register_calibrated_canonical_adapter
 from inference.shared.protocol import (
     HealthResponse, InferResponse, decode_infer_request, encode_infer_response,
@@ -21,7 +22,8 @@ from robot_safety import ExecutionMode, SafeMotionExecutor, SafetyConfig
 
 
 def _run(tmp_path, *, mode="closed_loop_safe", steps=3, respond=None, k=4, settle=0., timeout=2.,
-         rtc=True, robot=None, hz=20, adaptive_substeps=False):
+         rtc=True, robot=None, hz=20, adaptive_substeps=False, camera=None, save_frames=False, video_fps=0,
+         embodiment_config_path=None):
     api = load_safety_api(allow_fallback=False)
     opts = SafetyConfig(
         mode=ExecutionMode(mode), active_arms=("left", "right"), install_signal_handlers=False,
@@ -60,13 +62,209 @@ def _run(tmp_path, *, mode="closed_loop_safe", steps=3, respond=None, k=4, settl
         mode=mode, active_arms=opts.active_arms, steps=steps, hz=hz, k_exec=k,
         server_url="http://test", token="offline", T_base_from_table=np.eye(4),
         rtc_enabled=rtc, adaptive_substeps=adaptive_substeps,
+        save_frames=save_frames, virtual_camera=isinstance(camera, VirtualizingCameraRig), video_fps=video_fps,
+        embodiment_config_path=embodiment_config_path,
         post_chunk_settle_s=settle, install_signal_handlers=False, log_dir=tmp_path,
     )
     with httpx.Client(transport=httpx.MockTransport(mock_server)) as http:
         result = SyncInferenceClient(
-            cfg, camera_rig=MockCameraRig(), executor=executor, safety_api=api, http_client=http
+            cfg, camera_rig=camera or MockCameraRig(), executor=executor, safety_api=api, http_client=http
         ).run()
     return result, requests, start, executor.backend
+
+
+def test_continuous_video_covers_execution_between_inference_requests(tmp_path):
+    import cv2
+    from inference.shared.frame_header import CAMERA_NAMES
+
+    result, requests, _, backend = _run(tmp_path, steps=1, rtc=False, k=5, hz=10, video_fps=10)
+    assert not result.stop_reason and len(requests) == 1
+    assert len(backend.published_eef_commands) == 5
+    folder = tmp_path / "videos"
+    timeline = [json.loads(line) for line in (folder / "timeline.jsonl").read_text().splitlines()]
+    assert len(timeline) >= 3
+    assert timeline[-1]["monotonic_ns"] - timeline[0]["monotonic_ns"] >= 180_000_000
+    end = json.loads(result.log_path.read_text().splitlines()[-1])
+    for name in CAMERA_NAMES:
+        with (folder / f"{name}.mjpg").open("rb") as stream:
+            for row in timeline:
+                frame = row["frames"][name]
+                assert stream.tell() == frame["offset"]
+                packet = np.frombuffer(stream.read(frame["size"]), dtype=np.uint8)
+                assert cv2.imdecode(packet, cv2.IMREAD_COLOR).shape == (480, 640, 3)
+                assert frame["ts_ns"] > 0
+        assert end["video"]["counts"][name] == len(timeline)
+    assert not (tmp_path / "frames").exists()
+
+    import av
+    from inference.workstation.rollout_report import build_report
+    report = build_report(tmp_path)
+    assert report["missing_model_frames"] == [1]
+    assert report["session_id"] == requests[0].request_id.removesuffix("-000001")
+    assert report["frames"][0]["published"] == 5
+    assert 0 <= report["frames"][0]["video_time_s"] < .4
+    assert report["session_id"] in (tmp_path / "index.html").read_text()
+    for name in CAMERA_NAMES:
+        with av.open(str(tmp_path / report["videos"][name])) as container:
+            decoded = list(container.decode(video=0))
+            assert len(decoded) == len(timeline)
+            times = [(r["monotonic_ns"] - timeline[0]["monotonic_ns"]) / 1e9 for r in timeline]
+            np.testing.assert_allclose([frame.time for frame in decoded], times, atol=.002)
+
+
+def test_inference_failure_preserves_native_and_model_views_from_the_same_capture(tmp_path):
+    import cv2
+
+    class Remap:
+        def remap_all(self, images):
+            return {cam: 255 - image for cam, image in images.items()}
+
+    def timeout(frame, reply, executor):
+        raise TimeoutError("offline link lost")
+
+    camera = VirtualizingCameraRig(MockCameraRig(), Remap())
+    result, packets, _, backend = _run(tmp_path, camera=camera, save_frames=True, respond=timeout)
+    assert result.estopped and not backend.published_eef_commands
+    log = [json.loads(line) for line in result.log_path.read_text().splitlines()]
+    assert not any(row["event"] in ("prediction", "plan", "step") for row in log)
+    capture = next(row for row in log if row["event"] == "capture")
+    expected = MockCameraRig().capture_native_bgr().bgr_images
+    assert capture["camera_timestamps_ns"] == packets[0].camera_timestamps_ns
+    for cam, original in expected.items():
+        native = cv2.imread(str(tmp_path / capture["native_frames"][cam]))
+        np.testing.assert_array_equal(native, original)
+        model = cv2.imread(str(tmp_path / capture["saved_frames"][cam]))
+        assert model.shape == (224, 224, 3)
+        assert cv2.absdiff(model, packets[0].images[cam][:, :, ::-1]).mean() < 3
+    assert log[-1]["event"] == "session_end" and log[-1]["frame_sets_written"] == 1
+    from inference.workstation.rollout_report import build_report
+    report = build_report(tmp_path)
+    assert report["frames"][0]["native_frames"] == capture["native_frames"]
+    assert report["frames"][0]["saved_frames"] == capture["saved_frames"]
+    assert report["missing_model_frames"] == [1]
+
+
+def test_preflight_failure_keeps_session_identity_without_starting_video(tmp_path):
+    result, packets, _, _ = _run(tmp_path, camera=MockCameraRig(synthetic_age_ms=999), video_fps=10)
+    assert result.estopped and not packets and not (tmp_path / "videos").exists()
+    log = [json.loads(line) for line in result.log_path.read_text().splitlines()]
+    assert [row["event"] for row in log] == ["session_start", "estop", "session_end"]
+    assert log[0]["session_id"] and log[0]["model_id"] == "test-pi05"
+    assert log[1]["reason"].startswith("camera_health_failed")
+    assert log[-1]["stop_reason"] == result.stop_reason
+
+
+def test_capture_is_retained_if_state_encoding_fails(tmp_path):
+    result, packets, _, backend = _run(tmp_path, save_frames=True, embodiment_config_path=tmp_path / "missing.yaml")
+    assert result.estopped and not packets and not backend.published_eef_commands
+    log = [json.loads(line) for line in result.log_path.read_text().splitlines()]
+    capture = next(row for row in log if row["event"] == "capture")
+    assert capture["state_f32"] is None
+    assert capture["anchor_obs"]["ts_ns"] > 0
+    assert len(capture["native_frames"]) == 3
+    assert all((tmp_path / name).is_file() for name in capture["native_frames"].values())
+
+
+def test_slow_media_storage_drops_snapshots_without_stalling_inference(tmp_path, monkeypatch):
+    import cv2
+
+    release = threading.Event()
+    original = cv2.imwrite
+
+    def busy_disk(*args):
+        assert release.wait(5), "Inference waited for a blocked disk"
+        return original(*args)
+
+    def unblock(frame, reply, executor):
+        if frame.frame_seq == 6:
+            release.set()
+
+    monkeypatch.setattr(cv2, "imwrite", busy_disk)
+    result, packets, _, _ = _run(tmp_path, mode="dry_run", rtc=False, steps=6, save_frames=True, respond=unblock)
+    assert result.steps_completed == len(packets) == 6
+    records = [json.loads(line) for line in result.log_path.read_text().splitlines()]
+    missing = [r["frame_seq"] for r in records if r["event"] == "frame_error" and r["reason"] == "queue_full"]
+    assert missing == [5, 6]
+    assert records[-1]["frame_sets_dropped"] == 2
+    assert records[-1]["frame_sets_written"] == 4
+    assert not any("saved_frames" in r for r in records if r.get("frame_seq") in missing)
+
+
+def test_failed_image_write_preserves_logging_estop_and_correct_frame(tmp_path, monkeypatch):
+    import cv2
+
+    monkeypatch.setattr(cv2, "imwrite", lambda *args: False)
+    result, _, _, _ = _run(tmp_path, rtc=False, steps=1, k=1, save_frames=True)
+    assert result.estopped and result.stop_reason.startswith("logger_step_failed:")
+    log = [json.loads(line) for line in result.log_path.read_text().splitlines()]
+    assert any(r["event"] == "estop" and r["frame_seq"] == 1 for r in log)
+    assert log[-1]["estopped"] and log[-1]["frame_sets_failed"] == 1
+
+
+def test_reused_log_directory_does_not_mix_sessions_or_overwrite_old_frames(tmp_path):
+    first, _, _, _ = _run(tmp_path, mode="dry_run", rtc=False, steps=1, save_frames=True)
+    first_log = first.log_path.read_bytes()
+    second, _, _, _ = _run(tmp_path, mode="dry_run", rtc=False, steps=1, save_frames=True)
+    assert first.log_path.read_bytes() == first_log
+    assert first.log_path.parent != second.log_path.parent
+    assert (second.log_path.parent / "native/step_000001_head.png").is_file()
+
+
+def test_report_shows_missing_video_samples_even_when_all_three_mp4s_exist(tmp_path):
+    import cv2
+    from inference.shared.frame_header import CAMERA_NAMES
+    from inference.workstation.rollout_report import build_report
+
+    folder = tmp_path / "videos"
+    folder.mkdir()
+    ok, packet = cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))
+    assert ok
+    samples = {}
+    for name in CAMERA_NAMES:
+        (folder / f"{name}.mjpg").write_bytes(packet.tobytes())
+        samples[name] = {"offset": 0, "size": len(packet), "ts_ns": 123}
+    (folder / "timeline.jsonl").write_text(json.dumps({"monotonic_ns": 123, "frames": samples}) + "\n")
+    (tmp_path / "session.jsonl").write_text(
+        '{"event":"session_start","session_id":"read_only","video_fps":10}\n'
+        '{"event":"session_end","video":{"missed":0,"errors":2}}\n'
+    )
+    report = build_report(tmp_path)
+    assert len(report["videos"]) == 3
+    assert any("2" in text and "video" in text for text in report["issues"])
+
+    with (folder / "timeline.jsonl").open("a") as timeline:
+        timeline.write('{"monotonic_ns":')
+    recovered = build_report(tmp_path)
+    assert len(recovered["videos"]) == 3
+    assert any("timeline.jsonl" in text for text in recovered["issues"])
+
+
+def test_report_waits_for_last_model_write_and_isolates_broken_files(tmp_path):
+    from inference.workstation.rollout_report import build_report
+
+    result, requests, _, _ = _run(tmp_path, mode="dry_run", rtc=False, steps=3)
+    folder = tmp_path / "model"
+    folder.mkdir()
+    (folder / "step_000001.npz").touch()
+    np.savez(folder / "step_000002.npz", request_id="other-000002")
+    records = [json.loads(line) for line in result.log_path.read_text().splitlines()]
+    last = next(
+        r for r in records if r["event"] == "prediction" and r["frame_seq"] == 3
+    )
+    tmp = folder / "step_000003.part"
+    with tmp.open("wb") as fh:
+        np.savez(fh, request_id=requests[2].request_id, frame_seq=3, client_ts_ns=requests[2].client_ts_ns,
+                 chunk=last["chunk"])
+    writer = threading.Timer(.1, tmp.replace, args=(tmp.with_suffix(".npz"),))
+    writer.start()
+    try:
+        report = build_report(tmp_path)
+    finally:
+        writer.join()
+    assert report["missing_model_frames"] == [1, 2]
+    assert report["frames"][2]["model"] == "model/step_000003.npz"
+    assert any("invalid model log" in issue for issue in report["issues"])
+    assert any("model log mismatch" in issue for issue in report["issues"])
 
 
 def test_adaptive_sync_executes_only_selected_targets_and_all_their_substeps(tmp_path):
@@ -99,6 +297,27 @@ def test_adaptive_sync_executes_only_selected_targets_and_all_their_substeps(tmp
     assert record["source_ticks"] == [0, 5, 8]
     assert record["safety_report"]["clamped_steps"] == 0
     assert record["safety_report"]["executed_steps"] == 8
+
+    capture = next(row for row in log if row["event"] == "capture")
+    prediction = next(row for row in log if row["event"] == "prediction")
+    plan = next(row for row in log if row["event"] == "plan")
+    assert all(row["request_id"] == packets[0].request_id for row in (capture, prediction, plan, record))
+    np.testing.assert_array_equal(capture["anchor_obs"]["left_pos"], start.left_pos)
+    np.testing.assert_array_equal(capture["state_f32"], packets[0].state)
+    assert np.shape(prediction["chunk"]) == (12, 20)
+    assert prediction["chunk"][-1][0] == 100
+    assert plan["source_ticks"] == [0, 5, 8]
+    np.testing.assert_allclose(np.array(plan["execution_chunk"])[:, 9] * 1000, gaps, atol=1e-4)
+    assert record["safety_report"]["step_results"][-1]["eef_payload"] == backend.published_eef_commands[-1]
+    ticks = [row for row in log if row["event"] == "control"]
+    assert [row["step_index"] for row in ticks] == list(range(8))
+    assert [row["result"]["eef_payload"] for row in ticks] == backend.published_eef_commands
+    assert [row["result"]["gripper_payload"] for row in ticks] == backend.published_gripper_commands
+    np.testing.assert_array_equal(ticks[0]["observation"]["left_pos"], start.left_pos)
+    np.testing.assert_allclose(ticks[1]["observation"]["left_pos"], wrist[0])
+    np.testing.assert_allclose(ticks[1]["targets"]["left"]["pos"], wrist[1])
+    assert ticks[1]["diagnostics"]["left"]["coupled_clamped"] is False
+    assert "offline" not in result.log_path.read_text()
 
 
 def test_adaptive_sync_respects_last_gripper_command_with_lagging_feedback(tmp_path):
@@ -279,6 +498,9 @@ def test_clipped_overlap_invalidates_the_prediction_and_takes_fresh_observation(
     steps = [json.loads(line) for line in result.log_path.read_text().splitlines()]
     assert [s["frame_seq"] for s in steps if s["event"] == "step"] == [1, 3]
     assert any(s["event"] == "rtc_discard" and s["frame_seq"] == 2 for s in steps)
+    dropped = next(r for r in steps if r["event"] == "prediction" and r["frame_seq"] == 2)
+    np.testing.assert_array_equal(dropped["rtc_prefix"], packets[1].rtc_prefix)
+    assert not any(r["event"] == "control" and r["frame_seq"] == 2 for r in steps)
 
 
 
@@ -299,6 +521,12 @@ def test_prefetch_failure_stops_active_tail_before_end(tmp_path, failure):
     assert len(packets) == 2 and summary.estopped
     assert len(backend.published_eef_commands) < 6
     assert "rtc_prefetch_failed" in summary.stop_reason
+    rows = [json.loads(line) for line in summary.log_path.read_text().splitlines()]
+    failed = next(r for r in rows if r["event"] == "estop" and r["frame_seq"] == 2)
+    assert failed["request_id"] == packets[1].request_id
+    if failure == "timeout":
+        sent = next(r for r in rows if r["event"] == "rtc_request" and r["frame_seq"] == 2)
+        np.testing.assert_array_equal(sent["rtc_prefix"], packets[1].rtc_prefix)
 
 
 def test_rtc_shortens_lookahead_for_real_wrist_travel(tmp_path):

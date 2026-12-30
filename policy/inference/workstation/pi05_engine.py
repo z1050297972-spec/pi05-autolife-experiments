@@ -55,6 +55,7 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
         action_semantics: ActionSemantics | None = None,  # 可选强制覆盖的动作语义标识
         camera_key_map: dict[str, str] | None = None,  # 可选的显式相机特征键映射覆盖表
         rtc_enabled: bool = False,
+        model_log_dir: str | Path | None = None,
     ) -> None:
         os.environ["HF_HUB_OFFLINE"] = "1"  # 实例化时再次确保 HF 离线开关生效（防止运行期被改写）
         os.environ["TRANSFORMERS_OFFLINE"] = "1"  # 实例化时再次确保 Transformers 离线开关生效
@@ -187,6 +188,9 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
         if self.rtc_enabled:
             self._init_rtc()
 
+        from inference.workstation.model_log import ModelLogger
+        self._model_log = ModelLogger(model_log_dir) if model_log_dir is not None else None
+
         _LOGGER.info(  # 打印模型加载摘要供运维核对设备、维度、标定与相机映射
             "Loaded %s | device=%s dtype=%s chunk=(%d,%d) state_dim=%d "  # 摘要模板前半段
             "has_norm_stats=%s action_semantics=%s cameras=%s rtc_enabled=%s",
@@ -304,36 +308,49 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
                 "inference_delay": req.rtc_delay,
                 "execution_horizon": len(req.rtc_prefix),
             }
-        batch = self.preprocessor(self._build_observation(req))  # 构建观测并经预处理器执行归一化、批化与上卡
-        t_pre = (time.perf_counter() - t0) * 1000.0  # 计算预处理耗时（ms）
+        batch = {}
+        actions = chunk_np = None
+        stage = "preprocess"
+        try:
+            batch = self.preprocessor(self._build_observation(req))  # 构建观测并经预处理器执行归一化、批化与上卡
+            t_pre = (time.perf_counter() - t0) * 1000.0  # 计算预处理耗时（ms）
 
-        self._cuda_sync()  # 推理计时前同步 CUDA，排除预处理异步核干扰
-        t1 = time.perf_counter()  # 记录前向推理计时起点（s）
-        # RTC 在去噪时局部启用 autograd，inference_mode 会阻断引导梯度。
-        with torch.no_grad() if rtc_kwargs else torch.inference_mode():
-            actions = self.policy.predict_action_chunk(batch, **rtc_kwargs)
-        self._cuda_sync()  # 推理结束后同步 CUDA 以测得真实 GPU 执行时间
-        t_inf = (time.perf_counter() - t1) * 1000.0  # 计算纯前向推理耗时（ms）
+            self._cuda_sync()  # 推理计时前同步 CUDA，排除预处理异步核干扰
+            t1 = time.perf_counter()  # 记录前向推理计时起点（s）
+            # RTC 在去噪时局部启用 autograd，inference_mode 会阻断引导梯度。
+            stage = "policy"
+            with torch.no_grad() if rtc_kwargs else torch.inference_mode():
+                actions = self.policy.predict_action_chunk(batch, **rtc_kwargs)
+            self._cuda_sync()  # 推理结束后同步 CUDA 以测得真实 GPU 执行时间
+            t_inf = (time.perf_counter() - t1) * 1000.0  # 计算纯前向推理耗时（ms）
 
-        t2 = time.perf_counter()  # 记录后处理计时起点（s）
-        actions_f32 = actions.to(dtype=torch.float32) if isinstance(actions, torch.Tensor) else actions  # 先升至 float32 再反归一化以防 bfloat16 精度损失
-        if self.has_norm_stats:  # 已标定模型必须经过 postprocessor 执行反归一化
-            actions_out = self.postprocessor(actions_f32)  # 调用后处理器还原物理/规范动作尺度
-        else:  # 未标定基座跳过无意义反归一化，仅拉回 CPU float32
-            actions_out = actions_f32.detach().to(device="cpu", dtype=torch.float32)  # 脱离计算图并迁回 CPU
+            stage = "postprocess"
+            t2 = time.perf_counter()  # 记录后处理计时起点（s）
+            actions_f32 = actions.to(dtype=torch.float32) if isinstance(actions, torch.Tensor) else actions  # 先升至 float32 再反归一化以防 bfloat16 精度损失
+            if self.has_norm_stats:  # 已标定模型必须经过 postprocessor 执行反归一化
+                actions_out = self.postprocessor(actions_f32)  # 调用后处理器还原物理/规范动作尺度
+            else:  # 未标定基座跳过无意义反归一化，仅拉回 CPU float32
+                actions_out = actions_f32.detach().to(device="cpu", dtype=torch.float32)  # 脱离计算图并迁回 CPU
 
-        chunk_np = (  # 将输出张量或数组统一转化为 CPU float32 NumPy 数组
-            actions_out.detach().to(device="cpu", dtype=torch.float32).numpy()  # Torch 张量转 CPU float32 ndarray
-            if isinstance(actions_out, torch.Tensor)  # 判断后处理输出是否为张量
-            else np.asarray(actions_out, dtype=np.float32)  # 非张量时直接按 float32 视图/转换
-        )
-        if chunk_np.ndim == 3 and chunk_np.shape[0] == 1:  # 若携带单样本 batch 维 (1, T, D) 则压缩为 (T, D)
-            chunk_np = chunk_np[0]  # 去除首维得到二维动作块
-        if chunk_np.ndim != 2:  # 强制校验动作块必须为二维 (chunk_size, action_dim)
-            raise RuntimeError(f"Unexpected model output chunk shape: {chunk_np.shape}")  # 形状异常立即报错
-        if not np.all(np.isfinite(chunk_np)):  # 拦截任何 NaN/Inf 防止异常指令流向真机控制器
-            raise RuntimeError("Model produced NaN or Inf values in action chunk")  # 发现非有限值立即 fail-fast
-        t_post = (time.perf_counter() - t2) * 1000.0  # 计算后处理耗时（ms）
+            chunk_np = (  # 将输出张量或数组统一转化为 CPU float32 NumPy 数组
+                actions_out.detach().to(device="cpu", dtype=torch.float32).numpy()  # Torch 张量转 CPU float32 ndarray
+                if isinstance(actions_out, torch.Tensor)  # 判断后处理输出是否为张量
+                else np.asarray(actions_out, dtype=np.float32)  # 非张量时直接按 float32 视图/转换
+            )
+            if chunk_np.ndim == 3 and chunk_np.shape[0] == 1:  # 若携带单样本 batch 维 (1, T, D) 则压缩为 (T, D)
+                chunk_np = chunk_np[0]  # 去除首维得到二维动作块
+            if chunk_np.ndim != 2:  # 强制校验动作块必须为二维 (chunk_size, action_dim)
+                raise RuntimeError(f"Unexpected model output chunk shape: {chunk_np.shape}")  # 形状异常立即报错
+            if not np.all(np.isfinite(chunk_np)):  # 拦截任何 NaN/Inf 防止异常指令流向真机控制器
+                raise RuntimeError("Model produced NaN or Inf values in action chunk")  # 发现非有限值立即 fail-fast
+            t_post = (time.perf_counter() - t2) * 1000.0  # 计算后处理耗时（ms）
+            stage = None
+        finally:
+            if self._model_log is not None:
+                try:
+                    self._model_log.record(req, batch, rtc_kwargs, actions, chunk_np, failed_stage=stage)
+                except Exception:
+                    _LOGGER.exception("Could not enqueue model record %s", req.request_id)
         return EngineOutput(
             chunk=np.ascontiguousarray(chunk_np, dtype=np.float32),
             preprocess_ms=t_pre, infer_ms=t_inf, postprocess_ms=t_post, rtc_applied=bool(rtc_kwargs),
@@ -361,6 +378,8 @@ class PI05InferenceEngine:  # 基于本地离线权重与 GPU 的 π0.5 真机�
         return elapsed_ms  # 返回预热总耗时（ms）
 
     def close(self) -> None:  # 卸载策略与处理器引用并释放 PyTorch CUDA 显存缓存
+        if self._model_log is not None:
+            self._model_log.close()
         for attr in ("policy", "preprocessor", "postprocessor", "_rtc_normalizer"):
             if hasattr(self, attr):  # 兼容初始化中途失败时属性尚不存在的情况
                 delattr(self, attr)  # 删除引用以促发垃圾回收

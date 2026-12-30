@@ -464,6 +464,7 @@ class SafeMotionExecutor:
         feedback_deadline_mono_ns: int | None = None,
         hz: float | None = None,
         adaptive_substeps: bool = False,
+        step_data: dict[str, Any] | None = None,
     ) -> SafeStepResult:
         cfg = self._config
         rej = lambda msg, estop=False, retry=False: SafeStepResult(
@@ -557,6 +558,10 @@ class SafeMotionExecutor:
         tip_transforms = self._collect_tip_transforms()
 
         def _eval(ref_obs: RobotObservation) -> tuple[SafeStepResult, Any]:
+            if step_data is not None:
+                # 人工确认后重新求值时，以最后一次实际用于判定的观测为准。
+                step_data.clear()
+                step_data["observation"] = ref_obs
             des, diags, bub, sanc = self._build_targets(
                 ref_obs,
                 target_poses=target_poses,
@@ -570,6 +575,12 @@ class SafeMotionExecutor:
                 step_index=step_index,
                 hz=hz,
             )
+            if step_data is not None:
+                step_data["diagnostics"] = diags
+                step_data["targets"] = {
+                    side: {"pos": pos, "quat_xyzw": quat, "gripper_01": gap}
+                    for side, (pos, quat, gap) in des.items()
+                }
             r = self._guard.evaluate_step(
                 ref_obs,
                 des,
@@ -787,6 +798,7 @@ class SafeMotionExecutor:
         confirm_fn: Callable[[str], bool] | None = None,
         pace_in_dry_run: bool = False,
         before_step: Callable[[int], None] | None = None,
+        after_step: Callable[[SafeStepResult, dict[str, Any]], None] | None = None,
         obs_timeout_s: float | None = None,
     ) -> ChunkExecutionReport:
         t0_ns, entry_epoch, cfg = int(self._mono_fn()), self._guard.epoch, self._config
@@ -942,6 +954,7 @@ class SafeMotionExecutor:
                         reason = f"Pre-step observation failed: {exc}"
                         self._guard.trigger_estop(reason)
                         return _rep(results, req_steps, True, reason)
+                step_data = {} if after_step is not None else None
                 res = self._step_locked(
                     v_obs,
                     entry_epoch,
@@ -959,8 +972,11 @@ class SafeMotionExecutor:
                     False,
                     hz=hz_val,
                     adaptive_substeps=chunk_input.adaptive_substeps,
+                    step_data=step_data,
                 )
                 results.append(res)
+                if after_step is not None and step_data is not None:
+                    after_step(res, step_data)
                 if not res.accepted:
                     aborted, reason = True, res.rejection_reason
                     break

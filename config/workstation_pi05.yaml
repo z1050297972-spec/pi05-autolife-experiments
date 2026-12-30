@@ -16,6 +16,7 @@ server:
   # GPU 正在推理时的最大等待毫秒数；0 = 立即返回 429 防队头积压
   max_wait_ms: 0.0
   log_level: "INFO"
+  save_model_io: true
 
 model:
   # 本地离线模型目录：微调完成后替换为 <output_dir>/checkpoints/<step>/pretrained_model

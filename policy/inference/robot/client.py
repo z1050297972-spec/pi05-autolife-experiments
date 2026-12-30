@@ -16,6 +16,7 @@ import logging  # 结构化会话与启动日志记录
 import os  # 读取鉴权令牌环境变量
 from pathlib import Path  # 路径规范化与目录拼接
 import sys  # 访问 argv 与补充模块搜索路径
+import uuid
 
 import numpy as np
 
@@ -159,9 +160,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # 后台 /health 心跳线程发送间隔（s）
     p.add_argument("--heartbeat-interval-s", type=float, default=None, help="Background /health heartbeat interval in seconds")
     # 会话 session.jsonl 输出目录（默认按时间戳创建）
-    p.add_argument("--log-dir", default=None, help="Directory to write session.jsonl (default: inference/rollouts/<timestamp>_<mode>)")
+    p.add_argument("--log-dir", default=None, help="Directory to write session.jsonl (default: inference/rollouts/<session-id>)")
+    p.add_argument("--session-id", help="Shared recording ID for the robot and workstation")
     # 是否按步保存三路 224x224 RGB 帧供事后复盘
-    p.add_argument("--save-frames", action=argparse.BooleanOptionalAction, default=False, help="Save 3x 224x224 RGB frames per step")
+    p.add_argument("--save-frames", action=argparse.BooleanOptionalAction, default=False,
+                   help="Save native RGB and 224x224 previews on each inference capture")
+    p.add_argument("--video-fps", type=float, default=0., help="Independent three-camera recorder (0 disables, max 30)")
     # 缺失真实 robot_safety 包时是否立即失败（禁止 mock 回退）
     p.add_argument("--require-real-stage5", action=argparse.BooleanOptionalAction, default=False, help="Fail immediately if real robot_safety package cannot be imported")
     # 终端日志输出级别
@@ -184,6 +188,10 @@ def parse_client_args(argv: list[str] | None = None) -> tuple[argparse.Namespace
         csv_list_keys=frozenset({"active_arms", "ws_min_m", "ws_max_m"}),
     )  # 返回实际加载的配置文件路径（或 None）
     args = parser.parse_args(raw_argv)
+    try:
+        ClientConfig(save_frames=args.save_frames, video_fps=args.video_fps, session_id=args.session_id).validate_logging()
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.state_format not in VALID_STATE_FORMATS:
         parser.error(f"Unsupported state_format: {args.state_format!r}")
     if args.rtc_enabled is not False:
@@ -241,8 +249,8 @@ def main(argv: list[str] | None = None) -> int:
     use_mock_robot = False if args.real_robot else (True if args.mock_robot else use_mock_camera)
     # dry_run 默认关闭后台心跳；在线模式默认 0.5 s 心跳保活
     heartbeat_interval = (0.0 if args.mode == "dry_run" else 0.5) if args.heartbeat_interval_s is None else args.heartbeat_interval_s
-    # 未指定日志目录时默认落盘至 inference/rollouts/<时间戳>_<模式>（兼容软链解析至 artifacts/rollouts）
-    log_dir = Path(args.log_dir) if args.log_dir else (Path(__file__).resolve().parents[1] / "rollouts").resolve() / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{args.mode}"
+    session_id = args.session_id or f"{datetime.now():%Y%m%d_%H%M%S}_{args.mode}_{uuid.uuid4().hex[:8]}"
+    log_dir = Path(args.log_dir) if args.log_dir else (Path(__file__).resolve().parents[1] / "rollouts").resolve() / session_id
 
     active_arms = _resolve_active_arms(args.active_arms, args.state_format)  # 解析启用机械臂
     ws_min_m = _parse_csv_floats(args.ws_min_m, 3, "--ws-min-m")  # 解析可选工作空间下界（m）
@@ -337,6 +345,7 @@ def main(argv: list[str] | None = None) -> int:
         max_consecutive_timeouts=args.max_consecutive_timeouts, heartbeat_interval_s=heartbeat_interval,
         # 是否存帧、日志目录与夹爪参考点
         save_frames=args.save_frames, log_dir=log_dir, gripper_reference=args.gripper_reference,
+        video_fps=args.video_fps, session_id=session_id,
         strict_init_state=bool(args.strict_init_state),
         # 归一化 [-1, 1] 空间初始状态 OOD 判定阈值与虚拟相机开关
         init_state_ood_limit=args.init_state_ood_limit,

@@ -48,6 +48,7 @@ from inference.workstation.checkpoint_validator import (  # 导入默认权重�
 from inference.workstation.http_app import InferenceServerApp  # 导入 aiohttp 服务端应用封装类
 from inference.workstation.mock_engine import EngineOutput, InferenceEngine, MockPI05Engine  # 导入引擎协议、输出类与模拟引擎
 from inference.workstation.pi05_engine import PI05InferenceEngine  # 导入真机 GPU π0.5 推理引擎
+from se3_math import as_strict_bool
 
 __all__ = [  # 显式声明对外重导出的公共符号列表以保持向后兼容
     "DEFAULT_PI05_BASE_CHECKPOINT",  # 默认基座快照路径
@@ -144,6 +145,9 @@ def build_arg_parser() -> argparse.ArgumentParser:  # 声明服务端全部 CLI 
     parser.add_argument("--mock-action-dim", type=int, default=32)  # 模拟引擎返回的动作维度（默认 32）
     parser.add_argument("--mock-latency-ms", type=float, default=2.0)  # 模拟引擎人工延迟，单位 ms（默认 2.0）
     parser.add_argument("--log-level", default="INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR"))  # 全局日志等级白名单（默认 INFO）
+    parser.add_argument("--save-model-io", action=argparse.BooleanOptionalAction, default=False,
+                        help="Record decoded RGB, preprocessed inputs and policy outputs on the workstation")
+    parser.add_argument("--model-log-dir", default=str(Path(__file__).resolve().parents[3] / "artifacts" / "rollouts"))
     return parser  # 返回组装完成的参数解析器
 
 
@@ -160,6 +164,7 @@ def parse_server_args(argv: list[str] | None = None) -> tuple[argparse.Namespace
     args = parser.parse_args(raw_argv)
     if not isinstance(args.rtc_enabled, bool):
         raise ValueError("rtc_enabled must be a boolean")
+    as_strict_bool(args.save_model_io, "save_model_io")
     return args, cfg_path
 
 
@@ -210,6 +215,7 @@ def main(argv: list[str] | None = None) -> None:  # 解析参数、校验令牌�
             action_semantics=args.action_semantics,  # 可选动作语义覆盖
             camera_key_map=camera_map or None,  # 空映射转为 None 以启用自动检测
             rtc_enabled=args.rtc_enabled,
+            model_log_dir=args.model_log_dir if args.save_model_io else None,
         )
 
     server = InferenceServerApp(engine, token=token, max_wait_ms=args.max_wait_ms)  # 封装引擎、鉴权令牌与背压等待阈值

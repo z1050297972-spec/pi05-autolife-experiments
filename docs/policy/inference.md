@@ -16,6 +16,7 @@ policy/inference/                   # AutoLife 310 机载同步后为扁平目�
 │   └── loader.py                   # 严格键名校验配置加载器（yaml 延迟导入）
 ├── shared/                         # 双端共享二进制通信协议 C2（零 ML / 零 pickle）
 │   ├── frame_header.py             # C2 魔数、版本、相机/鉴权常量、ProtocolError 与二进制头读写
+│   ├── log_writer.py               # 机载与工作站共用的有界后台写入器
 │   ├── request_codec.py            # InferRequest 与请求帧编解码
 │   ├── response_codec.py           # InferResponse、HealthResponse 与响应编解码
 │   └── protocol.py                 # 统一门面导出全部 C2 协议符号
@@ -23,6 +24,8 @@ policy/inference/                   # AutoLife 310 机载同步后为扁平目�
 │   ├── checkpoint_validator.py     # 基座快照、相机特征映射、统计量提取与 20D 部署契约校验
 │   ├── mock_engine.py              # EngineOutput、InferenceEngine 协议与纯 CPU MockPI05Engine
 │   ├── pi05_engine.py              # PI05InferenceEngine（strict=True 权重加载与 GPU 推理）
+│   ├── model_log.py                # 工作站解码输入和策略张量落盘
+│   ├── rollout_report.py           # 归档核对、视频转码与离线复盘页生成
 │   ├── http_app.py                 # InferenceServerApp（aiohttp 鉴权、单卡互斥锁与 429 背压）
 │   └── server.py                   # 工作站 CLI 入口
 ├── robot/                          # AutoLife 310 机载客户端（标准库 HTTP + numpy；cv2 延迟导入）
@@ -37,7 +40,8 @@ policy/inference/                   # AutoLife 310 机载同步后为扁平目�
 │   ├── safety_adapter.py           # 对接 robot_safety SafeMotionExecutor 与标定适配器注册
 │   ├── http_transport.py           # 标准库 HTTP C2 客户端传输封装
 │   ├── rollout_loop.py             # 信号安装/恢复与 SyncInferenceClient 20 Hz 主循环
-│   ├── telemetry_logger.py         # JSONL 轨迹/耗时遥测与可选 RGB 帧留存日志器
+│   ├── telemetry_logger.py         # 分阶段 JSONL、输入预览和原图
+│   ├── video_recorder.py           # 独立三路共享内存录像进程
 │   └── client.py                   # 机载客户端 CLI 入口
 ├── interactive_cli.py              # 工作站离线双端配置对账、C2 协议压测与在线 /health 探测交互终端
 └── rollouts/                       # 工作站软链至 ../../artifacts/rollouts；机载扁平 inference/rollouts/ 由 sync_to_310.sh 保护
@@ -200,7 +204,44 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_DOMAIN_ID=0 ROBOT_ID=310
   - *相机帧超龄 / 不同步*：检查 310 端 SHM 相机节点是否正常运行（要求帧龄 ≤ `250 ms`、三路时间差 ≤ `100 ms`）。
   - *`/health` 心跳超时或 `429`*：排查 Wi-Fi 波动、工作站 GPU 是否被其他进程占满，或将 `--image-encoding` 切换为 `jpeg_q90`。
   - *追踪卡滞熔断（Tracking Stall）*：检查机械臂是否碰限位/外物阻挡，或原厂底层控制模式是否使能。
-- **日志与画面复盘**：每次运行默认在 310 端 `inference/rollouts/<timestamp>_<mode>/` 写入 `session.jsonl`（含每步状态、动作、耗时、安全限幅原因）及三路 224×224 RGB 留存帧（`save_frames: true`）。
+
+### 7. 获取一次 rollout 的完整记录
+
+更新机载代码后，用新版工作站服务和标准配置运行上面的 `dry`、`step` 或 `run`。启动行打印 `session=<会话ID>`。退出后，启动脚本从 310 取回本次记录，在工作站生成 **`artifacts/rollouts/<会话ID>/index.html`**。打开页面，拖动采集帧滑块即可对照三路录像、原图和工作站实际解码的模型输入图。页面会列出缺失记录，点击“模型 NPZ”可取出该次张量。
+
+| 文件 | 内容 |
+| --- | --- |
+| `session.jsonl` | 按事件记录会话配置、采集、预测、规划、控制、耗时、急停与结束汇总 |
+| `native/step_000001_{head,left_wrist,right_wrist}.png` | 同一次拍照的原生分辨率画面，在虚拟相机重映射和缩放前保留 |
+| `frames/*.jpg` | 310 端的 224×224 输入预览，兼容原有复盘工具 |
+| `model/*.png` | 工作站收到并解码的三路 224×224 RGB，包含传输编码的影响 |
+| `model/step_000001.npz` | 预处理器返回的 batch、RTC 参数、反归一化前的策略输出、最终动作块 |
+| `videos/{head,left_wrist,right_wrist}.mp4` | 工作站用 PyAV 离线生成的三路 H.264 录像，按机载采样时间播放 |
+| `videos/*.mjpg`、`videos/timeline.jsonl` | 310 原始录像流、每次采样的单调时钟、各相机生产者时间戳、偏移、长度及错误 |
+| `index.json` | 每次拍照对应的模型文件、录像秒数、执行与发布计数、缺失文件清单 |
+
+**按 `request_id` 或同一会话的 `frame_seq` 对齐**。RTC 会在上一块控制期间预取下一块，事件可能交错。`capture` 给出 `anchor_obs` 和完整 `state_f32`。`request` 或 `rtc_request` 表示尝试发起推理，即使超时也可查到帧号和 RTC 前缀。`prediction.chunk` 包含服务器返回的所有行。`rtc_offset` 表示已经消耗的原始行数，`plan.execution_chunk` 是交给安全层的控制序列，`source_ticks` 给出各原始目标对应的累计控制拍数。`control` 按 `step_index` 记录安全判定所用观测、映射目标、耦合限幅诊断、实际发布标志和载荷。影子模式用模拟反馈，实机发布成功也不能证明机械臂到位。`step.safety_report` 汇总该块。被丢弃的预取和失败请求可能没有 `step`，请同时看 `rtc_discard`、`estop`、`frame_error` 和 `session_end`。
+
+```python
+import numpy as np
+
+with np.load("model/step_000001.npz", allow_pickle=False) as record:
+    print(record.files)
+    print(record["pre.observation.state"])  # 预处理器返回的状态
+    print(record["policy_output"])         # 反归一化前，保留 batch 维
+    print(record["chunk"])                 # 后处理返回的全部动作
+```
+
+**资源和回收**。默认每次推理存图，录像独立按 10 fps 采样。310 优先透传已有 JPEG，其他流由低优先级进程编码。图像和模型文件各自最多保留 4 个待写任务，过载时记录缺失，不等待空槽。机载 JSONL 或已入队的快照实际写入失败时仍按安全策略停止。独立录像错误通过 `session_end.video` 和复盘页列出。两端都会占用磁盘，310 端保留原件。640×480 三路原图每组约 2.8 MB，另计录像与模型数据。高频或持续运行前检查空间。
+
+- 在客户端命令加 `--video-fps 5` 可降低录像负载，`--video-fps 0` 关闭录像。`--no-save-frames` 单独关闭 310 的推理快照。
+- 在 `server` 加 `--no-save-model-io` 可关闭工作站输入图和张量记录。模拟引擎没有真实的 π0.5 预处理器，索引会标出未生成模型记录的帧。真实模型异常时，`failed_stage` 标识失败阶段，NPZ 仅保留已经产生的数据。
+- 用 `--no-collect` 可暂缓回传。生成索引前给未落盘模型文件最多 3 秒额外时间。手动运行客户端、断线、文件晚到或回传失败后，只需执行下方 `collect`，无需再次运行机器人。若曾指定 `--robot-host` 或 `--log-dir`，取回时也传相同选项。自定义工作站目录时，在两个终端设置相同的 `PI05_LOCAL_ROLLOUT_DIR`。
+- 默认 310 目录为 `inference/rollouts/<会话ID>/`。已有 `session.jsonl` 的自定义目录会在其下另建会话子目录，避免覆盖以前的快照。
+
+```bash
+bash scripts/launch_real_rollout.sh collect "$SESSION_ID"
+```
 
 ---
 

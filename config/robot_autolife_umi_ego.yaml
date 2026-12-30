@@ -97,6 +97,8 @@ robot:
 
 logging:
   save_frames: true
-  # null = 自动落盘到 inference/rollouts/<timestamp>_<mode>/
+  # 独立进程只读三路相机。0 关闭连续录像，不影响推理取帧。
+  video_fps: 10
+  # null = 自动落盘到 inference/rollouts/<session_id>/
   log_dir: null
   log_level: "INFO"

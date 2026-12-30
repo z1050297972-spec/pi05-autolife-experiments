@@ -33,6 +33,8 @@ STEPS=""
 K_EXEC=""
 HZ=""
 LOG_DIR=""
+LOCAL_LOG_ROOT="${PI05_LOCAL_ROLLOUT_DIR:-${EXP_ROOT}/artifacts/rollouts}"
+COLLECT=1
 ROBOT_TABLE=""
 TOKEN_FILE="${PI05_TOKEN_FILE:-${HOME}/.config/pi05_rollout/token}"
 TOKEN_OVERRIDE="${PI05_INFER_TOKEN:-}"
@@ -51,6 +53,7 @@ Commands:
   run       在 310 运行 Level 2 closed_loop_safe（默认 --steps 40 --k-exec 8 --hz 10.0）
   health    检查工作站推理服务 /health 状态
   sync      执行 scripts/sync_to_310.sh 同步最新机载代码
+  collect ID 重新取回指定会话并生成 MP4，不启动推理或机器人
 
 Options:
   --checkpoint PATH       覆盖权重目录（默认 ${CHECKPOINT}）
@@ -67,6 +70,10 @@ Options:
   --image-encoding ENC    raw_rgb224 或 jpeg_q90（默认 ${IMAGE_ENCODING}）
   --table-calibration PATH  310 上实测的机器人桌面标定文件（省略则使用机器人配置）
   --log-dir DIR           指定 310 侧日志目录（默认自动带时间戳落盘）
+  --video-fps N           三路独立录像帧率，默认 10，0 关闭
+  --no-save-frames        不存 310 单次推理快照，不影响独立录像
+  --no-save-model-io      server 不存工作站预处理和策略输出
+  --no-collect            跳过运行结束后的日志回传与 MP4 编码
   --token STR             显式指定 Bearer Token（默认复用 ${TOKEN_FILE}）
   --sync                  执行客户端前先同步代码到 310
   -y, --yes               跳过 run 模式的真机安全确认提示
@@ -98,6 +105,15 @@ case "$1" in
     CMD="$1"
     shift
     ;;
+  collect)
+    CMD=collect
+    SESSION_ID="${2:-}"
+    if [[ ! "$SESSION_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$ ]]; then
+      echo "ERROR: collect 需要启动时打印的会话 ID" >&2
+      exit 2
+    fi
+    shift 2
+    ;;
   *)
     echo "ERROR: Unknown command '$1'" >&2
     usage >&2
@@ -120,6 +136,9 @@ while [[ $# -gt 0 ]]; do
     --image-encoding) IMAGE_ENCODING="$2"; shift 2 ;;
     --table-calibration) ROBOT_TABLE="$2"; shift 2 ;;
     --log-dir) LOG_DIR="$2"; shift 2 ;;
+    --video-fps) EXTRA_ARGS+=("$1" "$2"); shift 2 ;;
+    --save-frames|--no-save-frames|--save-model-io|--no-save-model-io) EXTRA_ARGS+=("$1"); shift ;;
+    --no-collect) COLLECT=0; shift ;;
     --token) TOKEN_OVERRIDE="$2"; shift 2 ;;
     --sync) DO_SYNC=1; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
@@ -182,11 +201,26 @@ sync_token_to_robot() {
     "umask 077 && mkdir -p '${ROBOT_DIR}' && cat > '${ROBOT_DIR}/.session_token'"
 }
 
+collect_rollout() {
+  local session_id="$1" remote_dir="${LOG_DIR:-inference/rollouts/$1}" local_dir="${LOCAL_LOG_ROOT}/$1"
+  local transport='ssh -o BatchMode=yes -o ConnectTimeout=10'
+  [[ "$remote_dir" == /* ]] || remote_dir="${ROBOT_DIR}/${remote_dir}"
+  if [[ -n "$LOG_DIR" ]] && rsync -s --list-only -e "$transport" -- "${ROBOT_HOST}:${remote_dir}/${session_id}/session.jsonl" >/dev/null 2>&1; then
+    remote_dir="${remote_dir}/${session_id}"
+  fi
+  umask 077
+  PYTHONPATH="${EXP_ROOT}/policy:${EXP_ROOT}/core:${EXP_ROOT}/embodiment:${EXP_ROOT}/robot_ops:${EXP_ROOT}" \
+    "${LOCAL_PYTHON}" -m inference.workstation.rollout_report "$local_dir" --session-id "$session_id" \
+    --remote "${ROBOT_HOST}:${remote_dir}"
+}
+
 run_robot_client() {
   local mode="$1"
   local token="$2"
   local default_steps="$3"
   local steps_val="${STEPS:-${default_steps}}"
+  local session_id rc=0
+  printf -v session_id '%(%Y%m%d_%H%M%S)T_%s_%04x%04x' -1 "$mode" "$RANDOM" "$RANDOM"
 
   if [[ "${DO_SYNC}" -eq 1 ]]; then
     bash "${EXP_ROOT}/scripts/sync_to_310.sh" --host "${ROBOT_HOST}" --dir "${ROBOT_DIR}"
@@ -197,6 +231,8 @@ run_robot_client() {
 
   local -a client_args=(
     --config "${ROBOT_CONFIG}"
+    --session-id "$session_id"
+    --log-dir "${LOG_DIR:-inference/rollouts/$session_id}"
     --server-url "http://${WORKSTATION_IP}:${PORT}"
     --image-encoding "${IMAGE_ENCODING}"
     --real-robot
@@ -223,9 +259,6 @@ run_robot_client() {
   if [[ -n "${ROBOT_TABLE}" ]]; then
     client_args+=(--table-calibration "${ROBOT_TABLE}")
   fi
-  if [[ -n "${LOG_DIR}" ]]; then
-    client_args+=(--log-dir "${LOG_DIR}")
-  fi
   if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
     client_args+=("${EXTRA_ARGS[@]}")
   fi
@@ -236,16 +269,25 @@ run_robot_client() {
   local remote_cmdline
   printf -v remote_cmdline '%q ' "${remote_argv[@]}"
 
-  echo "[310 LAUNCH] host=${ROBOT_HOST} mode=${mode} server=http://${WORKSTATION_IP}:${PORT} steps=${steps_val}"
+  echo "[310 LAUNCH] host=${ROBOT_HOST} mode=${mode} server=http://${WORKSTATION_IP}:${PORT} steps=${steps_val} session=$session_id"
   local -a ssh_opts=(-o BatchMode=yes)
   if [[ -t 0 && -t 1 ]]; then
     ssh_opts=(-t "${ssh_opts[@]}")
   fi
 
-  ssh "${ssh_opts[@]}" "${ROBOT_HOST}" "${remote_cmdline}"
+  ssh "${ssh_opts[@]}" "${ROBOT_HOST}" "${remote_cmdline}" || rc=$?
+  if [[ "$COLLECT" == 1 ]]; then
+    if ! command -v rsync >/dev/null || ! collect_rollout "$session_id"; then
+      echo "[LOG] 日志回传或生成失败，请保留 310 原件。可单独执行 collect $session_id" >&2
+    fi
+  fi
+  return "$rc"
 }
 
 case "${CMD}" in
+  collect)
+    collect_rollout "$SESSION_ID"
+    ;;
   sync)
     exec bash "${EXP_ROOT}/scripts/sync_to_310.sh" --host "${ROBOT_HOST}" --dir "${ROBOT_DIR}" "${EXTRA_ARGS[@]}"
     ;;
@@ -266,6 +308,7 @@ case "${CMD}" in
       "${LOCAL_PYTHON}" \
       "${EXP_ROOT}/policy/inference/workstation/server.py" \
       --config "${WORKSTATION_CONFIG}" \
+      --model-log-dir "${LOCAL_LOG_ROOT}" \
       --host "${HOST}" \
       --port "${PORT}" \
       --device "${DEVICE}" \

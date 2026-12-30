@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; media-src 'self' file:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Rollout 复盘</title>
+<style>
+:root {color:#173445; background:#f4f6f8; font:15px/1.55 system-ui,sans-serif; font-variant-numeric:tabular-nums}
+body {max-width:1190px;margin:24px auto;padding:0 22px 48px}
+header,nav {display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px}
+h1 {font-size:24px;margin:0} h2 {font-size:16px;margin:18px 0 8px} p {margin:6px 0;color:#436274}
+a {color:#006d6b} #title {flex:1;overflow-wrap:anywhere} #alerts {color:#a43722;white-space:pre-line}
+nav {padding:13px 16px;background:white;border:1px solid #d7e1e8;border-radius:10px;margin:18px 0 8px}
+button {font:inherit;border:0;padding:6px 14px;border-radius:6px;background:#0b6366;color:white;cursor:pointer}
+input {flex:1;min-width:120px;accent-color:#097b79}
+.grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+figure {margin:0} figcaption {margin:3px 0;color:#395a6c}
+video,img {display:block;background:#142530;border-radius:8px;width:100%;aspect-ratio:4/3;object-fit:contain}
+#inputs img {height:224px;max-height:24vw;background:#dce3e9}
+@media(max-width:640px){body{padding:0 10px}.grid{gap:5px}nav{gap:6px}figcaption{font-size:12px}button{padding:6px 9px}}
+</style>
+<header><h1>Rollout 复盘</h1><span id="title"></span><a href="session.jsonl">模块日志</a><a href="index.json">索引</a></header>
+<p id="summary"></p><p id="alerts"></p>
+<div id="videos" class="grid"></div>
+<nav><button id="play">三路联播</button><button id="back">上一组</button>
+<input id="seek" aria-label="选择采集帧" type="range" min="0" value="0">
+<button id="next">下一组</button><strong id="position"></strong><a hidden id="model" download>模型 NPZ</a></nav>
+<p id="details"></p>
+<h2 id="native-title">相机原图</h2><div class="grid" id="native"></div>
+<h2 id="inputs-title"></h2><div class="grid" id="inputs"></div>
+<script type="application/json" id="data">__SESSION_JSON__</script>
+<script>
+const el = id => document.getElementById(id), log = JSON.parse(el('data').textContent)
+const names = {head:'头摄',left_wrist:'左腕',right_wrist:'右腕'}
+const items = log.frames, seek = el('seek'), videos = []
+el('title').textContent = log.session_id
+el('summary').textContent = [log.mode, items.length+' 组采集', Object.keys(log.videos).length+' 路录像',
+  log.summary.steps_completed+' 个已执行动作块', log.summary.stop_reason].filter(Boolean).join('   ·   ')
+el('alerts').textContent = [...log.issues, log.missing_model_frames.length ? '缺少模型记录的请求帧号  '+log.missing_model_frames.join(', ')+'。若工作站仍在写入，可稍后重新 collect。' : ''].join('\n')
+function column(parent, name, media) {
+  const figure=document.createElement('figure'), caption=document.createElement('figcaption')
+  caption.textContent=names[name]
+  figure.append(caption,media)
+  parent.append(figure)
+}
+for (const name of log.cameras) if (log.videos[name]) {
+  const v = document.createElement('video')
+  v.src=log.videos[name]; v.controls=true; v.muted=true; v.playsInline=true
+  column(el('videos'),name,v); videos.push(v)
+}
+el('play').hidden=!videos.length
+function pause() { videos.forEach(v=>v.pause()); el('play').textContent='三路联播' }
+el('play').onclick=()=>{
+  if (videos.some(v=>!v.paused)) return pause()
+  const t=videos[0].ended ? 0 : videos[0].currentTime
+  videos.forEach(v=>{v.currentTime=t; v.play().catch(pause)})
+  el('play').textContent='暂停'
+}
+if (videos.length) videos[0].onended=pause
+function photos(id, paths, heading) {
+  const grid=el(id), title=el(id+'-title')
+  grid.replaceChildren(); title.textContent=paths ? heading : ''
+  for (const name of log.cameras) {
+    const path=paths?.[name]
+    if (!/^(native|model|frames)\/step_\d+_(head|left_wrist|right_wrist)\.(png|jpe?g)$/.test(path)) continue
+    const a=document.createElement('a'), img=new Image()
+    img.src=path; img.alt=names[name]+' · 图片未保存'; a.href=path; a.target='_blank'
+    a.append(img); column(grid,name,a)
+  }
+}
+function show(index) {
+  if (!items.length) {document.querySelector('nav').hidden=true; el('native-title').hidden=true; return}
+  seek.value=index
+  const f=items[+seek.value], t=f.video_time_s
+  pause()
+  if (t!=null) videos.forEach(v=>{v.currentTime=t})
+  el('position').textContent='帧 '+f.frame_seq+'  /  '+items.at(-1).frame_seq
+  el('details').textContent=[f.request_id,t!=null && t.toFixed(3)+' s',f.infer_ms!=null && '策略 '+f.infer_ms.toFixed(1)+' ms',
+    f.executed!=null && '通过 '+f.executed+' 拍', f.published!=null && '发布 '+f.published+' 拍',
+    f.clipped!=null && '限幅 '+f.clipped+' 拍', f.rejected!=null && '拒绝 '+f.rejected+' 拍',f.discard].filter(Boolean).join('   ·   ')
+  el('model').hidden=!f.model
+  if (f.model) el('model').href=f.model
+  photos('native',f.native_frames,'相机原图')
+  photos('inputs',f.model_frames || f.saved_frames,f.model_frames?'工作站解码输入':'310 输入预览')
+}
+seek.max=Math.max(0,items.length-1); seek.oninput=()=>show(+seek.value)
+el('back').onclick=()=>show(+seek.value-1); el('next').onclick=()=>show(+seek.value+1)
+show(0)
+</script>
+</html>

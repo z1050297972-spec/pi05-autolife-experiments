@@ -10,6 +10,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 import math
 import logging  # 引入日志模块记录连接、延迟、断连与急停事件
+from pathlib import Path
 import signal  # 引入 OS 信号模块处理 SIGINT/SIGTERM 安全停机
 import threading  # 引入线程原语（主线程检查、停止事件与急停互斥锁）
 import time  # 引入时钟模块用于耗时统计、节拍控制与时间戳刷新
@@ -28,9 +29,13 @@ from inference.robot.safety_adapter import SafetyAPI  # 导入安全层接口适
 from inference.robot.shm_camera import CameraFrameBundle, CameraRig, VirtualizingCameraRig  # 导入共享内存相机组协议与虚拟相机包装器
 from inference.robot.state_encoder import observation_to_state_vector  # 导入观测到模型状态向量的编码函数
 from inference.robot.telemetry_logger import RolloutLogger, RolloutStats  # 导入 JSONL 会话与帧遥测记录器
-from policy_contract import ARM_OFFSETS, apply_action_20d_to_autolife_wrists, reanchor_action_chunk_20d
+from policy_contract import (
+    ACTION_20D_NAMES, ARM_OFFSETS, CANONICAL_TABLE_STATE_FORMAT, EXPECTED_ACTION_SEMANTICS,
+    STATE_20D_NAMES, apply_action_20d_to_autolife_wrists, reanchor_action_chunk_20d,
+)
 from se3_math import pose_to_se3, se3_error
 from inference.shared.frame_header import PROTOCOL_VERSION, ProtocolError  # 导入客户端与服务端共享的协议版本号常量
+from inference.shared.log_writer import request_id_for_frame
 from inference.shared.request_codec import InferRequest  # 导入推理请求数据契约类
 from inference.shared.response_codec import HealthResponse, InferResponse  # 导入健康检查与推理响应数据契约类
 
@@ -108,6 +113,7 @@ class _Frame:
     bundle: CameraFrameBundle
     started: float
     capture_ms: float
+    frame_paths: dict[str, dict[str, str]]
 
 
 class SyncInferenceClient:
@@ -147,7 +153,8 @@ class SyncInferenceClient:
             health_timeout_s=config.health_timeout_s,  # 健康检查端点超时（秒）
             http_client=http_client,  # 透传可选自定义 HTTP 客户端
         )
-        self._session_id = uuid.uuid4().hex[:8]  # 生成 8 位十六进制短会话 ID 供请求追踪
+        self._session_id = config.session_id or uuid.uuid4().hex[:16]
+        self._active_frame_seq = 0
         self._stop_event = threading.Event()  # 跨线程共享的停机信号事件
         self._stop_reason: str | None = None  # 锁存的首个停机/急停原因字符串
         self._signal_stop_reason: str | None = None  # OS 信号处理器无锁写入的停机原因
@@ -205,84 +212,105 @@ class SyncInferenceClient:
         stats = RolloutStats()  # 初始化本次会话统计聚合对象
         try:
             if self.config.log_dir is not None:
-                self._logger = RolloutLogger(self.config.log_dir, save_frames=self.config.save_frames, stats=stats)
-            try:
-                health = self.check_health()  # 拉取模型契约、chunk 维度与归一化统计标志
-            except Exception as exc:  # 健康检查失败则立即急停并结束会话
-                self._fail_on_exception("health_check_failed", exc)  # 触发 Fail-Closed 并记录异常来源
-                return self._finish(stats)  # 返回带急停状态的会话汇总
-
-            try:  # 执行启动前相机组健康与时效自检
-                cam_health = self.camera_rig.health_check(  # 传入最大帧龄与多相机时钟偏斜上限（毫秒）
-                    max_frame_age_ms=self.config.max_frame_age_ms, max_skew_ms=self.config.max_camera_skew_ms  # 约束图像新鲜度与同步精度
+                log_dir = Path(self.config.log_dir)
+                if (log_dir / "session.jsonl").exists():
+                    log_dir /= self._session_id
+                self._logger = RolloutLogger(
+                    log_dir, save_frames=self.config.save_frames, stats=stats,
+                    on_write_error=lambda seq, exc: self._fail_on_exception("logger_step_failed", exc, frame_seq=seq),
                 )
-            except TypeError:  # 兼容不接受时效参数的轻量/旧版相机实现
-                cam_health = self.camera_rig.health_check()  # 回退无参健康检查调用
-            except Exception as exc:  # 相机自检失败则立即急停退出
-                self._fail_on_exception("camera_health_failed", exc)  # 触发 Fail-Closed 并记录相机异常
-                return self._finish(stats)  # 返回会话汇总
-
-            _LOGGER.info(  # 打印连接成功后的服务端模型、契约与本地安全后端摘要
-                "Connected to %s | model=%s device=%s dtype=%s chunk=(%d,%d) "  # 第一段日志模板：地址与模型形状信息
-                "has_norm_stats=%s semantics=%s | mode=%s state_format=%s safety=%s",  # 第二段日志模板：语义、模式与安全后端
-                self._transport.base_url, health.model_id, health.device, health.dtype,  # 填充服务地址、模型名、设备与精度
-                health.chunk_size, health.action_dim, health.has_norm_stats, health.action_semantics,  # 填充动作块尺寸、反归一化标志与语义
-                self.config.mode, self.config.state_format, self.safety_api.backend_name,  # 填充运行模式、状态格式与安全后端名
-            )
-
-            failure = check_health_contract(health, self.config)  # 核验服务端契约（协议/维度/标定/状态格式）是否与客户端匹配
-            if failure is not None:  # 契约不匹配时拒绝启动并 Fail-Closed
-                self._trigger_fail_closed(failure.reason, frame_seq=0, error_type=failure.error_type, detail=failure.detail)  # 记录具体门禁失败详情并急停
-                return self._finish(stats)  # 返回中止后的会话汇总
-
-            if self.config.heartbeat_interval_s > 0.0:  # 配置正心跳周期时启动后台断连监控线程
+                _LOGGER.info("Session %s recording to %s", self._session_id, self._logger.log_dir)
+            health = self._preflight()
+            if health is not None and self.config.heartbeat_interval_s > 0.0:  # 配置正心跳周期时启动后台断连监控线程
                 watchdog = HeartbeatWatchdog(  # 构造独立心跳看门狗实例
                     server_url=self._transport.base_url,  # 监控的服务端根地址
                     token=self.config.token,  # 携带鉴权令牌访问健康端点
                     interval_s=self.config.heartbeat_interval_s,  # 心跳探活间隔（秒）
                     timeout_s=self.config.health_timeout_s,  # 单次心跳超时上限（秒）
                     max_failures=self.config.max_consecutive_timeouts,  # 连续超时多少次判定失联
-                    on_failure=lambda reason: self._trigger_fail_closed(reason, frame_seq=stats.steps_completed, error_type="HeartbeatLost"),  # 失联立即回调触发急停
+                    on_failure=lambda reason: self._trigger_fail_closed(reason, frame_seq=self._active_frame_seq, error_type="HeartbeatLost"),  # 失联立即回调触发急停
                 )
                 watchdog.start()  # 启动守护心跳线程
 
-            if self._logger is not None:  # 启用日志时在控制循环前写入 session_start 元数据记录
-                try:  # 防护日志目录满或写入失败异常
-                    self._logger.log_session_start(self._session_start_record(health, cam_health))  # 落盘会话启动快照
-                except Exception as exc:  # 启动日志落盘失败则Fail-Closed中止会话
-                    self._fail_on_exception("logger_start_failed", exc)  # 记录日志启动异常并急停
-                    return self._finish(stats)  # 返回中止会话汇总
-
-            self._control_loop(health, stats)  # 进入 20 Hz 同步观测-推理-执行主控循环
+            if health is not None and not self._should_stop():
+                if self._logger is not None and self.config.video_fps > 0:
+                    self._logger.start_video(self.camera_rig, self.config.video_fps)
+                self._control_loop(health, stats)
             if self._signal_stop_reason is not None:  # 若主循环因 OS 信号退出则补齐正式急停锁存与日志
                 self._trigger_fail_closed(  # 持锁写入信号停机原因并同步触发执行器急停
-                    self._signal_stop_reason, frame_seq=stats.steps_completed, error_type="SignalInterrupt", detail="Control loop stopped by OS signal"  # 标记停机帧号与信号中断详情
+                    self._signal_stop_reason, frame_seq=self._active_frame_seq, error_type="SignalInterrupt", detail="Control loop stopped by OS signal"  # 标记停机帧号与信号中断详情
                 )
-            return self._finish(stats)  # 正常或信号停机后生成最终会话汇总
         except KeyboardInterrupt:  # 兜底捕获未被内层吞掉的 Ctrl-C 键盘中断
             reason = self._signal_stop_reason or "signal:SIGINT"  # 优先复用信号处理器锁存原因，否则回退 SIGINT
             _LOGGER.warning("Interrupted (%s) — triggering immediate E-Stop", reason)  # 打印中断急停告警
-            self._trigger_fail_closed(reason, frame_seq=stats.steps_completed, error_type="KeyboardInterrupt", detail="Operator interrupted control loop")  # 触发急停并记录人工中断
-            return self._finish(stats)  # 返回带中断信息的会话汇总
-        finally:  # 无论成功或异常均严格释放后台资源与信号钩子
-            self._teardown(watchdog, prev_signals)  # 停止心跳、关闭日志/传输/相机/执行器并还原信号
+            self._trigger_fail_closed(reason, frame_seq=self._active_frame_seq, error_type="KeyboardInterrupt", detail="Operator interrupted control loop")  # 触发急停并记录人工中断
+        finally:
+            # 先退出控制与心跳，再等媒体写完，避免收尾期间看门狗误报或在 session_end 后写入。
+            self._teardown(watchdog, prev_signals)
+            try:
+                summary = self._finish(stats)
+            finally:
+                if self._logger is not None:  # 若创建了遥测记录器则刷盘关闭
+                    try: self._logger.close()  # 关闭文件句柄并刷新缓冲区
+                    except Exception: _LOGGER.exception("Failed closing RolloutLogger")  # 记录日志关闭异常
+                    finally: self._logger = None  # 无论成功与否均清空引用防止重复关闭
+        return summary
 
-    def _session_start_record(self, health: HealthResponse, cam_health: Any) -> dict[str, Any]:  # 组装写入 session.jsonl 的启动元数据字典
+    def _preflight(self) -> HealthResponse | None:
+        health = cam_health = preflight_error = None
+        try:
+            health = self.check_health()
+            try:
+                cam_health = self.camera_rig.health_check(
+                    max_frame_age_ms=self.config.max_frame_age_ms, max_skew_ms=self.config.max_camera_skew_ms
+                )
+            except TypeError:
+                cam_health = self.camera_rig.health_check()
+        except Exception as exc:
+            preflight_error = exc
+
+        if self._logger is not None:
+            try:
+                self._logger.log_session_start(self._session_start_record(health, cam_health))
+            except Exception as exc:
+                self._fail_on_exception("logger_start_failed", exc)
+                return None
+        if preflight_error is not None:
+            stage = "health_check_failed" if health is None else "camera_health_failed"
+            self._fail_on_exception(stage, preflight_error)
+            return None
+        assert health is not None
+
+        _LOGGER.info(  # 打印连接成功后的服务端模型、契约与本地安全后端摘要
+            "Connected to %s | model=%s device=%s dtype=%s chunk=(%d,%d) "  # 第一段日志模板：地址与模型形状信息
+            "has_norm_stats=%s semantics=%s | mode=%s state_format=%s safety=%s",  # 第二段日志模板：语义、模式与安全后端
+            self._transport.base_url, health.model_id, health.device, health.dtype,  # 填充服务地址、模型名、设备与精度
+            health.chunk_size, health.action_dim, health.has_norm_stats, health.action_semantics,  # 填充动作块尺寸、反归一化标志与语义
+            self.config.mode, self.config.state_format, self.safety_api.backend_name,  # 填充运行模式、状态格式与安全后端名
+        )
+
+        failure = check_health_contract(health, self.config)  # 核验服务端契约（协议/维度/标定/状态格式）是否与客户端匹配
+        if failure is not None:  # 契约不匹配时拒绝启动并 Fail-Closed
+            self._trigger_fail_closed(failure.reason, frame_seq=0, error_type=failure.error_type, detail=failure.detail)  # 记录具体门禁失败详情并急停
+            return None  # 返回中止后的会话汇总
+
+        return health
+
+    def _session_start_record(self, health: HealthResponse | None, cam_health: Any) -> dict[str, Any]:  # 组装写入 session.jsonl 的启动元数据字典
         return {  # 汇总协议版本、远端模型契约与本地执行配置
-            "session_id": self._session_id,  # 8 位短会话追踪 ID
-            "protocol_version": PROTOCOL_VERSION,  # 前后端通信协议版本号
-            "server_url": self._transport.base_url,  # 推理服务规范化根地址
-            "model_id": health.model_id,  # 服务端加载的模型标识符
-            "checkpoint": health.checkpoint,  # 服务端权重 checkpoint 路径/名
-            "device": health.device,  # 推理计算设备（如 cuda:0）
-            "dtype": health.dtype,  # 模型推理数值精度
-            "chunk_size": health.chunk_size,  # 模型单次输出动作块步数 H
-            "action_dim": health.action_dim,  # 单步动作向量维度
-            "has_norm_stats": health.has_norm_stats,  # 服务端是否加载了反归一化统计量
-            "action_semantics": health.action_semantics,  # 动作坐标系与表示语义
-            "expected_state_format": health.expected_state_format,  # 服务端期望的输入状态格式
-            "calibration_fingerprint": health.calibration_fingerprint,  # 服务端绑定的标定指纹
-            "num_inference_steps": health.num_inference_steps,  # 扩散/流匹配去噪采样步数
+            "session_id": self._session_id,
+            "save_frames": self.config.save_frames,
+            "video_fps": self.config.video_fps,
+            "gripper_reference": self.config.gripper_reference,
+            "safety_config": getattr(self.executor, "config", None),
+            "strict_init_state": self.config.strict_init_state,
+            "init_state_ood_limit": self.config.init_state_ood_limit,
+            **(health.to_dict() if health is not None else {}),
+            "protocol_version": PROTOCOL_VERSION,
+            "server_url": self._transport.base_url,
+            "server_rtc_enabled": health.rtc_enabled if health is not None else None,
+            "state_fields": STATE_20D_NAMES if self.config.state_format == CANONICAL_TABLE_STATE_FORMAT else None,
+            "action_fields": ACTION_20D_NAMES if health and health.action_semantics == EXPECTED_ACTION_SEMANTICS else None,
             "mode": self.config.mode,  # 客户端运行模式（dry_run/step_confirm/closed_loop_safe）
             "image_encoding": self.config.image_encoding,  # 图像上传编码格式
             "T_base_from_table": (
@@ -316,24 +344,46 @@ class SyncInferenceClient:
                 if err["pos_err_mm"] >= cfg.feedback_step_m * 1000 or err["rot_err_deg"] >= cfg.max_anchor_rot_drift_deg:
                     return None
         t0 = time.perf_counter()
-        bundle = self.camera_rig.capture(
-            max_frame_age_ms=self.config.max_frame_age_ms, max_skew_ms=self.config.max_camera_skew_ms
-        )
-        capture_ms = (time.perf_counter() - t0) * 1000
-        state = observation_to_state_vector(
-            obs, state_format=self.config.state_format, reference=self.config.gripper_reference,
-            T_base_from_table=self.config.T_base_from_table,
-            embodiment_config_path=self.config.embodiment_config_path,
-        )
+        bundle = state = capture_ms = None
+        frame_paths = {}
+        try:
+            bundle = self.camera_rig.capture(
+                max_frame_age_ms=self.config.max_frame_age_ms, max_skew_ms=self.config.max_camera_skew_ms
+            )
+            capture_ms = (time.perf_counter() - t0) * 1000
+            state = observation_to_state_vector(
+                obs, state_format=self.config.state_format, reference=self.config.gripper_reference,
+                T_base_from_table=self.config.T_base_from_table,
+                embodiment_config_path=self.config.embodiment_config_path,
+            )
+        finally:
+            if self._logger is not None:
+                if bundle is None:
+                    self._logger.log_stage("observation", frame_seq=seq, anchor_obs=obs)
+                else:
+                    frame_paths = self._logger.save_images(seq, bundle.images, bundle.native_bgr)
+                    self._logger.log_stage(
+                        "capture", frame_seq=seq, anchor_obs=obs, state_f32=state,
+                        state=[round(float(v), 6) for v in state] if state is not None else None,
+                        client_ts_ns=bundle.capture_ts_ns, camera_timestamps_ns=bundle.timestamps_ns,
+                        capture_ms=capture_ms, max_age_ms=bundle.max_age_ms, skew_ms=bundle.skew_ms, **frame_paths,
+                    )
         req = InferRequest(
-            request_id=f"{self._session_id}-{seq:06d}", frame_seq=seq, client_ts_ns=bundle.capture_ts_ns,
+            request_id=request_id_for_frame(self._session_id, seq), frame_seq=seq, client_ts_ns=bundle.capture_ts_ns,
             image_encoding=self.config.image_encoding, task=self.config.task, state=state,
             images=bundle.images, camera_timestamps_ns=bundle.timestamps_ns,
         )
-        return _Frame(req, obs, bundle, started, capture_ms)
+        return _Frame(req, obs, bundle, started, capture_ms, frame_paths)
 
     def _predict(self, req: InferRequest, health: HealthResponse) -> tuple[InferResponse, float, int]:
+        if self._logger is not None:
+            self._logger.log_stage(
+                "rtc_request" if req.rtc_prefix is not None else "request", req,
+                rtc_prefix=req.rtc_prefix, rtc_offset=req.rtc_delay,
+            )
         resp, rtt, size = self.request_inference(req)
+        if self._logger is not None:
+            self._logger.log_prediction(req, resp, rtt, size)
         check_response_contract(resp, health, frame_seq=req.frame_seq)
         if resp.rtc_applied != (req.rtc_prefix is not None):
             raise ProtocolError("rtc_applied does not match the requested prefix")
@@ -366,6 +416,7 @@ class SyncInferenceClient:
             try:
                 if pending is None:
                     frame_seq += 1
+                    self._active_frame_seq = frame_seq
                     frame = self._capture(frame_seq)
                     if frame is None or self._should_stop():
                         break
@@ -377,6 +428,7 @@ class SyncInferenceClient:
                     infer_resp, rtt_ms, payload_bytes = self._predict(frame.req, health)
                 else:
                     frame, future = pending
+                    self._active_frame_seq = frame.req.frame_seq
                     pending = None
                     infer_resp, rtt_ms, payload_bytes = future.result()
                 consecutive_timeouts = 0
@@ -417,6 +469,15 @@ class SyncInferenceClient:
                         chunk_input, k_exec=count, hz=self.config.hz,
                         prefix_end=infer_req.rtc_prefix[offset - 1] if offset else None,
                     )
+                if self._logger is not None:
+                    self._logger.log_stage(
+                        "plan", infer_req, rtc_offset=offset, source_ticks=source_ticks,
+                        execution_chunk=execution.raw_chunk[:source_ticks[-1]],
+                    )
+                    if self.safety_api.is_real_safety:
+                        options["after_step"] = lambda result, data, req=infer_req: self._logger.log_stage(
+                            "control", req, step_index=result.step_index, result=result, **data,
+                        )
                 if worker is not None and another:
                     # 往返时延按控制拍数计，RTC 前缀与已消费的偏移只按原动作计。
                     lead = min(max(1, source_ticks[-1] - 1), max(1, math.ceil(rtt_ms * self.config.hz / 1000)))
@@ -490,7 +551,7 @@ class SyncInferenceClient:
                         camera_max_age_ms=frame.bundle.max_age_ms, camera_skew_ms=frame.bundle.skew_ms, state=infer_req.state,  # 帧龄、相机偏斜（ms）与状态向量
                         chunk=infer_resp.chunk, has_norm_stats=infer_resp.has_norm_stats,  # 原始动作块与归一化统计标志
                         action_semantics=infer_resp.action_semantics, model_id=infer_resp.model_id,  # 动作语义与模型标识
-                        safety_report=report, images=frame.bundle.images if self.config.save_frames else None,
+                        safety_report=report, frame_paths=frame.frame_paths,
                         rtc_applied=infer_resp.rtc_applied, rtc_offset=offset, source_ticks=source_ticks,
                     )
                 except Exception as exc:  # 遥测落盘失败立即急停以保证实验记录完整
@@ -542,10 +603,6 @@ class SyncInferenceClient:
         if watchdog is not None:  # 若启动了心跳看门狗则先行停止
             try: watchdog.stop()  # 请求并等待心跳线程退出
             except Exception: pass  # 忽略清理期次生异常以免阻断后续资源释放
-        if self._logger is not None:  # 若创建了遥测记录器则刷盘关闭
-            try: self._logger.close()  # 关闭文件句柄并刷新缓冲区
-            except Exception: _LOGGER.exception("Failed closing RolloutLogger")  # 记录日志关闭异常
-            finally: self._logger = None  # 无论成功与否均清空引用防止重复关闭
         try: self._transport.close()  # 关闭底层 HTTP 连接池
         except Exception: pass  # 忽略传输层关闭异常
         try: self.camera_rig.close()  # 释放相机采集资源与共享内存句柄
@@ -557,15 +614,20 @@ class SyncInferenceClient:
             except Exception: pass  # 忽略执行器关闭异常
 
     def _finish(self, stats: RolloutStats) -> SessionSummary:  # 写入 session_end 日志并构建不可变会话汇总
+        if self._logger is not None:
+            self._logger.drain()
         estopped = bool(self.executor.is_estopped)  # 读取执行器最终急停锁定状态
         if estopped and self._stop_reason is None:
             self._stop_reason = getattr(self.executor, "estop_reason", None) or "safety_estopped"
         log_path = self._logger.jsonl_path if self._logger is not None else None  # 获取 session.jsonl 输出路径（未启日志则为 None）
         if self._logger is not None:  # 若日志记录器仍打开则追加结束事件
             try:  # 保护结束记录写入异常
-                self._logger.log_session_end(estopped=estopped, stop_reason=self._stop_reason)  # 落盘急停状态与最终停机原因
+                end = self._logger.log_session_end(estopped=estopped, stop_reason=self._stop_reason)
+                if end["log_error"] and self._stop_reason is None:
+                    self._stop_reason = f"logger_write_failed:{end['log_error']}"
             except Exception:  # 捕获日志写入异常以免丢失汇总返回
-                _LOGGER.exception("Failed writing session_end to RolloutLogger")  # 记录 session_end 落盘失败告警
+                _LOGGER.exception("Failed writing session_end to RolloutLogger")
+                self._stop_reason = self._stop_reason or "logger_finish_failed"
         return SessionSummary(  # 返回本次推理会话的关键指标汇总对象
             steps_completed=stats.steps_completed,  # 已完成的有效动作块步数
             estopped=estopped,  # 结束时是否处于急停态

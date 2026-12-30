@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from inference.robot.state_encoder import CANONICAL_STATE_FORMATS, VALID_STATE_FORMATS
+from inference.shared.log_writer import SESSION_NAME
 from inference.shared.protocol import VALID_IMAGE_ENCODINGS, ImageEncoding
 from inference.shared.request_codec import MAX_RTC_STEPS
 from policy_contract import CANONICAL_TABLE_STATE_FORMAT
@@ -59,6 +60,16 @@ class ClientConfig:
     embodiment_config_path: str | Path | None = None  # 可选 config/ 目录或自定义标定 YAML 路径
     rtc_enabled: bool = False
     adaptive_substeps: bool = False
+    video_fps: float = 0.0
+    session_id: str | None = None
+
+    def validate_logging(self) -> None:
+        as_strict_bool(self.save_frames, "save_frames")
+        if self.session_id is not None and (
+            not isinstance(self.session_id, str) or not SESSION_NAME.fullmatch(self.session_id)
+        ):
+            raise ValueError("Invalid session_id")
+        as_finite_float(self.video_fps, "video_fps", min_val=0.0, max_val=30.0)
 
     def validate_rtc(self) -> None:
         if not as_strict_bool(self.rtc_enabled, "rtc_enabled"):
@@ -76,6 +87,9 @@ class ClientConfig:
         if self.image_encoding not in VALID_IMAGE_ENCODINGS:
             raise ValueError(f"Invalid image_encoding: {self.image_encoding!r}")
         as_strict_bool(self.virtual_camera, "virtual_camera")
+        self.validate_logging()
+        if self.video_fps and self.log_dir is None:
+            raise ValueError("Video recording requires log_dir")
         if as_strict_bool(self.adaptive_substeps, "adaptive_substeps"):
             if self.state_format != CANONICAL_TABLE_STATE_FORMAT or self.active_arms not in (
                 ("left", "right"), ("right", "left")

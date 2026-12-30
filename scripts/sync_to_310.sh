@@ -188,6 +188,7 @@ REQUIRED_FILES=(
   "inference/configs/loader.py"
   "inference/shared/__init__.py"
   "inference/shared/frame_header.py"
+  "inference/shared/log_writer.py"
   "inference/shared/request_codec.py"
   "inference/shared/response_codec.py"
   "inference/shared/protocol.py"
@@ -205,6 +206,7 @@ REQUIRED_FILES=(
   "inference/robot/shm_camera.py"
   "inference/robot/state_encoder.py"
   "inference/robot/telemetry_logger.py"
+  "inference/robot/video_recorder.py"
 )
 
 LEGACY_PATHS=(

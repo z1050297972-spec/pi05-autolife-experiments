@@ -228,3 +228,43 @@ def test_eof_exits_cleanly() -> None:
     logs: list[str] = []
     assert cli.main([], input_fn=_raise_eof, output_fn=logs.append) == 0
     assert cli.main(["embodiment"], input_fn=_raise_eof, output_fn=logs.append) == 0
+
+
+def test_server_command_passthrough_and_ctrl_c(tmp_path, monkeypatch) -> None:
+    cli = _load_cli_module()
+    expected_script = str(REPO_ROOT / "scripts" / "launch_real_rollout.sh")
+    calls: list[list[str]] = []
+    interrupt_once = [True]
+
+    class _FakeProc:
+        def __init__(self, cmd: list[str]) -> None:
+            calls.append(list(cmd))
+
+        def wait(self) -> int:
+            if interrupt_once[0]:
+                interrupt_once[0] = False
+                raise KeyboardInterrupt
+            return 130
+
+    monkeypatch.setattr(cli.subprocess, "Popen", _FakeProc)
+
+    assert cli.main(["server"]) == 130
+    assert calls[-1] == ["bash", expected_script, "server"]
+
+    assert cli.main(["server", "--port", "18080", "--rtc", "--device", "cuda:0"]) == 130
+    assert calls[-1] == ["bash", expected_script, "server", "--port", "18080", "--rtc", "--device", "cuda:0"]
+
+    assert cli.main(["policy", "server", "--port", "18081"]) == 130
+    assert calls[-1] == ["bash", expected_script, "server", "--port", "18081"]
+
+    logs: list[str] = []
+    assert cli.run_rollout_server(["--port", "18080"], script_path=tmp_path / "missing.sh", output_fn=logs.append) == 2
+    assert "未找到启动脚本" in "\n".join(logs)
+
+    logs.clear()
+    assert cli.main(["--help"], output_fn=logs.append) == 0
+    assert "python scripts/cli.py server" in "\n".join(logs)
+
+    logs.clear()
+    assert cli.main(["--list"], output_fn=logs.append) == 0
+    assert "- server" in "\n".join(logs)

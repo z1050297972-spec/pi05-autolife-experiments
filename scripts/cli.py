@@ -8,6 +8,7 @@ import importlib
 import importlib.util
 import inspect
 import os
+import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ if "--allow-online" not in sys.argv:
     os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ROLLOUT_SCRIPT = REPO_ROOT / "scripts" / "launch_real_rollout.sh"
 
 
 def _ensure_replay_python(argv: Sequence[str]) -> None:
@@ -213,6 +215,7 @@ def format_help() -> str:
         "",
         "常用示例:",
         "  python scripts/cli.py rollout                  直接打开真机实时推理启动向导（双终端 server + dry/step/run）",
+        "  python scripts/cli.py server [--port 18080]    直接启动工作站 GPU 推理服务（透传参数给 launch_real_rollout.sh server）",
         "  python scripts/cli.py inference --rollout      同上（也可从 policy -> 双端推理与真机启动 -> 7 进入）",
         "  python scripts/cli.py embodiment",
         "  python scripts/cli.py policy --self-check",
@@ -241,12 +244,31 @@ def format_catalog(category_key: str | None = None) -> str:
             lines.append(f"  - {tool.name:20s} {tool.title}（{check_tag}）：{tool.summary}")
         if cat.key == "policy":
             lines.append("  - rollout              真机实时推理启动向导（快捷直达）：双终端启动 GPU 服务端与 310 真机 dry/step/run")
+            lines.append("  - server               工作站 GPU 推理服务（快捷直达）：透传参数给 scripts/launch_real_rollout.sh server")
     return "\n".join(lines)
 
 
 def _load_tool_module(tool: CliToolSpec):
     _bootstrap_repo_sys_path()
     return importlib.import_module(tool.module_path)
+
+
+def run_rollout_server(
+    argv: Sequence[str] = (),
+    *,
+    script_path: Path = ROLLOUT_SCRIPT,
+    output_fn: OutputFn = builtins.print,
+) -> int:
+    """前台直连终端启动工作站推理服务，参数原样透传给 ``launch_real_rollout.sh server``。"""
+    if not script_path.is_file():
+        output_fn(f"未找到启动脚本: {script_path}")
+        return 2
+    proc = subprocess.Popen(["bash", str(script_path), "server", *argv])
+    while True:
+        try:
+            return int(proc.wait())
+        except KeyboardInterrupt:
+            continue
 
 
 def run_tool_interactive(
@@ -470,6 +492,8 @@ def main(
             input_fn=input_fn,
             output_fn=output_fn,
         )
+    if head == "server":
+        return run_rollout_server(rest, output_fn=output_fn)
 
     if head in CATEGORY_BY_KEY:
         if not rest:
@@ -491,6 +515,8 @@ def main(
                 input_fn=input_fn,
                 output_fn=output_fn,
             )
+        if head == "policy" and sub == "server":
+            return run_rollout_server(rest[1:], output_fn=output_fn)
         if sub in TOOL_BY_NAME and TOOL_BY_NAME[sub].category == head:
             tool = TOOL_BY_NAME[sub]
             sub_args = rest[1:]
@@ -515,11 +541,13 @@ __all__ = [
     "CATEGORY_BY_KEY",
     "CategorySpec",
     "CliToolSpec",
+    "ROLLOUT_SCRIPT",
     "TOOL_BY_NAME",
     "format_catalog",
     "format_help",
     "main",
     "run_category_menu",
+    "run_rollout_server",
     "run_root_menu",
     "run_self_checks",
     "run_tool_cli",

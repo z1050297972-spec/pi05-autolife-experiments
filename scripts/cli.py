@@ -186,7 +186,7 @@ CATEGORIES: tuple[CategorySpec, ...] = (
                 category="robot_ops",
                 name="umi_teleop",
                 title="Pika UMI 双手遥操",
-                summary="离线演示、双端预检、模拟练习、只读预演或按住使能控制 310 真机",
+                summary="离线演示、双端预检、模拟练习、只读预演或 310 真机遥操，可选按住空格或双爪全闭手势",
                 module_path="robot_posture.umi_teleop.cli",
                 self_check_argv=("--mode", "demo"),
             ),

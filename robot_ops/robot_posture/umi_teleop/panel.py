@@ -1,8 +1,11 @@
-"""工作站侧按住使能窗口。输入和界面都在主线程，窗口无响应时机载许可过期。"""
+"""工作站遥操窗口。输入和界面都在主线程，窗口无响应时机载许可过期。"""
 
 from __future__ import annotations
 
 from embodiment_specs import VALID_ARM_SIDES
+from se3_math import as_finite_int
+
+from robot_posture.umi_teleop.session import MAX_INPUT_AGE_NS, STEADY_NS, sensor_stamps
 
 
 class HoldToRun:
@@ -25,11 +28,70 @@ class HoldToRun:
         self.needs_release = True
 
 
+class FullCloseGesture(HoldToRun):
+    HOLD_NS = 2_000_000_000
+
+    def __init__(self, min_open_m: float):
+        super().__init__()
+        self.min_open_m = min_open_m
+        self._last: dict[str, int] = {}
+        self.blur()
+
+    def blur(self) -> None:
+        super().blur()
+        self.start_pending = False
+        self._open_since_ns = 0
+        self._since_ns = 0
+        self.elapsed_ns = 0
+
+    def update(self, hands: dict, *, ready: bool) -> None:
+        stamps = sensor_stamps(hands)
+        if self._last and any(not 0 < t - self._last[k] <= MAX_INPUT_AGE_NS for k, t in stamps.items()):
+            active = self.clutch
+            self.blur()
+            if active:
+                raise ValueError("UMI sensor gap during gesture control")
+        self._last = stamps
+        gaps = [hands[s]["opening_m"] for s in VALID_ARM_SIDES]
+        reopened = min(gaps) > self.min_open_m
+        if self.needs_release:
+            if not reopened:
+                return
+            self.release()
+        # 编码器只记录全闭与非全闭之间的切换，保留两次界面采样之间的短暂松开或捏合。
+        times = {s: stamps[f"{s}.grip_ns"] for s in VALID_ARM_SIDES}
+        previous = self._open_since_ns if reopened else self._since_ns
+        since = previous
+        for side, stamp in times.items():
+            edge = hands[side].get("grip_changed_ns")
+            if edge is not None:
+                since = max(since, as_finite_int(edge, "grip_changed_ns", min_val=1, max_val=stamp))
+            elif not previous:
+                since = max(since, stamp)
+        elapsed = max(0, min(times.values()) - since)
+        if self.start_pending and reopened:
+            self._open_since_ns = since
+            if ready and elapsed >= STEADY_NS:
+                self.start_pending = False
+                self.press()
+        else:
+            self._open_since_ns = 0
+        if not all(g == self.min_open_m for g in gaps):
+            self._since_ns = self.elapsed_ns = 0
+            return
+        self._since_ns = since
+        self.elapsed_ns = elapsed
+        if self.elapsed_ns >= self.HOLD_NS:
+            start = not self.clutch and not self.start_pending
+            self.blur()
+            self.start_pending = start
+
+
 class OperatorPanel:
-    def __init__(self, mode: str):
+    def __init__(self, mode: str, *, gesture: FullCloseGesture | None = None):
         import tkinter as tk
 
-        self.hold = HoldToRun()
+        self.hold = gesture or HoldToRun()
         self._pending = None
         self._closed = False
         self.live = mode == "live"
@@ -43,8 +105,11 @@ class OperatorPanel:
         root.protocol("WM_DELETE_WINDOW", self.stop)
         root.bind("<Escape>", self.stop)
         root.bind("<FocusOut>", self.blur)
-        root.bind("<KeyPress-space>", self.press)
-        root.bind("<KeyRelease-space>", self.release)
+        if gesture is None:
+            root.bind("<KeyPress-space>", self.press)
+            root.bind("<KeyRelease-space>", self.release)
+        else:
+            root.bind("<KeyPress-space>", self.blur)
         root.report_callback_exception = self._callback_failed
 
         def label(parent, text="", size=12, color="#edf4fc", bold=False):
@@ -76,10 +141,14 @@ class OperatorPanel:
             self.rows[side] = line
         self.timing = label(root, "", 10, "#afc3d7")
         self.timing.pack(fill="x", pady=(10, 4))
-        label(root, "按住空格 / 脚踏跟随    松开停发并重新对齐    Esc 退出", 11, bold=True).pack(fill="x")
-        label(
-            root, "夹爪开度接近后独立接管。松开不会撤销已下发的动作，紧急情况请用实体急停。", 10, "#afc3d7"
-        ).pack(fill="x")
+        if gesture is None:
+            hint = "按住空格 / 脚踏跟随    松开停发并重新对齐    Esc 退出"
+            warning = "夹爪开度接近后独立接管。松开不会撤销已下发的动作，紧急情况请用实体急停。"
+        else:
+            hint = "双爪全闭 2 秒启动 / 停发    空格立即停发    Esc 退出"
+            warning = "停发倒计时内仍会跟随和夹紧。停发不撤回已下发的动作，紧急情况请用实体急停。"
+        label(root, hint, 11, bold=True).pack(fill="x")
+        label(root, warning, 10, "#afc3d7").pack(fill="x")
         root.update()
         root.focus_set()
         if self.live:
@@ -129,7 +198,24 @@ class OperatorPanel:
 
     def show(self, report: dict, hands: dict) -> None:
         state = {"idle": "待机 · 已停发", "anchored": "已对齐", "tracking": "双手跟随"}[report["state"]]
-        if self.hold.needs_release:
+        gesture = self.hold if isinstance(self.hold, FullCloseGesture) else None
+        if gesture is not None:
+            if gesture.elapsed_ns:
+                action = "取消启动" if gesture.start_pending else "准备启动"
+                if gesture.clutch:
+                    action = "准备停发 · 仍在跟随"
+                state = f"{action}   {gesture.elapsed_ns // 100_000_000 / 10:.1f} / 2.0 秒"
+            elif gesture.start_pending:
+                state = "已收到启动手势 · 张开双爪并放稳 0.5 秒"
+            elif gesture.needs_release:
+                state = "已停发 · 聚焦窗口并张开双爪"
+            elif not gesture.clutch:
+                state = "待机 · 双爪全闭 2 秒启动"
+            elif report["state"] == "idle":
+                state = "正在对齐"
+            elif report["clamped"]:
+                state += " · 已限幅"
+        elif self.hold.needs_release:
             state = "聚焦窗口后，轻按并松开一次空格解锁"
         elif report["state"] == "idle":
             if self.hold.clutch:
@@ -146,6 +232,8 @@ class OperatorPanel:
             xyz = "   ".join(f"{v:.1f}" for v in data["xyz_mm"])
             delta = "   ".join(f"{v:+.1f}" for v in data["step_mm"])
             grip = "已接管" if data["grip"] else "待匹配"
+            if gesture is not None:
+                grip += " · 手柄全闭" if hands[side]["opening_m"] == gesture.min_open_m else " · 手柄未全闭"
             row.configure(
                 text=(
                     f"腕位 XYZ    {xyz} mm\n"

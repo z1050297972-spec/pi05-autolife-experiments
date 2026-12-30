@@ -166,7 +166,7 @@ from data_msgs.msg import Gripper
 from geometry_msgs.msg import PoseStamped
 from rclpy.qos import qos_profile_sensor_data
 
-grips, poses = map(json.loads, sys.argv[1:])
+grips, poses, min_open_m = map(json.loads, sys.argv[1:])
 rclpy.init(args=["--ros-args", "--disable-external-lib-logs", "--disable-rosout-logs"])
 node = rclpy.create_node("umi_pika_read_only", enable_rosout=False, start_parameter_services=False)
 hands = {side: {} for side in poses}
@@ -178,6 +178,11 @@ def callback(side):
             p, q = msg.pose.position, msg.pose.orientation
             h.update(frame=msg.header.frame_id, pose_ns=t, pos=[p.x,p.y,p.z], quat=[q.x,q.y,q.z,q.w])
         else:
+            if min_open_m is not None:
+                if t <= h.get("grip_ns", 0):
+                    raise ValueError(f"UMI {side}.grip_ns 时间戳重复或回退")
+                if "distance" not in h or (msg.distance == min_open_m) != (h["distance"] == min_open_m):
+                    h["grip_changed_ns"] = t
             h.update(grip_ns=t, distance=msg.distance, angle=msg.angle, error=msg.error)
     return receive
 
@@ -211,9 +216,11 @@ finally:
 
 
 @contextmanager
-def open_pika_hand_stream(*, max_open_m: float) -> Iterator[Callable[[float], dict]]:
+def open_pika_hand_stream(*, max_open_m: float, min_open_m: float | None = None) -> Iterator[Callable[[float], dict]]:
     binding = discover_pika_studio_binding()
-    cmd = pika_docker_command(binding, _HAND_TAP, json.dumps(PIKA_LIVE_POSE_TOPICS))
+    cmd = pika_docker_command(
+        binding, _HAND_TAP, json.dumps(PIKA_LIVE_POSE_TOPICS), json.dumps(min_open_m, allow_nan=False)
+    )
     hint = f"请在 Pika Studio 中检查容器 {binding.docker_container} 是否已启动。"
     with open_channel(cmd, hint=hint) as (rx, tx):
         def sample(timeout_s: float) -> dict:

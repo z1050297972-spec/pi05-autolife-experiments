@@ -43,6 +43,7 @@ from se3_math import (
 
 MAX_INPUT_AGE_NS = 150_000_000
 MAX_INPUT_SKEW_NS = 60_000_000
+STEADY_NS = 500_000_000
 OBS_TIMEOUT_S = 0.12
 GRIP_PICKUP_M = 0.004
 
@@ -163,7 +164,7 @@ class UmiSession:
             self._rest, self._since_ns, self._count = poses, stamp, 0
         self._last_idle_ns = stamp
         self._count += 1
-        return self._count >= 8 and stamp - self._since_ns >= 500_000_000
+        return self._count >= 8 and stamp - self._since_ns >= STEADY_NS
 
     def tick(
         self,

@@ -31,7 +31,7 @@ from embodiment_specs import VALID_ARM_SIDES
 from gripper_mapping import build_gripper_mapper
 from robot_posture.umi_teleop import UmiSession
 from robot_posture.umi_teleop.agent import PERIOD_S, feedback
-from robot_posture.umi_teleop.panel import OperatorPanel
+from robot_posture.umi_teleop.panel import FullCloseGesture, OperatorPanel
 from robot_posture.umi_teleop.session import MAX_INPUT_AGE_NS, sensor_stamps
 from robot_safety import MockRobotBackend
 from se3_math import as_finite_int
@@ -42,8 +42,10 @@ _MODES = {
     "check": "双端只读预检",
     "preview": "真实 Pika + 模拟机器人",
     "dry-run": "真实双端只读预演",
-    "live": "按住空格控制 310 真机，松开停发",
+    "live": "控制 310 真机",
 }
+_GESTURE_MODES = ("preview", "dry-run", "live")
+_GESTURE_HELP = "双爪全闭 2 秒启停"
 
 
 def demo() -> dict:
@@ -118,12 +120,18 @@ def check_devices(host: str, *, output_fn=print) -> int:
 
 
 class OperatorLink:
-    def __init__(self, panel: OperatorPanel, *, live: bool, sample: Callable[[float], dict]):
+    def __init__(
+        self, panel: OperatorPanel, *, live: bool, sample: Callable[[float], dict],
+        gesture: FullCloseGesture | None = None,
+    ):
         self.panel, self.live, self.sample = panel, live, sample
+        self.gesture = gesture
         self.seq = self._active = self._blocked = self._pending = 0
 
     def read_input(self, last: dict) -> tuple[dict, int]:
         hands = self.sample(0.12)
+        if self.gesture is not None:
+            self.gesture.update(hands, ready=last.get("ready") is True)
         if last:
             self.panel.show(last, hands)
         held = self.panel.poll()
@@ -157,12 +165,16 @@ class OperatorLink:
         write_packet(tx, {"seq": seq, "clutch": clutch, "sampled_ns": time.time_ns(), "hands": hands})
 
 
-def run_panel(host: str, mode: str) -> None:
-    panel = OperatorPanel(mode)
+def run_panel(host: str, mode: str, *, gesture: bool = False) -> None:
+    if gesture and mode not in _GESTURE_MODES:
+        raise ValueError(f"{mode} 不支持手势启停")
+    pika = build_gripper_mapper().pika
+    switch = FullCloseGesture(pika.min_open_m) if gesture else None
+    panel = OperatorPanel(mode, gesture=switch)
     try:
-        with open_pika_hand_stream(max_open_m=build_gripper_mapper().pika.max_open_m) as sample:
+        with open_pika_hand_stream(max_open_m=pika.max_open_m, min_open_m=pika.min_open_m if gesture else None) as sample:
             sample(5.0)
-            link = OperatorLink(panel, live=mode == "live", sample=sample)
+            link = OperatorLink(panel, live=mode == "live", sample=sample, gesture=switch)
             if mode == "preview":
                 last = {}
                 with UmiSession(MockRobotBackend(), live=True) as session:
@@ -189,19 +201,26 @@ def run_panel(host: str, mode: str) -> None:
 
 def run_interactive_session(*, input_fn=input, output_fn=print) -> int:
     output_fn("Pika UMI 双手遥操 AutoLife 310")
-    choices = {str(i): mode for i, mode in enumerate(_MODES, 1)}
-    for number, mode in choices.items():
-        output_fn(f"  {number}) {mode}  {_MODES[mode]}")
+    entries = [(mode, False) for mode in _MODES] + [(mode, True) for mode in _GESTURE_MODES]
+    choices = {str(i): entry for i, entry in enumerate(entries, 1)}
+    for number, (mode, gesture) in choices.items():
+        suffix = ""
+        if mode in _GESTURE_MODES:
+            suffix = f" · {_GESTURE_HELP}" if gesture else " · 按住空格跟随"
+        output_fn(f"  {number}) {mode}  {_MODES[mode]}{suffix}")
+    output_fn("手势模式下，停发前的 2 秒仍会跟随、夹紧。按空格可直接停发。")
     try:
         while True:
             answer = input_fn("选择编号或模式名（0 / q 返回）> ").strip().lower()
             if answer in ("q", "0"):
                 return 0
-            mode = choices.get(answer, answer)
+            mode, gesture = choices.get(answer, (answer, False))
             if mode in _MODES:
                 break
             output_fn("输入无效，请选择上面的编号或模式名。")
         argv = ["--mode", mode]
+        if gesture:
+            argv.append("--gesture")
         if mode in ("check", "dry-run", "live"):
             host = input_fn(f"310 用户名@地址 [{DEFAULT_ROBOT_HOST}]（0 / q 返回）> ").strip()
             if host.lower() in ("q", "0"):
@@ -222,12 +241,20 @@ def main(argv: list[str] | None = None, *, input_fn=input, output_fn=print) -> i
         help="，".join(f"{mode} {label}" for mode, label in _MODES.items()),
     )
     parser.add_argument("--host", default=DEFAULT_ROBOT_HOST, help="310 SSH 用户名@地址")
+    parser.add_argument(
+        "--gesture", action="store_true",
+        help=f"{_GESTURE_HELP}（{' / '.join(_GESTURE_MODES)}），停发前仍可能夹紧。默认按住空格跟随",
+    )
     args = parser.parse_args(argv)
+    if args.gesture and args.mode not in _GESTURE_MODES:
+        parser.error(f"--gesture 仅支持 {' / '.join(_GESTURE_MODES)}")
     try:
         if args.mode == "demo":
             output_fn(json.dumps(demo(), ensure_ascii=False))
         elif args.mode == "check":
             return check_devices(args.host, output_fn=output_fn)
+        elif args.gesture:
+            run_panel(args.host, args.mode, gesture=True)
         else:
             run_panel(args.host, args.mode)
     except KeyboardInterrupt:

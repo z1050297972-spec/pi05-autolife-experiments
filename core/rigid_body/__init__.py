@@ -7,6 +7,7 @@ from rigid_body.attachment import (
     conjugate_rigid_delta_rot,
     conjugate_rigid_delta_se3,
     detach_distal_frame,
+    parallel_linkage_retraction,
 )
 from rigid_body.serial_chain import (
     JointKind,
@@ -22,4 +23,5 @@ __all__ = [
     "conjugate_rigid_delta_se3",
     "detach_distal_frame",
     "forward_kinematics_serial_chain",
+    "parallel_linkage_retraction",
 ]

@@ -12,6 +12,7 @@ from typing import Any, Callable
 import numpy as np
 
 from gripper_mapping import (
+    AutolifeGripperRangeMapper,
     DEFAULT_AUTOLIFE_MAX_OPEN_M,
     DEFAULT_PIKA_MAX_OPEN_M,
     autolife_gripper_01_to_m,
@@ -28,6 +29,7 @@ from se3_math import (
     as_finite_float,
     as_finite_vec,
     as_real_numeric_array,
+    as_strict_bool,
     make_validated_se3,
     quat_xyzw_to_rotmat,
     rotmat_to_rot6d_col_major,
@@ -150,6 +152,9 @@ def encode_robot_observation_state_20d(
     *,
     T_base_from_table: np.ndarray,
     reference: str = "pad_bbox_center",
+    dynamic_e: bool = False,
+    T_robot_E_left: np.ndarray | None = None,
+    T_robot_E_right: np.ndarray | None = None,
     clip_gripper: bool = False,
     autolife_min_open_m: float = 0.0,
     autolife_max_open_m: float = DEFAULT_AUTOLIFE_MAX_OPEN_M,
@@ -178,6 +183,8 @@ def encode_robot_observation_state_20d(
         g_r_m,
         T_base_from_table=T_base_from_table,
         reference=reference,
+        dynamic_e=dynamic_e,
+        T_robot_E_left=T_robot_E_left, T_robot_E_right=T_robot_E_right,
         clip_gripper=clip_gripper,
         max_open_m=max(DEFAULT_PIKA_MAX_OPEN_M, autolife_max_open_m),
     )
@@ -188,19 +195,30 @@ def observation_to_state_vector(
     state_format: str = CANONICAL_TABLE_STATE_FORMAT,
     *,  # 以下均为关键字参数
     reference: str = "pad_bbox_center",  # 规范化 20D 编码的末端参考点定义
+    dynamic_e: bool = False,
+    gripper_mapper: AutolifeGripperRangeMapper | None = None,
+    T_robot_E_left: np.ndarray | None = None,
+    T_robot_E_right: np.ndarray | None = None,
     T_base_from_table: np.ndarray | None = None,
     embodiment_config_path: str | Path | None = None,  # 可选自定义 config/ 标定配置路径
 ) -> np.ndarray:  # 返回连续内存的一维 float32 状态向量
     """把 C1 ``RobotObservation`` 编码为有限的一维 float32 策略状态向量。"""
+    if as_strict_bool(dynamic_e, "dynamic_e") and state_format not in CANONICAL_STATE_FORMATS:
+        raise ValueError("Dynamic E requires a canonical table state.")
     if state_format == "zeros32":  # 占位格式直接返回 32 维全零向量
         return np.zeros((32,), dtype=np.float32)  # 无需读取观测字段
 
     if state_format in CANONICAL_STATE_FORMATS:
         if T_base_from_table is None:
             raise ValueError("Table policy requires a measured T_base_from_table.")
-        lo, hi, _ = resolve_autolife_gripper_bounds_m(embodiment_config_path=embodiment_config_path)
+        if gripper_mapper is None:
+            lo, hi, _ = resolve_autolife_gripper_bounds_m(embodiment_config_path=embodiment_config_path)
+        else:
+            lo, hi = gripper_mapper.min_open_m, gripper_mapper.max_open_m
         state = encode_robot_observation_state_20d(
             obs, T_base_from_table=T_base_from_table, reference=reference,
+            dynamic_e=dynamic_e,
+            T_robot_E_left=T_robot_E_left, T_robot_E_right=T_robot_E_right,
             autolife_min_open_m=lo, autolife_max_open_m=hi,
         )
         return np.ascontiguousarray(state, dtype=np.float32)

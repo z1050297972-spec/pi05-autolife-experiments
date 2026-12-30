@@ -37,6 +37,7 @@ from inference.robot.state_encoder import (
     observation_to_state_vector,
 )
 from se3_math import (
+    as_strict_bool,
     quat_xyzw_to_rotmat,
     strict_rot6d_col_major_to_rotmat as rot6d_colmajor_to_rotmat,
     rotmat_to_quat_xyzw,
@@ -162,6 +163,10 @@ def register_calibrated_canonical_adapter(  # 向真实执行器注册已标定�
         "T_right_robot_from_e_star": get_autolife_T_robot_from_e_star("right", reference=reference),
         "couple_step_limits": couple_step_limits,
     }
+    if getattr(getattr(executor, "config", None), "dynamic_e", False):
+        adp_kwargs["reference"] = reference
+        if gripper_mapper is None:
+            gripper_mapper = executor.gripper_mapper
     if gripper_mapper is not None and "gripper_mapper" in inspect.signature(adapter_cls.__init__).parameters:
         adp_kwargs["gripper_mapper"] = gripper_mapper
     adapter = adapter_cls(**adp_kwargs)
@@ -191,6 +196,8 @@ def build_safety_executor(  # 统一构建真实或降级版 SafeMotionExecutor
     install_signal_handlers: bool = True,  # 是否安装中断信号急停处理器
     confirm_fn: Callable[[str], bool] | None = None,  # step_confirm 模式的自定义确认回调
     gripper_reference: str = "pad_bbox_center",  # e* 夹爪参考点名称
+    dynamic_e: bool = False,
+    T_base_from_table: np.ndarray | None = None,
     gripper_mapper: Any | None = None,  # 可选来自 config/gripper_mapping.yaml 的统一夹爪标定映射器
     register_canonical_e_star: bool = True,  # 是否自动注册已标定的 canonical 适配器
 ) -> Any:  # 返回实例化后的安全运动执行器
@@ -208,6 +215,11 @@ def build_safety_executor(  # 统一构建真实或降级版 SafeMotionExecutor
         "max_gripper_step_01": float(max_gripper_step_01),  # 强转浮点单步夹爪变化上限
         "command_timeout_s": float(command_timeout_s),  # 强转浮点指令超时（秒）
     }
+    if as_strict_bool(dynamic_e, "dynamic_e"):
+        if not (api.is_real_safety and register_canonical_e_star and "dynamic_e" in cfg_sig.parameters):
+            raise ValueError("Dynamic E requires a calibrated robot_safety executor with dynamic_e support.")
+        cfg_kwargs["dynamic_e"] = True
+        cfg_kwargs["T_base_from_table"] = T_base_from_table
     optional_cfg: dict[str, Any] = {  # 组装仅在目标后端支持时才透传的可选配置
         "max_test_scale_m": min(0.01, float(max_step_m)),  # 测试模式单步缩放上限不超过 1cm 与 max_step_m
         "anchor_max_age_s": None if anchor_max_age_s is None else float(anchor_max_age_s),  # 锚点有效期（秒）
@@ -259,9 +271,15 @@ def build_safety_executor(  # 统一构建真实或降级版 SafeMotionExecutor
         executor = ctor(cfg, **kwargs)  # 直接调用构造器
 
     if register_canonical_e_star:  # 按需注册已标定的 canonical_e_star_20d 适配器
-        register_calibrated_canonical_adapter(
-            executor, api, reference=gripper_reference, gripper_mapper=gripper_mapper
-        )
+        try:
+            registered = register_calibrated_canonical_adapter(
+                executor, api, reference=gripper_reference, gripper_mapper=gripper_mapper
+            )
+            if dynamic_e and not registered:
+                raise ValueError("Dynamic E requires a calibrated canonical adapter.")
+        except BaseException:
+            executor.close()
+            raise
     return executor  # 返回装配完成的安全执行器
 
 

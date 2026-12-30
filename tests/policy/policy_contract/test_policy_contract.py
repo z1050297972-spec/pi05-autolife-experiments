@@ -419,6 +419,35 @@ def test_autolife_wrist_single_step_and_chunk_rollout() -> None:
         )
 
 
+def test_dynamic_e_inverse_preserves_anchored_and_incremental_tool_trajectories() -> None:
+    rng = np.random.default_rng(310)
+    initial = (_random_se3(rng), _random_se3(rng))
+    gaps = (.090, .045)
+    steps = np.stack([
+        pc.pack_bimanual_action_20d(_random_se3(rng), l, _random_se3(rng), r)
+        for l, r in ((.073, .052), (.065, .074), (.065, .0967))
+    ])
+    chunk = rp.compose_bimanual_20d_step_to_chunk_anchored(steps)
+    anchored = pc.rollout_action_chunk_on_autolife(*initial, chunk, anchor_openings_m=gaps)
+    incremental = pc.rollout_action_chunk_on_autolife(
+        *initial, steps, representation="step_delta", anchor_openings_m=gaps,
+    )
+    for i, row in enumerate(chunk, start=1):
+        single = pc.apply_action_20d_to_autolife_wrists(*initial, row, anchor_openings_m=gaps)
+        for j, side in enumerate(es.VALID_ARM_SIDES):
+            start = es.autolife_wrist_to_canonical(initial[j], side, opening_m=gaps[j])
+            delta, _ = pc.unpack_bimanual_action_20d(row)[side]
+            expected = start @ delta
+            gap = anchored[side]["gripper_m"][i - 1]
+            wrist = anchored[side]["T_B_robot"][i]
+            np.testing.assert_allclose(anchored[side]["T_B_E"][i], expected, atol=1e-12)
+            np.testing.assert_allclose(incremental[side]["T_B_robot"][i], wrist, atol=1e-12)
+            np.testing.assert_allclose(single[side]["T_B_robot_cmd"], wrist, atol=1e-12)
+            np.testing.assert_allclose(es.autolife_wrist_to_canonical(wrist, side, opening_m=gap), expected, atol=1e-12)
+    assert anchored["right"]["gripper_m"][-1] == pytest.approx(.0875)
+    assert pc.rollout_action_chunk_on_autolife(*initial, chunk)["right"]["gripper_m"][-1] == pytest.approx(.0967)
+
+
 def test_ast_dependency_whitelist_zero_io_and_subprocess_isolation() -> None:
     expected_files = {"__init__.py", "schema_20d.py", "codec_20d.py"}
     actual_files = {p.name for p in PKG_DIR.glob("*.py")}

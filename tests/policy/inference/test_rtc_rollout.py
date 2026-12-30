@@ -320,6 +320,38 @@ def test_adaptive_sync_executes_only_selected_targets_and_all_their_substeps(tmp
     assert "offline" not in result.log_path.read_text()
 
 
+def test_dynamic_e_state_and_reanchored_rtc_use_the_same_contact_points(tmp_path):
+    from inference.robot.state_encoder import observation_to_state_vector
+    from robot_safety import make_default_safe_observation
+
+    obs = make_default_safe_observation()
+    cfg = SafetyConfig(mode=ExecutionMode.CLOSED_LOOP_SAFE, active_arms=("left", "right"),
+                       dynamic_e=True, install_signal_handlers=False, command_timeout_s=2.)
+    robot = SafeMotionExecutor.from_mock(cfg, initial_obs=obs)
+
+    def close(frame, reply, executor):
+        if frame.frame_seq == 1:
+            with pytest.raises(RuntimeError, match="bound"):
+                register_calibrated_canonical_adapter(
+                    executor, load_safety_api(allow_fallback=False), reference="distal_tip",
+                )
+        reply.chunk[:, 0] = 0.
+        reply.chunk[:, 9] = [.066, .060] + [.055] * 10
+        reply.chunk[:, 19] = .072
+
+    result, frames, _, backend = _run(tmp_path, steps=2, robot=robot, k=2, hz=10,
+                                      respond=close, rtc=True, adaptive_substeps=True)
+    assert result.steps_completed == len(frames) == 2 and not result.stop_reason
+    np.testing.assert_allclose(frames[0].state, observation_to_state_vector(
+        obs, T_base_from_table=np.eye(4), dynamic_e=True,
+    ), atol=1e-7)
+    assert frames[1].rtc_delay == 1 and frames[1].state[9] == pytest.approx(.066)
+    np.testing.assert_allclose(frames[1].state[:9], frames[0].state[:9], atol=1e-7)
+    np.testing.assert_allclose(frames[1].rtc_prefix[0, :3], 0., atol=1e-7)
+    assert backend.published_eef_commands[-1]["pos_left_in_robot"][0] < obs.left_pos[0]
+    assert json.loads(result.log_path.read_text().splitlines()[0])["dynamic_e"] is True
+
+
 def test_adaptive_sync_respects_last_gripper_command_with_lagging_feedback(tmp_path):
     from gripper_mapping import DEFAULT_AUTOLIFE_GRIPPER_MAPPER as mapper
 

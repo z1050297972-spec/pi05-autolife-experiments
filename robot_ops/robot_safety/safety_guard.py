@@ -609,14 +609,10 @@ class SafetyGuard:
             tq, fl = align_quat_hemisphere(pq.get(side, cq), tq)
             if rg is not None:
                 try:
-                    gr = self._gripper_mapper.clamp_step(
-                        cg,
-                        rg,
-                        (cfg.gripper_substep_01(hz, self._gripper_mapper.span_m)
-                         if adaptive_substeps and hz is not None else cfg.max_gripper_step_01),
-                        prev_cmd_01=pg.get(side),
+                    gr = cfg.clamp_gripper_step(
+                        self._gripper_mapper, cg, rg, prev_cmd_01=pg.get(side),
+                        hz=hz, adaptive_substeps=adaptive_substeps,
                         allowed_bounds_01=None if bub is None else bub.gripper_bounds_01,
-                        for_command=True,
                     )
                 except ValueError as exc:
                     return rej(f"Gripper clamp failed for {side!r}: {exc}")
@@ -644,9 +640,14 @@ class SafetyGuard:
                 g_c,
             )
 
-        clearance_err = check_fingertip_and_bimanual_clearance(
-            obs, arm_res, cfg, tip_transforms=tip_transforms
-        )
+        try:
+            clearance_err = check_fingertip_and_bimanual_clearance(
+                obs, arm_res, cfg, tip_transforms=tip_transforms,
+                mapper=self._gripper_mapper, prev_grippers=pg,
+                prev_poses={s: (pp[s], pq[s]) for s in pp} if cfg.dynamic_e else None,
+            )
+        except ValueError as exc:
+            return rej(f"Fingertip clearance failed: {exc}")
         if clearance_err is not None:
             return rej(clearance_err)
         eef_p = validate_eef_command_payload(

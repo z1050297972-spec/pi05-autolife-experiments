@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 import math
 from typing import Mapping
 
 import numpy as np
 
-from embodiment_specs import ArmSide, VALID_ARM_SIDES
+from embodiment_specs import ArmSide, VALID_ARM_SIDES, autolife_dynamic_e_transform
 from gripper_mapping import AutolifeGripperRangeMapper
 from policy_contract import EXPECTED_ACTION_SEMANTICS, pack_bimanual_action_20d, unpack_bimanual_action_20d
 from relative_pose import compute_local_delta_se3, subdivide_bimanual_tool_delta
@@ -58,14 +59,19 @@ def plan_substeps(
             gaps[i] = mapper.gripper_01_to_opening_m(last_grippers[side])
     commands = []
     ticks = [0]
+    dynamic_tools = {s: partial(autolife_dynamic_e_transform, tools[s]) for s in VALID_ARM_SIDES} if config.dynamic_e else {}
     for row in rows[:as_positive_int(k_exec, "k_exec")]:
         pair = unpack_bimanual_action_20d(row, max_open_m=mapper.max_open_m, clip_gripper=True, collinear_eps=1e-6)
         target = [mapper.gripper_01_to_opening_m(mapper.command_target_01(
             mapper.opening_m_to_01(pair[s][1], clip=True))) for s in VALID_ARM_SIDES]
-        wrists = [detach_distal_frame(prev[s], tools[s]) for s in VALID_ARM_SIDES]
+        wrists = [
+            detach_distal_frame(prev[s], dynamic_tools[s](gaps[i]) if config.dynamic_e else tools[s])
+            for i, s in enumerate(VALID_ARM_SIDES)
+        ]
         segment = subdivide_bimanual_tool_delta(
             *wrists, *gaps,
-            T_body_from_tool_left=tools["left"], T_body_from_tool_right=tools["right"],
+            T_body_from_tool_left=dynamic_tools.get("left", tools["left"]),
+            T_body_from_tool_right=dynamic_tools.get("right", tools["right"]),
             dT_tool_left=compute_local_delta_se3(prev["left"], pair["left"][0]),
             dT_tool_right=compute_local_delta_se3(prev["right"], pair["right"][0]),
             scalar_left_target=target[0], scalar_right_target=target[1],

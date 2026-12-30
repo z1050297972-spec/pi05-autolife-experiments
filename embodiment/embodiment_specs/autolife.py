@@ -16,6 +16,7 @@ from rigid_body import (
     conjugate_rigid_delta_se3,
     detach_distal_frame,
     forward_kinematics_serial_chain,
+    parallel_linkage_retraction,
 )
 from se3_math import (
     as_finite_float,
@@ -24,6 +25,7 @@ from se3_math import (
     make_se3,
     make_validated_se3,
     validate_rotation_matrix,
+    validate_se3,
 )
 
 # --- 连杆、节点与关节拓扑 -------------------------------------------------------------
@@ -85,6 +87,14 @@ FACTORY_EEF_WS_MIN_M: tuple[float, float, float] = (0.05, -0.75, 0.25)
 FACTORY_EEF_WS_MAX_M: tuple[float, float, float] = (0.80, 0.75, 1.45)
 FACTORY_EEF_MAX_STEP_M: float = 0.05
 AUTOLIFE_GRIPPER_COMMAND_DEG: tuple[float, float] = (10.0, 360.0)
+AUTOLIFE_GRIPPER_MAX_OPEN_M: float = 0.0900
+# 两侧 robot_v2_2 指垫模型在 0–90 mm 的共同拟合，非实物测量。
+_FOUR_BAR_LENGTH_M = 0.05715
+_FOUR_BAR_OFFSET_M = 0.00320
+AUTOLIFE_GRIPPER_PEAK_REACH_GAP_M = 2 * _FOUR_BAR_OFFSET_M
+# 指垫接触面包围盒半长、半高取两侧向上包络，沿 E 的 X、Z 轴。
+AUTOLIFE_PAD_HALF_LENGTH_M = 0.013
+AUTOLIFE_PAD_HALF_HEIGHT_M = 0.0125
 # robot_v2_2 两侧连杆速度上限除以开度到关节角的最大斜率，向下取整供机载使用。
 AUTOLIFE_GRIPPER_MODEL_GAP_MPS: float = 0.07807196478
 
@@ -161,6 +171,15 @@ def get_autolife_T_robot_from_e_star(
     return make_validated_se3(AUTOLIFE_R_ROBOT_FROM_E_STAR, t_vec)
 
 
+def autolife_dynamic_e_transform(T_robot_from_e_star: Any, opening_m: float) -> np.ndarray:
+    """从全闭 E* 计算给定开度的指间 E，沿标定前向轴（名义腕部 +X）移动。"""
+    gap = as_finite_float(opening_m, "opening_m", min_val=0., max_val=AUTOLIFE_GRIPPER_MAX_OPEN_M)
+    result = validate_se3(T_robot_from_e_star)
+    distance = parallel_linkage_retraction(gap, length=_FOUR_BAR_LENGTH_M, offset=_FOUR_BAR_OFFSET_M)
+    result[:3, 3] -= distance * result[:3, 0]
+    return result
+
+
 def get_autolife_canonical_rotation(side: str = "left") -> np.ndarray:
     """返回 AutoLife 端常数旋转外参 ``R_{robot <- E*}`` 的可写副本。"""
     validate_side(side)
@@ -181,8 +200,11 @@ def autolife_wrist_to_canonical(
     *,
     T_robot_E: Any | None = None,
     reference: str = "pad_bbox_center",
+    opening_m: float | None = None,
 ) -> np.ndarray:
     T_re = _resolve_wrist_transform(side, reference, T_robot_E)
+    if opening_m is not None:
+        T_re = autolife_dynamic_e_transform(T_re, opening_m)
     return attach_distal_frame(T_B_robot, T_re)
 
 
@@ -192,8 +214,11 @@ def canonical_to_autolife_wrist(
     *,
     T_robot_E: Any | None = None,
     reference: str = "pad_bbox_center",
+    opening_m: float | None = None,
 ) -> np.ndarray:
     T_re = _resolve_wrist_transform(side, reference, T_robot_E)
+    if opening_m is not None:
+        T_re = autolife_dynamic_e_transform(T_re, opening_m)
     return detach_distal_frame(T_B_E, T_re)
 
 
@@ -417,13 +442,17 @@ __all__ = [
     "AUTOLIFE_CANONICAL_TRANSLATION_M",
     "AUTOLIFE_CONTROLLER_REL_PATH",
     "AUTOLIFE_GRIPPER_COMMAND_DEG",
+    "AUTOLIFE_GRIPPER_MAX_OPEN_M",
     "AUTOLIFE_GRIPPER_MIMICS",
     "AUTOLIFE_GRIPPER_MODEL_GAP_MPS",
+    "AUTOLIFE_GRIPPER_PEAK_REACH_GAP_M",
     "AUTOLIFE_HEAD_FK_CHAIN",
     "AUTOLIFE_HEAD_FK_CHAIN_TO_HEAD_LINK",
     "AUTOLIFE_INIT_POSE_JSON_REL_PATH",
     "AUTOLIFE_LEG_WAIST_JOINTS",
     "AUTOLIFE_NECK_JOINTS",
+    "AUTOLIFE_PAD_HALF_HEIGHT_M",
+    "AUTOLIFE_PAD_HALF_LENGTH_M",
     "AUTOLIFE_R_LINK_FROM_OPTICAL",
     "AUTOLIFE_R_ROBOT_FROM_E_STAR",
     "AUTOLIFE_T_HEAD_LINK_TO_OPTICAL",
@@ -444,6 +473,7 @@ __all__ = [
     "ONBOARD_310_SDK_SHA256",
     "apply_canonical_delta_rotation",
     "apply_canonical_delta_to_autolife_wrist",
+    "autolife_dynamic_e_transform",
     "autolife_gripper_command_window",
     "autolife_rot_to_canonical",
     "autolife_wrist_to_canonical",

@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
 
 from se3_math.rotation_matrix import validate_rotation_matrix
 from se3_math.se3_transform import invert_se3, invert_validated_se3, validate_se3
+from se3_math.validators import as_finite_float
+
+
+def parallel_linkage_retraction(gap: float, *, length: float, offset: float) -> float:
+    """对称平行四连杆相对零间距的轴向回缩，所有长度同单位，负值表示伸出。"""
+    radius = as_finite_float(length, "length", min_val=0.)
+    if radius == 0.:
+        raise ValueError("length must be positive.")
+    b = as_finite_float(offset, "offset", min_val=0., max_val=radius)
+    half = .5 * as_finite_float(gap, "gap", min_val=0., max_val=2. * (radius + b))
+    return math.sqrt(radius**2 - b**2) - math.sqrt(max(0., radius**2 - (half - b)**2))
 
 
 def attach_distal_frame(T_ref_body: Any, T_body_distal: Any) -> np.ndarray:
@@ -56,4 +68,5 @@ __all__ = [
     "conjugate_rigid_delta_rot",
     "conjugate_rigid_delta_se3",
     "detach_distal_frame",
+    "parallel_linkage_retraction",
 ]

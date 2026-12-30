@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from relative_pose.pose_delta import _validate_pose_seq_container
-from rigid_body import attach_distal_frame, conjugate_rigid_delta_se3
+from rigid_body import attach_distal_frame, conjugate_rigid_delta_se3, detach_distal_frame
 from se3_math import as_strict_bool, so3_orthogonality_metrics, validate_se3
 
 
@@ -14,11 +14,17 @@ def apply_tool_delta_to_body(
     T_base_body_anchor: Any,
     delta_T_tool: Any,
     T_body_from_tool: Any,
+    *,
+    target_transform: Any | None = None,
 ) -> dict[str, Any]:
-    """经共轭相似变换将远端工具局部增量 ``delta_T_tool`` 还原为母体目标位姿与工具目标位姿。"""
+    """局部增量在起始工具系下给出，按目标时刻的外参还原母体位姿。"""
     dT = validate_se3(delta_T_tool)
-    T_base_body_cmd = conjugate_rigid_delta_se3(T_base_body_anchor, dT, T_body_from_tool)
-    T_base_tool_cmd = attach_distal_frame(T_base_body_cmd, T_body_from_tool)
+    if target_transform is None:
+        T_base_body_cmd = conjugate_rigid_delta_se3(T_base_body_anchor, dT, T_body_from_tool)
+        T_base_tool_cmd = attach_distal_frame(T_base_body_cmd, T_body_from_tool)
+    else:
+        T_base_tool_cmd = attach_distal_frame(T_base_body_anchor, T_body_from_tool) @ dT
+        T_base_body_cmd = detach_distal_frame(T_base_tool_cmd, target_transform)
     return {
         "T_base_body_cmd": T_base_body_cmd,
         "T_base_tool_cmd": T_base_tool_cmd,
@@ -36,6 +42,7 @@ def rollout_bimanual_tool_deltas(
     T_body_from_tool_left: Any,
     T_body_from_tool_right: Any,
     anchored: bool = True,
+    target_transforms: Sequence[tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """按块锚定（``anchored=True``）或单步递推（``anchored=False``）语义展开长度为 ``K+1`` 的双臂轨迹。"""
     as_strict_bool(anchored, "anchored")
@@ -45,6 +52,8 @@ def rollout_bimanual_tool_deltas(
         raise ValueError(
             f"delta_T_left_seq and delta_T_right_seq must have equal length, got {K} vs {K_r}."
         )
+    if target_transforms is not None and len(target_transforms) != K:
+        raise ValueError("Expected one pair of target transforms per delta.")
 
     T_l0 = validate_se3(T_base_body_left_start)
     T_r0 = validate_se3(T_base_body_right_start)
@@ -70,8 +79,11 @@ def rollout_bimanual_tool_deltas(
     for k in range(K):
         base_l = T_l0 if anchored else cur_l
         base_r = T_r0 if anchored else cur_r
-        step_l = apply_tool_delta_to_body(base_l, delta_T_left_seq[k], T_bt_l)
-        step_r = apply_tool_delta_to_body(base_r, delta_T_right_seq[k], T_bt_r)
+        end_l, end_r = (None, None) if target_transforms is None else target_transforms[k]
+        step_l = apply_tool_delta_to_body(base_l, delta_T_left_seq[k], T_bt_l, target_transform=end_l)
+        step_r = apply_tool_delta_to_body(base_r, delta_T_right_seq[k], T_bt_r, target_transform=end_r)
+        if not anchored and target_transforms is not None:
+            T_bt_l, T_bt_r = end_l, end_r
         cur_l = step_l["T_base_body_cmd"]
         cur_r = step_r["T_base_body_cmd"]
         for side, step in (("left", step_l), ("right", step_r)):

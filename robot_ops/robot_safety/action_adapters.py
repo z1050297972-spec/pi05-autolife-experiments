@@ -9,7 +9,10 @@ from typing import Any, Literal, Mapping, cast
 
 import numpy as np
 
-from embodiment_specs import ArmSide, FACTORY_EEF_MAX_STEP_M, VALID_ARM_SIDES
+from embodiment_specs import (
+    ArmSide, FACTORY_EEF_MAX_STEP_M, VALID_ARM_SIDES, autolife_dynamic_e_transform,
+    get_autolife_T_robot_from_e_star, validate_gripper_ref,
+)
 from gripper_mapping import AutolifeGripperRangeMapper, UnifiedGripperMapper
 from policy_contract import ARM_OFFSETS, EXPECTED_ACTION_SEMANTICS
 from rigid_body import attach_distal_frame, detach_distal_frame
@@ -64,6 +67,7 @@ class _CoupledStepDiagnostic:
     raw_target_quat_xyzw: np.ndarray
     coupled_scale: float
     coupled_clamped: bool
+    gripper_step_clamped: bool = False
 
 
 class ActionAdapter(ABC):
@@ -239,10 +243,12 @@ class CanonicalEStar20DAdapter(ActionAdapter):
         *,
         T_left_robot_from_e_star: np.ndarray | None = None,
         T_right_robot_from_e_star: np.ndarray | None = None,
+        reference: str = "pad_bbox_center",
         couple_step_limits: bool = True,
         gripper_mapper: AutolifeGripperRangeMapper | UnifiedGripperMapper | None = None,
     ) -> None:
         self._couple = as_strict_bool(couple_step_limits, "couple_step_limits")
+        self._reference = validate_gripper_ref(reference)
         self._gripper_mapper: AutolifeGripperRangeMapper = resolve_autolife_gripper_mapper(gripper_mapper)
         self._T_re: dict[ArmSide, np.ndarray] = {}
         for side, mat in (("left", T_left_robot_from_e_star), ("right", T_right_robot_from_e_star)):
@@ -254,6 +260,10 @@ class CanonicalEStar20DAdapter(ActionAdapter):
                     T_clean = make_validated_se3(project_to_so3(T_valid[:3, :3]), T_valid[:3, 3])
                 self._T_re[cast(ArmSide, side)] = T_clean
 
+    @property
+    def gripper_mapper(self) -> AutolifeGripperRangeMapper:
+        return self._gripper_mapper
+
     def get_T_robot_from_e_star(self, side: ArmSide) -> np.ndarray:
         if side not in self._T_re:
             raise NotImplementedError(
@@ -261,15 +271,28 @@ class CanonicalEStar20DAdapter(ActionAdapter):
             )
         return self._T_re[side].copy()
 
+    def get_T_robot_from_pad_center(self, side: ArmSide) -> np.ndarray:
+        """保留注册时的标定修正，消除策略参考点相对指垫中心的名义偏移。"""
+        calibrated = self.get_T_robot_from_e_star(side)
+        if self._reference == "pad_bbox_center":
+            return calibrated
+        nominal = get_autolife_T_robot_from_e_star(side, reference=self._reference)
+        return attach_distal_frame(
+            detach_distal_frame(calibrated, nominal), get_autolife_T_robot_from_e_star(side),
+        )
+
     def compute_fingertip_pos(
         self,
         side: ArmSide,
         wrist_pos: np.ndarray,
         wrist_quat_xyzw: np.ndarray,
+        *,
+        opening_m: float | None = None,
     ) -> np.ndarray:
+        tool = self.get_T_robot_from_e_star(side)
         return attach_distal_frame(
             pose_to_se3(wrist_pos, wrist_quat_xyzw),
-            self.get_T_robot_from_e_star(side),
+            tool if opening_m is None else autolife_dynamic_e_transform(tool, opening_m),
         )[:3, 3].copy()
 
     def validate_action_schema(
@@ -295,6 +318,8 @@ class CanonicalEStar20DAdapter(ActionAdapter):
         active_arms: tuple[ArmSide, ...],
         config: SafetyConfig,
         prev_cmd_poses: Mapping[ArmSide, tuple[np.ndarray, np.ndarray]] | None = None,
+        prev_cmd_grippers: Mapping[ArmSide, float] | None = None,
+        adaptive_substeps: bool = False,
         hz: float | None = None,
         **_: Any,
     ) -> tuple[DesiredArmTargets, dict[ArmSide, _CoupledStepDiagnostic]]:
@@ -310,14 +335,32 @@ class CanonicalEStar20DAdapter(ActionAdapter):
         for side in active_arms:
             T_re = self.get_T_robot_from_e_star(side)
             i0 = _ARM_OFFSET_BY_SIDE[side]
+            mapper = self._gripper_mapper
+            target_g01 = mapper.opening_m_to_01(float(arr[i0 + 9]), clip=True)
+            anchor_tool = current_tool = prev_tool = target_tool = T_re
+            grip_clamped = False
+            if config.dynamic_e:
+                cg = current_obs.get_gripper_01(side)
+                pg = None if prev_cmd_grippers is None else prev_cmd_grippers.get(side)
+                gr = config.clamp_gripper_step(
+                    mapper, cg, mapper.command_target_01(target_g01), prev_cmd_01=pg,
+                    hz=hz, adaptive_substeps=adaptive_substeps,
+                )
+                target_g01, grip_clamped = gr.clamped_target_01, gr.step_clamped
+                anchor_gap = mapper.gripper_01_to_opening_m(anchor_obs.get_gripper_01(side))
+                anchor_tool = autolife_dynamic_e_transform(T_re, anchor_gap)
+                current_tool = autolife_dynamic_e_transform(T_re, mapper.gripper_01_to_opening_m(cg))
+                prev_tool = (current_tool if pg is None else
+                             autolife_dynamic_e_transform(T_re, mapper.gripper_01_to_opening_m(pg)))
+                target_tool = autolife_dynamic_e_transform(T_re, gr.target_opening_m)
             dT = make_validated_se3(
                 rot6d_col_major_to_rotmat(arr[i0 + 3 : i0 + 9]),
                 arr[i0 : i0 + 3],
             )
             ap, aq = anchor_obs.get_arm_pose(side)
-            T_anchor_e = attach_distal_frame(pose_to_se3(ap, aq), T_re)
+            T_anchor_e = attach_distal_frame(pose_to_se3(ap, aq), anchor_tool)
             T_goal = T_anchor_e @ dT
-            Tw_raw = detach_distal_frame(T_goal, T_re)
+            Tw_raw = detach_distal_frame(T_goal, target_tool)
             raw_wp = Tw_raw[:3, 3].copy()
             raw_wq = rotmat_to_quat_xyzw(Tw_raw[:3, :3])
             cp, cq = current_obs.get_arm_pose(side)
@@ -334,7 +377,7 @@ class CanonicalEStar20DAdapter(ActionAdapter):
 
                 def _eval(s: float) -> tuple[np.ndarray, np.ndarray]:
                     dTs = make_se3(quat_xyzw_to_rotmat(rotvec_to_quat_xyzw(rrv * s)), rdp * s)
-                    Tw = detach_distal_frame(T_base_e @ dTs, T_re)
+                    Tw = detach_distal_frame(T_base_e @ dTs, target_tool)
                     return Tw[:3, 3].copy(), rotmat_to_quat_xyzw(Tw[:3, :3])
 
                 if not self._couple:
@@ -374,17 +417,16 @@ class CanonicalEStar20DAdapter(ActionAdapter):
             solved = (
                 None
                 if (pp is None or pq is None)
-                else _solve(attach_distal_frame(pose_to_se3(pp, pq), T_re))
-            ) or _solve(attach_distal_frame(pose_to_se3(cp, cq), T_re))
+                else _solve(attach_distal_frame(pose_to_se3(pp, pq), prev_tool))
+            ) or _solve(attach_distal_frame(pose_to_se3(cp, cq), current_tool))
             if solved is None:
                 raise ValueError(
                     f"{EXPECTED_ACTION_SEMANTICS} could not find feasible coupled step for {side!r} arm."
                 )
             tp, tq, su = solved
-            target_g01 = self._gripper_mapper.opening_m_to_01(float(arr[i0 + 9]), clip=True)
             out[side] = (tp, tq, float(target_g01))
             diags[side] = _CoupledStepDiagnostic(
-                raw_wp, raw_wq, float(su), bool(self._couple and su < 1.0 - 1e-9)
+                raw_wp, raw_wq, float(su), bool(self._couple and su < 1.0 - 1e-9), grip_clamped,
             )
         return out, diags
 
@@ -432,7 +474,11 @@ def _apply_coupled_diagnostics(
 
     def _enrich(arm: ArmCommandTarget) -> ArmCommandTarget:
         d = diags.get(arm.side)
-        if d is None or not d.coupled_clamped:
+        if d is None:
+            return arm
+        if d.gripper_step_clamped:
+            arm = replace(arm, gripper_step_clamped=True)
+        if not d.coupled_clamped:
             return arm
         op, oq = obs.get_arm_pose(arm.side)
         rdp = d.raw_target_pos - op

@@ -34,6 +34,18 @@ def _random_se3(rng: np.random.Generator) -> np.ndarray:
     return sm.make_validated_se3(_random_so3(rng), rng.uniform(-1.5, 1.5, size=3))
 
 
+def test_parallel_linkage_retraction_is_signed_and_rejects_impossible_geometry() -> None:
+    # 3-4-5 三角形，初始轴向投影为 4，越过死点前先伸出再回缩。
+    assert rb.parallel_linkage_retraction(0., length=5., offset=3.) == 0.
+    assert rb.parallel_linkage_retraction(6., length=5., offset=3.) == -1.
+    assert rb.parallel_linkage_retraction(14., length=5., offset=3.) == 1.
+    for gap in (-1., 17., True, np.nan, np.inf):
+        with pytest.raises(ValueError):
+            rb.parallel_linkage_retraction(gap, length=5., offset=3.)
+    with pytest.raises(ValueError):
+        rb.parallel_linkage_retraction(0., length=1., offset=2.)
+
+
 def test_attach_and_detach_distal_frame_roundtrip_and_rejections() -> None:
     rng = np.random.default_rng(42)
     for _ in range(25):
@@ -332,6 +344,7 @@ def test_rigid_body_ast_hygiene_zero_hardware_vocab_and_isolated_import() -> Non
         "conjugate_rigid_delta_se3",
         "detach_distal_frame",
         "forward_kinematics_serial_chain",
+        "parallel_linkage_retraction",
     ]
     assert list(rb.__all__) == expected_exports
     assert list(rb.__all__) == sorted(rb.__all__)

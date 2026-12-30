@@ -97,6 +97,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--table-calibration", type=Path, help="Measured AutoLife table frame in Link_Zero_Point (JSON/YAML)")
     # 规范化夹爪指尖参考点定义
     p.add_argument("--gripper-reference", choices=VALID_GRIPPER_REFS, default="pad_bbox_center", help="Canonical fingertip reference point")
+    p.add_argument("--dynamic-e", action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the modelled gap-dependent finger center for table state, wrist targets and clearance.")
     # 可选启用三路统一虚拟相机重投影层（供基于 VirtualCameraRig 训练的新权重使用）
     p.add_argument("--virtual-camera", action=argparse.BooleanOptionalAction, default=False, help="Rectify 3 cameras through virtual_camera.VirtualCameraRig before 224x224 resize")
     # 可选覆盖 config/ 目录或标定 YAML 路径
@@ -194,6 +196,8 @@ def parse_client_args(argv: list[str] | None = None) -> tuple[argparse.Namespace
         parser.error(str(exc))
     if args.state_format not in VALID_STATE_FORMATS:
         parser.error(f"Unsupported state_format: {args.state_format!r}")
+    if args.dynamic_e and args.state_format not in CANONICAL_STATE_FORMATS:
+        parser.error("--dynamic-e requires a canonical table state")
     if args.rtc_enabled is not False:
         if not isinstance(args.active_arms, str):
             parser.error("RTC requires --active-arms left,right")
@@ -282,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
     # 未显式指定看门狗超时时，取 obs 超时与 read 超时 + 1s 余量中的较大值
     command_timeout_s = float(args.command_timeout_s) if args.command_timeout_s is not None else max(float(args.obs_timeout_s), float(args.read_timeout_s) + 1.0)
     safety_api = load_safety_api(allow_fallback=use_mock_robot and not (
-        args.require_real_stage5 or args.rtc_enabled or args.adaptive_substeps
+        args.require_real_stage5 or args.rtc_enabled or args.adaptive_substeps or args.dynamic_e
     ))
     # 装配安全执行器（含限幅、看门狗、工作空间边界、卡滞急停与信号处理）
     executor = build_safety_executor(
@@ -306,6 +310,8 @@ def main(argv: list[str] | None = None) -> int:
         use_mock_robot=use_mock_robot,  # 是否启用 mock 机器人后端
         install_signal_handlers=True,  # 安装 SIGINT/SIGTERM 安全急停信号处理器
         gripper_reference=args.gripper_reference,  # 规范化夹爪指尖参考点
+        dynamic_e=args.dynamic_e,
+        T_base_from_table=T_base_from_table,
         gripper_mapper=safety_gripper_mapper,  # 注入 config/gripper_mapping.yaml 统一夹爪标定表
     )  # 结束安全执行器构造
     # 按开关选择离线 MockCameraRig 或真机 AutoLife 共享内存相机

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -21,6 +21,12 @@ from se3_math import (
     se3_to_pose9d_col_major,
     validate_se3,
 )
+
+_ToolTransform = np.ndarray | Callable[[float], np.ndarray]
+
+
+def _tool_at(transform: _ToolTransform, scalar: float) -> np.ndarray:
+    return transform(float(scalar)) if callable(transform) else transform
 
 
 @dataclass(frozen=True)
@@ -102,8 +108,8 @@ def _evaluate_discrete_chain(
     s_r_0: float,
     s_l_tgt: float,
     s_r_tgt: float,
-    T_bt_l: np.ndarray,
-    T_bt_r: np.ndarray,
+    T_bt_l: _ToolTransform,
+    T_bt_r: _ToolTransform,
 ) -> tuple[
     np.ndarray,
     dict[str, list[np.ndarray]],
@@ -116,8 +122,8 @@ def _evaluate_discrete_chain(
 ]:
     alphas = np.linspace(1.0 / num_substeps, 1.0, num_substeps, dtype=np.float64)
     bodies: dict[str, list[np.ndarray]] = {
-        "left": [detach_distal_frame(T_base_tl_0, T_bt_l)],
-        "right": [detach_distal_frame(T_base_tr_0, T_bt_r)],
+        "left": [detach_distal_frame(T_base_tl_0, _tool_at(T_bt_l, s_l_0))],
+        "right": [detach_distal_frame(T_base_tr_0, _tool_at(T_bt_r, s_r_0))],
     }
     tools: dict[str, list[np.ndarray]] = {
         "left": [T_base_tl_0.copy()],
@@ -134,8 +140,8 @@ def _evaluate_discrete_chain(
         dT_r_a = _interp_local_se3(dT_r, rv_r, float(a))
         T_tl = attach_distal_frame(T_base_tl_0, dT_l_a)
         T_tr = attach_distal_frame(T_base_tr_0, dT_r_a)
-        T_bl = detach_distal_frame(T_tl, T_bt_l)
-        T_br = detach_distal_frame(T_tr, T_bt_r)
+        T_bl = detach_distal_frame(T_tl, _tool_at(T_bt_l, s_l_seq[idx]))
+        T_br = detach_distal_frame(T_tr, _tool_at(T_bt_r, s_r_seq[idx]))
         max_b_step = max(
             max_b_step,
             float(np.linalg.norm(T_bl[:3, 3] - bodies["left"][-1][:3, 3])),
@@ -194,14 +200,14 @@ def subdivide_bimanual_tool_delta(
     max_scalar_substep: float = 0.0072,
     max_substeps: int | None = None,
 ) -> SubdividedBimanualTrajectory:
-    """将远端工具局部 SE(3) 增量与任意标量目标自适应细分为满足母体单步位移/转角/标量限幅的子步轨迹。"""
+    """同步细分工具增量与标量。外参可为固定矩阵或由每拍绝对标量求矩阵的函数。"""
     T_bl_0 = validate_se3(T_base_body_left_0)
     T_br_0 = validate_se3(T_base_body_right_0)
-    T_bt_l = validate_se3(T_body_from_tool_left)
-    T_bt_r = validate_se3(T_body_from_tool_right)
 
     sl0 = as_finite_float(scalar_left_0, "scalar_left_0")
     sr0 = as_finite_float(scalar_right_0, "scalar_right_0")
+    T_bt_l = validate_se3(_tool_at(T_body_from_tool_left, sl0))
+    T_bt_r = validate_se3(_tool_at(T_body_from_tool_right, sr0))
     sl_tgt = sl0 if scalar_left_target is None else as_finite_float(scalar_left_target, "scalar_left_target")
     sr_tgt = sr0 if scalar_right_target is None else as_finite_float(scalar_right_target, "scalar_right_target")
 
@@ -252,8 +258,8 @@ def subdivide_bimanual_tool_delta(
             sr0,
             sl_tgt,
             sr_tgt,
-            T_bt_l,
-            T_bt_r,
+            T_body_from_tool_left,
+            T_body_from_tool_right,
         )
         ratio = max(max_b_step / step_cap_m, max_b_rot / rot_cap_deg, max_s_step / scalar_cap)
         if ratio <= 1.0 + 1e-9:

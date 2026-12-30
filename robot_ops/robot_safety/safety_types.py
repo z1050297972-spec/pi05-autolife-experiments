@@ -24,7 +24,9 @@ from embodiment_specs import (
     FACTORY_EEF_WS_MIN_M,
     VALID_ARM_SIDES,
 )
+from gripper_mapping import AutolifeGripperRangeMapper, GripperStepClampResult
 from policy_contract import ActionSemantics, VALID_ACTION_SEMANTICS
+from se3_math import freeze_array, validate_se3
 from se3_math.rot6d import strict_rot6d_col_major_to_rotmat as rot6d_col_major_to_rotmat
 from se3_math.validators import (
     as_finite_float,
@@ -191,6 +193,8 @@ class SafetyConfig(_DictMixin):
     tracking_stall_min_progress_m: float | None = None
     tracking_stall_min_progress_deg: float | None = None
     max_consecutive_tracking_stall: int = 5
+    dynamic_e: bool = False
+    T_base_from_table: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         set_attr = lambda k, v: object.__setattr__(self, k, v)
@@ -219,6 +223,7 @@ class SafetyConfig(_DictMixin):
         set_attr("active_arms", arms)
 
         for bk in (
+            "dynamic_e",
             "base_test_allow_gripper_motion",
             "install_signal_handlers",
             "enable_runtime_kinematic_fuses",
@@ -235,6 +240,11 @@ class SafetyConfig(_DictMixin):
         ws_max = as_finite_vec(self.ws_max_m, 3, "ws_max_m")
         clr = as_finite_float(self.table_clearance_m, "table_clearance_m", min_val=0.0)
         set_attr("table_clearance_m", clr)
+        if self.T_base_from_table is not None:
+            table = validate_se3(self.T_base_from_table)
+            if table[2, 2] <= 0.:
+                raise ValueError("Table +Z must point up.")
+            set_attr("T_base_from_table", freeze_array(table))
 
         for k, hi in (("fingertip_table_margin_m", 0.05), ("min_bimanual_tip_sep_m", 0.25)):
             set_attr(k, bound_scalar(getattr(self, k), 0.0, hi, clip=False, name=k))
@@ -344,6 +354,19 @@ class SafetyConfig(_DictMixin):
         """在四连杆速度预算中保留 5% 余量，再与原单步开度保护取交集。"""
         rate = as_finite_float(hz, "hz", min_val=HARD_MIN_HZ, max_val=HARD_MAX_HZ)
         return min(self.max_gripper_step_01, .95 * AUTOLIFE_GRIPPER_MODEL_GAP_MPS / rate / span_m)
+
+    def clamp_gripper_step(
+        self, mapper: AutolifeGripperRangeMapper, current: float, target: float, *,
+        prev_cmd_01: float | None, hz: float | None, adaptive_substeps: bool,
+        allowed_bounds_01: tuple[float, float] | None = None,
+    ) -> GripperStepClampResult:
+        """反算手腕和发布前复核共用指令窗口、反馈与上拍指令约束。"""
+        limit = (self.gripper_substep_01(hz, mapper.span_m)
+                 if adaptive_substeps and hz is not None else self.max_gripper_step_01)
+        return mapper.clamp_step(
+            current, target, limit, prev_cmd_01=prev_cmd_01,
+            allowed_bounds_01=allowed_bounds_01, for_command=True,
+        )
 
     @property
     def inactive_arms(self) -> tuple[ArmSide, ...]:

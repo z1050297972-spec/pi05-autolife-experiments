@@ -27,7 +27,7 @@ from inference.robot.mock_camera import MockCameraRig  # 导入模拟相机类�
 from inference.robot.ood_gates import check_health_contract, check_initial_state, check_response_contract  # 导入健康契约、初态 OOD 与响应契约门禁
 from inference.robot.safety_adapter import SafetyAPI  # 导入安全层接口适配器类型
 from inference.robot.shm_camera import CameraFrameBundle, CameraRig, VirtualizingCameraRig  # 导入共享内存相机组协议与虚拟相机包装器
-from inference.robot.state_encoder import observation_to_state_vector  # 导入观测到模型状态向量的编码函数
+from inference.robot.state_encoder import CANONICAL_STATE_FORMATS, observation_to_state_vector
 from inference.robot.telemetry_logger import RolloutLogger, RolloutStats  # 导入 JSONL 会话与帧遥测记录器
 from policy_contract import (
     ACTION_20D_NAMES, ARM_OFFSETS, CANONICAL_TABLE_STATE_FORMAT, EXPECTED_ACTION_SEMANTICS,
@@ -137,6 +137,14 @@ class SyncInferenceClient:
             raise ValueError("RTC requires robot_safety")
         if config.adaptive_substeps and not resolved_api.is_real_safety:
             raise ValueError("Adaptive substeps require robot_safety")
+        self._dynamic_e = getattr(getattr(executor, "config", None), "dynamic_e", False)
+        if self._dynamic_e and (not resolved_api.is_real_safety or config.state_format not in CANONICAL_STATE_FORMATS):
+            raise ValueError("Dynamic E requires robot_safety and a canonical table state.")
+        self._geometry: dict[str, Any] = {}
+        if self._dynamic_e:
+            table = executor.config.T_base_from_table
+            if table is not None and not np.array_equal(table, config.T_base_from_table):
+                raise ValueError("Dynamic E requires identical table calibration for state and clearance.")
         _validate_executor_binding(config, executor, camera_rig)  # 构造期核对执行器模式、活动臂及后端/相机安全组合
 
         self.config = config  # 保存已校验的客户端配置
@@ -321,6 +329,7 @@ class SyncInferenceClient:
             "task": self.config.task,  # 自然语言任务指令文本
             "rtc_enabled": self.config.rtc_enabled,
             "adaptive_substeps": self.config.adaptive_substeps,
+            "dynamic_e": self._dynamic_e,
             "k_exec": self.config.k_exec,  # 每个动作块实际执行的步数
             "hz": self.config.hz,  # 动作执行目标控制频率（Hz）
             "active_arms": list(self.config.active_arms),  # 本次允许运动的活动臂列表
@@ -332,6 +341,12 @@ class SyncInferenceClient:
     def _capture(self, seq: int, *, end_wrists: dict | None = None) -> _Frame | None:
         started = time.perf_counter()
         try:
+            if self._dynamic_e and not self._geometry:
+                tools = self.executor.bind_dynamic_e_transforms()
+                self._geometry = dict(
+                    gripper_mapper=self.executor.gripper_mapper,
+                    T_robot_E_left=tools["left"], T_robot_E_right=tools["right"],
+                )
             obs = self.executor.read_observation(timeout_s=self.config.obs_timeout_s)
         except Exception as exc:
             self._fail_on_exception("read_observation_failed", exc, frame_seq=seq)
@@ -353,6 +368,7 @@ class SyncInferenceClient:
             capture_ms = (time.perf_counter() - t0) * 1000
             state = observation_to_state_vector(
                 obs, state_format=self.config.state_format, reference=self.config.gripper_reference,
+                dynamic_e=self._dynamic_e, **self._geometry,
                 T_base_from_table=self.config.T_base_from_table,
                 embodiment_config_path=self.config.embodiment_config_path,
             )
@@ -482,10 +498,18 @@ class SyncInferenceClient:
                     # 往返时延按控制拍数计，RTC 前缀与已消费的偏移只按原动作计。
                     lead = min(max(1, source_ticks[-1] - 1), max(1, math.ceil(rtt_ms * self.config.hz / 1000)))
                     boundaries = {tick: i for i, tick in enumerate(source_ticks)}
+                    anchor_openings = None
+                    if self._dynamic_e:
+                        mapper = self.executor.gripper_mapper
+                        anchor_openings = (
+                            mapper.gripper_01_to_opening_m(frame.anchor.left_gripper_01),
+                            mapper.gripper_01_to_opening_m(frame.anchor.right_gripper_01),
+                        )
                     end_wrists = apply_action_20d_to_autolife_wrists(
                         pose_to_se3(*frame.anchor.get_arm_pose("left")),
                         pose_to_se3(*frame.anchor.get_arm_pose("right")),
                         chunk_input.raw_chunk[count - 1], reference=self.config.gripper_reference,
+                        anchor_openings_m=anchor_openings, **self._geometry,
                     )
 
                     # 指令步长大于起点漂移容差时，最后一拍也可能使预取的锚点失效。

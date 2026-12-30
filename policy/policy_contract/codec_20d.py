@@ -9,11 +9,15 @@ import numpy as np
 
 from embodiment_specs import (
     ArmSide,
+    autolife_dynamic_e_transform,
     autolife_wrist_to_canonical,
     get_autolife_T_robot_from_e_star,
     validate_gripper_ref,
 )
 from gripper_mapping import (
+    AutolifeGripperRangeMapper,
+    DEFAULT_AUTOLIFE_GRIPPER_MAPPER,
+    DEFAULT_AUTOLIFE_MAX_OPEN_M,
     DEFAULT_PIKA_MAX_OPEN_M,
     opening_m_to_autolife_gripper_01,
     parse_gripper_m,
@@ -32,8 +36,10 @@ from relative_pose import (
 )
 from se3_math import (
     as_finite_int,
+    as_finite_vec,
     as_float_array,
     as_real_numeric_array,
+    as_strict_bool,
     make_se3,
     pose9d_col_major_to_se3,
     rot6d_col_major_to_rotmat,
@@ -331,16 +337,48 @@ def encode_autolife_state_20d(
     T_B_wl: Any, g_l_m: float, T_B_wr: Any, g_r_m: float, *,
     T_base_from_table: Any,
     reference: str = "pad_bbox_center",
+    dynamic_e: bool = False,
+    T_robot_E_left: Any | None = None,
+    T_robot_E_right: Any | None = None,
     clip_gripper: bool = False,
     max_open_m: float = DEFAULT_PIKA_MAX_OPEN_M,
 ) -> np.ndarray:
-    """从基座系双腕反馈和机器人端桌面标定得到桌面系 20D。"""
+    """从同一帧双腕与开度反馈得到桌面系 20D。动态 E 的位姿和标量使用同一开度。"""
     valid_ref = validate_gripper_ref(reference)
+    if as_strict_bool(dynamic_e, "dynamic_e"):
+        max_open_m = min(max_open_m, DEFAULT_AUTOLIFE_MAX_OPEN_M)
+        g_l_m, _ = parse_gripper_m(g_l_m, "g_l_m", max_open_m=max_open_m, clip=clip_gripper)
+        g_r_m, _ = parse_gripper_m(g_r_m, "g_r_m", max_open_m=max_open_m, clip=clip_gripper)
     return encode_table_state_20d(
-        autolife_wrist_to_canonical(T_B_wl, "left", reference=valid_ref), g_l_m,
-        autolife_wrist_to_canonical(T_B_wr, "right", reference=valid_ref), g_r_m,
+        autolife_wrist_to_canonical(
+            T_B_wl, "left", reference=valid_ref, T_robot_E=T_robot_E_left, opening_m=g_l_m if dynamic_e else None,
+        ), g_l_m,
+        autolife_wrist_to_canonical(
+            T_B_wr, "right", reference=valid_ref, T_robot_E=T_robot_E_right, opening_m=g_r_m if dynamic_e else None,
+        ), g_r_m,
         T_ref_from_table=T_base_from_table, clip_gripper=clip_gripper, max_open_m=max_open_m,
     )
+
+
+def _anchor_tools(
+    left: np.ndarray, right: np.ndarray, openings_m: tuple[float, float] | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    if openings_m is None:
+        return left, right
+    gaps = as_finite_vec(openings_m, 2, "anchor_openings_m")
+    return (
+        autolife_dynamic_e_transform(left, parse_gripper_m(gaps[0], max_open_m=DEFAULT_AUTOLIFE_MAX_OPEN_M)[0]),
+        autolife_dynamic_e_transform(right, parse_gripper_m(gaps[1], max_open_m=DEFAULT_AUTOLIFE_MAX_OPEN_M)[0]),
+    )
+
+
+def _command_opening(
+    gap: float, mapper: AutolifeGripperRangeMapper, dynamic: bool,
+) -> tuple[float, float]:
+    if not dynamic:
+        return gap, opening_m_to_autolife_gripper_01(gap, clip=True)
+    ratio = mapper.command_target_01(mapper.opening_m_to_01(gap, clip=True))
+    return mapper.gripper_01_to_opening_m(ratio), ratio
 
 
 def apply_action_20d_to_autolife_wrists(
@@ -351,10 +389,12 @@ def apply_action_20d_to_autolife_wrists(
     reference: str = "pad_bbox_center",
     T_robot_E_left: Any | None = None,
     T_robot_E_right: Any | None = None,
+    anchor_openings_m: tuple[float, float] | None = None,
+    gripper_mapper: AutolifeGripperRangeMapper = DEFAULT_AUTOLIFE_GRIPPER_MAPPER,
     clip_gripper: bool = True,
     max_open_m: float = DEFAULT_PIKA_MAX_OPEN_M,
 ) -> dict[ArmSide, dict[str, Any]]:
-    """单步还原 20D 模型输出动作至 AutoLife 310 双手腕与规范指尖目标位姿。"""
+    """传入双侧锚点反馈开度即使用动态 E。只投影指令窗口，逐拍变化率由安全执行器复核。"""
     T_re_l, T_re_r = _resolve_autolife_wrist_extrinsics(
         reference=reference,
         T_robot_E_left=T_robot_E_left,
@@ -363,17 +403,21 @@ def apply_action_20d_to_autolife_wrists(
     unpacked = unpack_bimanual_action_20d(action_20d, clip_gripper=clip_gripper, max_open_m=max_open_m)
     anchors: dict[ArmSide, Any] = {"left": T_B_robot_left_anchor, "right": T_B_robot_right_anchor}
     extrinsics: dict[ArmSide, np.ndarray] = {"left": T_re_l, "right": T_re_r}
+    left, right = _anchor_tools(T_re_l, T_re_r, anchor_openings_m)
+    anchor_tools = {"left": left, "right": right}
 
     result: dict[ArmSide, dict[str, Any]] = {}
     for side in ("left", "right"):
         dT, g_abs_m = unpacked[side]
-        step = apply_tool_delta_to_body(anchors[side], dT, extrinsics[side])
+        g_abs_m, g01 = _command_opening(g_abs_m, gripper_mapper, anchor_openings_m is not None)
+        target = None if anchor_openings_m is None else autolife_dynamic_e_transform(extrinsics[side], g_abs_m)
+        step = apply_tool_delta_to_body(anchors[side], dT, anchor_tools[side], target_transform=target)
         result[side] = {
             "T_B_robot_cmd": step["T_base_body_cmd"],
             "T_B_E_cmd": step["T_base_tool_cmd"],
             "delta_T_E": step["delta_T_tool"],
             "gripper_m": g_abs_m,
-            "gripper_01": opening_m_to_autolife_gripper_01(g_abs_m, f"{side}_gripper", clip=True),
+            "gripper_01": g01,
             "so3_metrics": step["so3_metrics"],
         }
     return result
@@ -388,6 +432,8 @@ def rollout_action_chunk_on_autolife(
     reference: str = "pad_bbox_center",
     T_robot_E_left: Any | None = None,
     T_robot_E_right: Any | None = None,
+    anchor_openings_m: tuple[float, float] | None = None,
+    gripper_mapper: AutolifeGripperRangeMapper = DEFAULT_AUTOLIFE_GRIPPER_MAPPER,
     clip_gripper: bool = True,
     max_open_m: float = DEFAULT_PIKA_MAX_OPEN_M,
 ) -> dict[ArmSide, dict[str, Any]]:
@@ -409,25 +455,32 @@ def rollout_action_chunk_on_autolife(
     grip_m_r: list[float] = []
     grip_01_l: list[float] = []
     grip_01_r: list[float] = []
+    left, right = _anchor_tools(T_re_l, T_re_r, anchor_openings_m)
+    targets = [] if anchor_openings_m is not None else None
 
     for row in arr:
         unpacked = unpack_bimanual_action_20d(row, clip_gripper=clip_gripper, max_open_m=max_open_m)
         dT_l, gl_m = unpacked["left"]
         dT_r, gr_m = unpacked["right"]
+        gl_m, gl = _command_opening(gl_m, gripper_mapper, targets is not None)
+        gr_m, gr = _command_opening(gr_m, gripper_mapper, targets is not None)
+        if targets is not None:
+            targets.append((autolife_dynamic_e_transform(T_re_l, gl_m), autolife_dynamic_e_transform(T_re_r, gr_m)))
         dT_l_seq.append(dT_l)
         dT_r_seq.append(dT_r)
         grip_m_l.append(gl_m)
         grip_m_r.append(gr_m)
-        grip_01_l.append(opening_m_to_autolife_gripper_01(gl_m, "left_gripper", clip=True))
-        grip_01_r.append(opening_m_to_autolife_gripper_01(gr_m, "right_gripper", clip=True))
+        grip_01_l.append(gl)
+        grip_01_r.append(gr)
 
     rollout = rollout_bimanual_tool_deltas(
         T_B_robot_left_start,
         T_B_robot_right_start,
         dT_l_seq,
         dT_r_seq,
-        T_body_from_tool_left=T_re_l,
-        T_body_from_tool_right=T_re_r,
+        T_body_from_tool_left=left,
+        T_body_from_tool_right=right,
+        target_transforms=targets,
         anchored=(representation == "chunk_anchored"),
     )
     return {

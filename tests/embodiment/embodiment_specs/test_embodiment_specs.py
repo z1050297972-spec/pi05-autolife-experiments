@@ -103,6 +103,31 @@ def test_types_validation_and_package_exports() -> None:
         assert hasattr(es, sym), f"Missing top-level export {sym}"
 
 
+def test_dynamic_e_matches_both_contact_models_and_preserves_closed_frames() -> None:
+    from robot_kinematics import ParallelGripperSpec, extract_parallel_gripper_translation_offsets
+
+    gaps = (0., 3.2, 6.4, 10., 22.5, 45., 52.5, 64.58, 73.214, 87., 87.5, 90.)
+    model = extract_parallel_gripper_translation_offsets(
+        ParallelGripperSpec(**es.make_autolife_gripper_geom_spec_kwargs()), curve_gaps_mm=gaps,
+    )
+    assert model["sha256_all_matched"]
+    for side, arm in model["arms"].items():
+        for reference in es.VALID_GRIPPER_REFS:
+            fixed = es.get_autolife_T_robot_from_e_star(side, reference=reference)
+            original = fixed.copy()
+            for row in arm["opening_curve"]:
+                dynamic = es.autolife_dynamic_e_transform(fixed, row["gap_m"])
+                expected = original.copy()
+                expected[0, 3] += row["x_retraction_from_closed_mm"] / 1000
+                np.testing.assert_allclose(dynamic, expected, atol=3e-6, rtol=0.)
+                np.testing.assert_array_equal(dynamic[:3, :3], original[:3, :3])
+            np.testing.assert_array_equal(es.autolife_dynamic_e_transform(fixed, 0.), original)
+            np.testing.assert_array_equal(fixed, original)
+    for bad in (-1e-3, .091, 64., False, np.nan, np.inf):
+        with pytest.raises(ValueError):
+            es.autolife_dynamic_e_transform(np.eye(4), bad)
+
+
 def test_readonly_arrays_and_exact_hardware_constants() -> None:
     readonly_arrays = (
         es.THREE_LOCATOR_BAKED_TRANS_M,

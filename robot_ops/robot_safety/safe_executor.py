@@ -82,15 +82,16 @@ class SafeMotionExecutor:
             raise ValueError("Gripper calibration knots mismatch between executor and backend.")
         gm = bgm if bgm is not None else resolve_autolife_gripper_mapper(gm_arg)
 
+        self._config = config
+        self._gripper_mapper: AutolifeGripperRangeMapper = gm
         adps = create_default_adapters()
         for sem, adp in (adapters or {}).items():
             self._validate_adapter(sem, adp)
             adps[sem] = adp
 
-        self._config = config
         self._confirm_fn = confirm_fn
-        self._gripper_mapper: AutolifeGripperRangeMapper = gm
         self._adapters = adps
+        self._dynamic_e_bound = False
         self._mono_fn = monotonic_ns_fn or time.monotonic_ns
         self._wall_fn = wall_ns_fn or time.time_ns
         self._sleep_fn = sleep_fn or time.sleep
@@ -120,14 +121,18 @@ class SafeMotionExecutor:
         self._guard_view = ReadOnlyGuardView(self._guard)
         self._backend_view = ReadOnlyBackendView(self._backend)
 
-    @staticmethod
-    def _validate_adapter(sem: Any, adp: Any) -> None:
+    def _validate_adapter(self, sem: Any, adp: Any) -> None:
         if (
             sem not in VALID_ACTION_SEMANTICS
             or not isinstance(adp, ActionAdapter)
             or getattr(adp, "semantics", None) != sem
         ):
             raise ValueError(f"Invalid adapter {adp!r} for semantics {sem!r}.")
+        if self._config.dynamic_e and sem == EXPECTED_ACTION_SEMANTICS:
+            if not isinstance(adp, CanonicalEStar20DAdapter):
+                raise ValueError("Dynamic E requires CanonicalEStar20DAdapter.")
+            if adp.gripper_mapper.knots_deg_m != self._gripper_mapper.knots_deg_m:
+                raise ValueError("Gripper calibration knots mismatch between executor and dynamic E adapter.")
 
     @classmethod
     def from_mock(
@@ -186,6 +191,25 @@ class SafeMotionExecutor:
         return self._config
 
     @property
+    def gripper_mapper(self) -> AutolifeGripperRangeMapper:
+        return self._gripper_mapper
+
+    def _canonical_tool_transforms(self) -> dict[ArmSide, np.ndarray]:
+        tools = self._collect_tip_transforms()
+        if tools is None or set(tools) != set(VALID_ARM_SIDES):
+            raise ValueError("Both calibrated tool transforms are required.")
+        return tools
+
+    def bind_dynamic_e_transforms(self) -> dict[ArmSide, np.ndarray]:
+        """首帧取样时固定本次会话外参，避免在途动作和 RTC 前缀跨标定执行。"""
+        with self._txn_lock:
+            if not self._config.dynamic_e:
+                raise ValueError("Dynamic E is disabled.")
+            tools = self._canonical_tool_transforms()
+            self._dynamic_e_bound = True
+            return tools
+
+    @property
     def gripper_command_bounds_m(self) -> tuple[float, float]:
         gm = self._gripper_mapper
         lo, hi = gm.command_bounds_01
@@ -220,8 +244,18 @@ class SafeMotionExecutor:
             self._backend.reset_buffers()
 
     def register_adapter(self, semantics: ActionSemantics, adapter: ActionAdapter) -> None:
-        self._validate_adapter(semantics, adapter)
-        self._adapters[semantics] = adapter
+        with self._txn_lock:
+            if self._dynamic_e_bound and semantics == EXPECTED_ACTION_SEMANTICS:
+                raise RuntimeError("Dynamic E calibration is already bound to the inference session.")
+            self._validate_adapter(semantics, adapter)
+            self._adapters[semantics] = adapter
+
+    def _action_adapter(self, semantics: ActionSemantics) -> ActionAdapter:
+        if self._config.dynamic_e and semantics != EXPECTED_ACTION_SEMANTICS:
+            raise ValueError(f"Dynamic E requires {EXPECTED_ACTION_SEMANTICS}.")
+        if semantics not in self._adapters:
+            raise ValueError(f"Unsupported action_semantics: {semantics!r}")
+        return self._adapters[semantics]
 
     def close(self) -> None:
         if self._closed:
@@ -319,6 +353,7 @@ class SafeMotionExecutor:
         test_rot_scale_deg: float | None,
         step_index: int,
         hz: float | None,
+        adaptive_substeps: bool,
     ) -> tuple[dict[ArmSide, tuple[np.ndarray, np.ndarray, float | None]], Any, Any, Any]:
         if sum(x is not None for x in (target_poses, delta_poses, raw_action)) != 1:
             raise ValueError("Specify exactly one of target_poses, delta_poses, or raw_action.")
@@ -337,9 +372,7 @@ class SafeMotionExecutor:
                     desired[s] = (cp + as_finite_vec(v0, 3, "delta_pos"), quat_mul_xyzw(v1, cq), g)
             return desired, None, None, None
 
-        if action_semantics not in self._adapters:
-            raise ValueError(f"Unsupported action_semantics: {action_semantics!r}")
-        adp = self._adapters[action_semantics]
+        adp = self._action_adapter(action_semantics)
         anc_ro = (obs if anchor_obs is None else anchor_obs).copy(read_only=True)
         cur_ro = obs.copy(read_only=True)
         diags = bubbles = sess_anc = None
@@ -351,6 +384,8 @@ class SafeMotionExecutor:
                 active_arms=self._config.active_arms,
                 config=self._config,
                 prev_cmd_poses=self._guard.get_last_cmd_poses(),
+                prev_cmd_grippers=self._guard.get_last_cmd_grippers(),
+                adaptive_substeps=adaptive_substeps,
                 hz=hz,
             )
             # 20D 表示标定开度。先确定可达目标，再由安全层检查变化率和上一拍指令。
@@ -389,14 +424,15 @@ class SafeMotionExecutor:
             }
         return {s: (p, q, g) for s, (p, q, g) in raw_des.items()}, diags, bubbles, sess_anc
 
-    def _collect_tip_transforms(self) -> dict[ArmSide, np.ndarray] | None:
+    def _collect_tip_transforms(self, *, pad_centers: bool = False) -> dict[ArmSide, np.ndarray] | None:
         canon_adp = self._adapters.get(EXPECTED_ACTION_SEMANTICS)  # type: ignore[arg-type]
         if not isinstance(canon_adp, CanonicalEStar20DAdapter):
             return None
         tips: dict[ArmSide, np.ndarray] = {}
         for side in VALID_ARM_SIDES:
             try:
-                tips[side] = canon_adp.get_T_robot_from_e_star(side)
+                tips[side] = (canon_adp.get_T_robot_from_pad_center(side) if pad_centers
+                              else canon_adp.get_T_robot_from_e_star(side))
             except NotImplementedError:
                 pass
         return tips or None
@@ -555,7 +591,7 @@ class SafeMotionExecutor:
                             True,
                         )
 
-        tip_transforms = self._collect_tip_transforms()
+        tip_transforms = self._collect_tip_transforms(pad_centers=cfg.dynamic_e)
 
         def _eval(ref_obs: RobotObservation) -> tuple[SafeStepResult, Any]:
             if step_data is not None:
@@ -574,6 +610,7 @@ class SafeMotionExecutor:
                 test_rot_scale_deg=test_rot_scale_deg,
                 step_index=step_index,
                 hz=hz,
+                adaptive_substeps=adaptive_substeps,
             )
             if step_data is not None:
                 step_data["diagnostics"] = diags
@@ -782,11 +819,8 @@ class SafeMotionExecutor:
         self, chunk: ActionChunkInput, *, k_exec: int, hz: float,
         prefix_end: np.ndarray | None = None,
     ) -> tuple[ActionChunkInput, tuple[int, ...]]:
-        tools = self._collect_tip_transforms()
-        if tools is None or set(tools) != set(VALID_ARM_SIDES):
-            raise ValueError("Adaptive substeps require both calibrated tool transforms.")
         return plan_substeps(chunk, k_exec=k_exec, hz=hz, config=self._config,
-                             tools=tools, mapper=self._gripper_mapper, prefix_end=prefix_end,
+                             tools=self._canonical_tool_transforms(), mapper=self._gripper_mapper, prefix_end=prefix_end,
                              last_grippers=self._guard.get_last_cmd_grippers())
 
     def execute_chunk(
@@ -869,9 +903,9 @@ class SafeMotionExecutor:
                     dtype=np.float64,
                     copy=True,
                 )
-                if raw_chunk.shape[0] < 1 or chunk_input.action_semantics not in self._adapters:
-                    raise ValueError("Empty raw_chunk or unsupported action_semantics.")
-                self._adapters[chunk_input.action_semantics].validate_action_schema(
+                if raw_chunk.shape[0] < 1:
+                    raise ValueError("Empty raw_chunk.")
+                self._action_adapter(chunk_input.action_semantics).validate_action_schema(
                     raw_chunk.shape[1],
                     active_arms=cfg.active_arms,
                     config=cfg,

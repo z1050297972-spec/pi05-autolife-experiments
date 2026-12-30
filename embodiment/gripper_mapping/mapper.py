@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from typing import Any, Literal
 
-from embodiment_specs import autolife_gripper_command_window
+from embodiment_specs import AUTOLIFE_GRIPPER_MAX_OPEN_M, autolife_gripper_command_window
 from gripper_mapping.config_loader import (
     DEFAULT_GRIPPER_CONFIG_PATH,
     AutolifeGripperConfig,
@@ -22,7 +22,7 @@ GripperProfile = Literal["pika", "autolife", "autolife_real", "autolife_model"]
 GRIPPER_PROFILES: tuple[GripperProfile, ...] = ("pika", "autolife", "autolife_real", "autolife_model")
 
 DEFAULT_PIKA_MAX_OPEN_M: float = 0.0967
-DEFAULT_AUTOLIFE_MAX_OPEN_M: float = 0.0900
+DEFAULT_AUTOLIFE_MAX_OPEN_M: float = AUTOLIFE_GRIPPER_MAX_OPEN_M
 DEFAULT_AUTOLIFE_CALIBRATION_KNOTS_DEG_M: tuple[tuple[float, float], ...] = (
     (0.0, 0.0900),
     (150.0, 0.0525),

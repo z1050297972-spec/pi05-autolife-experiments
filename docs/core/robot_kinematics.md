@@ -1,8 +1,14 @@
-# `robot_kinematics`（[`core/robot_kinematics/`](../../core/robot_kinematics/)）
+# 离线运动学与网格
 
-L0 工作站离线机器人通用运动学与几何网格算子包（100% 零具体机器人硬件身份、零硬编码连杆名或夹爪标定表；仅依赖标准库、`numpy`、`se3_math` 与 `rigid_body`，位于 `core/robot_kinematics/`，不随 AutoLife 310 机载同步）。
+[文档导航](../README.md) · [robot_kinematics 源码](../../core/robot_kinematics/) · [测试](../../tests/core/robot_kinematics/)
 
-> 具体机器人规格参数由上游调用方通过 [`embodiment_specs`](../embodiment/embodiment_specs.md)（如 `make_autolife_bimanual_ik_spec_kwargs`、`make_autolife_gripper_geom_spec_kwargs`）与 [`gripper_mapping`](../embodiment/gripper_mapping.md)（`DEFAULT_AUTOLIFE_MOTOR_TO_OPENING_CURVE`）注入。
+工作站通过 URDF 和二进制 STL 计算连杆姿态、视觉网格、双臂逆解和夹爪运动。本包不随 310 同步。机构规格由 [embodiment_specs](../embodiment/embodiment_specs.md) 提供，开度曲线来自 [gripper_mapping](../embodiment/gripper_mapping.md)。
+
+## 怎样判断逆解能否使用
+
+`Bimanual7DofArmIK.solve_ik(side, T_target, q_init)` 接收目标腕部位姿和 7 个关节角初值。返回 `(q, T_ach, pos_err_mm, rot_err_deg)`。关节角用弧度，求解容差 `tol_pos_m` 与 `tol_rot_rad` 分别用米和弧度，返回误差用毫米和度。
+
+达到迭代上限也会得到候选解。检查残差后，用 `T_ach` 核对实际可达的工具位姿、桌面净空和双臂间距。完整起手核验见[位姿准备](../robot_ops/robot_posture.md)。速度与控制器限制由[离线回放](../robot_ops/verification.md)另行检查。
 
 ## 模块划分
 
@@ -15,6 +21,8 @@ L0 工作站离线机器人通用运动学与几何网格算子包（100% 零具
 
 ## 验证
 
+下面先测通用算子，再用仓库模型对照控制器边界。离线运动学不提供受力、接触或物体抓取结果。
+
 ```bash
-bash scripts/run_tests.sh robot_kinematics
+bash scripts/run_tests.sh robot_kinematics tests/robot_ops/verification/test_controller_alignment.py
 ```

@@ -88,7 +88,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--rtc", dest="rtc_enabled", action=argparse.BooleanOptionalAction, default=False,
         help="Enable real-time chunking with an RTC server, both arms and --k-exec 2..50. "
-             "Supported in dry_run and closed_loop_safe only. Use --no-rtc for step_confirm.",
+             "Only dry_run and closed_loop_safe support RTC. Step confirmation stays synchronous.",
     )
     # 图像网络传输编码（原始 RGB 或 JPEG q90）
     p.add_argument("--image-encoding", choices=VALID_IMAGE_ENCODINGS, default="raw_rgb224", help="Image wire format: raw_rgb224 or jpeg_q90")
@@ -189,7 +189,12 @@ def parse_client_args(argv: list[str] | None = None) -> tuple[argparse.Namespace
         # 允许以 YAML 列表形式书写并转为 CSV 字符串的参数键
         csv_list_keys=frozenset({"active_arms", "ws_min_m", "ws_max_m"}),
     )  # 返回实际加载的配置文件路径（或 None）
-    args = parser.parse_args(raw_argv)
+    # 单步模式不继承配置中的 RTC 默认值，显式 --rtc 仍交给安全校验拒绝。
+    args = parser.parse_args(raw_argv, namespace=argparse.Namespace(rtc_enabled=None))
+    if args.rtc_enabled is None:
+        args.rtc_enabled = parser.get_default("rtc_enabled")
+        if args.mode == "step_confirm" and args.rtc_enabled is True:
+            args.rtc_enabled = False
     try:
         ClientConfig(save_frames=args.save_frames, video_fps=args.video_fps, session_id=args.session_id).validate_logging()
     except ValueError as exc:

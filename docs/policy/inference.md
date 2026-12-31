@@ -1,57 +1,34 @@
-# `inference`（[`policy/inference/`](../../policy/inference/)）
+# 工作站与 AutoLife 310 双端推理
 
-L2 工作站与 AutoLife 310 分块推理系统（工作站源码位于 `policy/inference/`，同步至 AutoLife 310 机载端映射为扁平目录 `<ROBOT_DIR>/inference/`）。推理超参数统一存放在仓库根目录 [`config/`](../../config/) 下（支持 `--config` 加载，CLI 显式参数优先）。
+[文档导航](../README.md) · [inference 源码](../../policy/inference/) · [RTC](../../policy/inference/RTC.md) · [复盘工具](../../robot_ops/verification/rollout_debug/README.md)
 
-机载子集（`__init__.py`、`configs/`、`shared/`、`robot/`）零 `torch` / `lerobot` / `aiohttp` / `pickle` / `robot_kinematics` / `spatial_calibration` / `robot_posture` / `data_pipeline` / `train` 依赖，仅复用机载包 `se3_math`、`rigid_body`、`relative_pose`、`embodiment_specs`、`device_connect`、`virtual_camera`、`gripper_mapping`、`policy_contract` 与 `robot_safety`（`yaml` 与 `cv2` 仅在 I/O 边界函数内延迟导入）。
+工作站服务读取微调权重，经 C2 二进制 HTTP 接口接收相机与状态，返回块锚定动作。310 读取本机标定和当次观测，按[安全执行逻辑](../robot_ops/robot_safety.md)规划、检查和发布。首次上机请从[完整流程](#真机实时推理完整操作流程)逐级验证。
 
-## 目录结构
+## 入口与默认值
 
-```text
-config/
-├── workstation_pi05.yaml           # 本地工作站 GPU 推理超参（不随 310 同步）
-└── robot_autolife_umi_ego.yaml     # AutoLife 310 滚动控制、首帧状态检查与安全围栏超参
+在工作站仓库根目录执行。下面三条只读命令不连接机器人。查看向导生成的实际命令时，另运行 `python scripts/cli.py rollout`，按 `g` 预览、`0` 退出。
 
-policy/inference/                   # AutoLife 310 机载同步后为扁平目录 inference/
-├── configs/
-│   └── loader.py                   # 严格键名校验配置加载器（yaml 延迟导入）
-├── shared/                         # 双端共享二进制通信协议 C2（零 ML / 零 pickle）
-│   ├── frame_header.py             # C2 魔数、版本、相机/鉴权常量、ProtocolError 与二进制头读写
-│   ├── log_writer.py               # 机载与工作站共用的有界后台写入器
-│   ├── request_codec.py            # InferRequest 与请求帧编解码
-│   ├── response_codec.py           # InferResponse、HealthResponse 与响应编解码
-│   └── protocol.py                 # 统一门面导出全部 C2 协议符号
-├── workstation/                    # 本地 RTX 3090 工作站服务端（依赖 torch/lerobot/aiohttp/train/policy_contract）
-│   ├── checkpoint_validator.py     # 基座快照、相机特征映射、统计量提取与 20D 部署契约校验
-│   ├── mock_engine.py              # EngineOutput、InferenceEngine 协议与纯 CPU MockPI05Engine
-│   ├── pi05_engine.py              # PI05InferenceEngine（strict=True 权重加载与 GPU 推理）
-│   ├── model_log.py                # 工作站解码输入和策略张量落盘
-│   ├── rollout_report.py           # 归档核对、视频转码与离线复盘页生成
-│   ├── http_app.py                 # InferenceServerApp（aiohttp 鉴权、单卡互斥锁与 429 背压）
-│   └── server.py                   # 工作站 CLI 入口
-├── robot/                          # AutoLife 310 机载客户端（标准库 HTTP + numpy；cv2 延迟导入）
-│   ├── client_config.py            # ClientConfig / SessionSummary 与构造期边界校验
-│   ├── camera_image.py             # 等比 letterbox 预处理与时间戳新鲜度/偏差计算
-│   ├── shm_camera.py               # AutoLifeCameraRig / VirtualizingCameraRig 相机采集与虚拟相机重映射
-│   ├── mock_camera.py              # MockCameraRig（确定性合成图与本地目录回放）
-│   ├── state_encoder.py            # RobotObservation → 20D 状态编码（组装 policy_contract + embodiment_specs + gripper_mapping）
-│   ├── ood_gates.py                # /health 契约、初始状态 OOD 与响应动作契约门禁
-│   ├── heartbeat.py                # 后台 Wi-Fi /health 心跳看门狗
-│   ├── safety_fallback.py          # 内存 dry-run 降级桩（永不驱真机）
-│   ├── safety_adapter.py           # 对接 robot_safety SafeMotionExecutor 与标定适配器注册
-│   ├── http_transport.py           # 标准库 HTTP C2 客户端传输封装
-│   ├── rollout_loop.py             # 信号安装/恢复与 SyncInferenceClient 20 Hz 主循环
-│   ├── telemetry_logger.py         # 分阶段 JSONL、输入预览和原图
-│   ├── video_recorder.py           # 独立三路共享内存录像进程
-│   └── client.py                   # 机载客户端 CLI 入口
-├── interactive_cli.py              # 工作站离线双端配置对账、C2 协议压测与在线 /health 探测交互终端
-└── rollouts/                       # 工作站软链至 ../../artifacts/rollouts；机载扁平 inference/rollouts/ 由 sync_to_310.sh 保护
+```bash
+python scripts/cli.py inference --inspect-configs
+python scripts/cli.py inference --self-check
+bash scripts/launch_real_rollout.sh --help
 ```
+
+| 入口 | 实际读取与覆盖的参数 |
+| --- | --- |
+| `python scripts/cli.py rollout` | 进入[交互向导](../../policy/inference/interactive_cli.py)。优先读 `PI05_CHECKPOINT`，其次按目录修改时间查找含 `model.safetensors` 的 `artifacts/train/*/checkpoints/*/pretrained_model`。回退路径可能不存在，启动前按 `c` 核对 |
+| `python scripts/cli.py server` | 在当前终端直接调用[启动脚本](../../scripts/launch_real_rollout.sh)的 `server` 子命令。默认 `0.0.0.0:18080`、`cuda:1`。使用 `--checkpoint` 或 `PI05_CHECKPOINT` 指定实际的模型目录 |
+| 脚本 `dry`、`step`、`run` | 通过 SSH 启动 310。默认访问 `10.1.179.3:18080`，使用 `jpeg_q90`。`--workstation-ip` 指定 310 能访问的工作站地址，`--robot-host` 指定 SSH 目标 |
+| 直接运行 Python 并加载两端 YAML | [工作站配置](../../config/workstation_pi05.yaml)为 `127.0.0.1:8080`、`cuda:0`、`bfloat16`、10 次去噪。[机载配置](../../config/robot_autolife_umi_ego.yaml)为 `http://127.0.0.1:8080`、`raw_rgb224`、`dry_run`、40 块、`k_exec=8`、10 Hz |
+| 未加载 YAML 的 Python 客户端 | `--rtc`、`--dynamic-e`、`--adaptive-substeps` 和 `--virtual-camera` 均需显式启用。此方式也没有加载工位的安全阈值，上机前应使用受管配置 |
+
+脚本传给 Python 的显式参数优先于 YAML。脚本的工作站检查点默认是 `artifacts/train/bottle_transfer_1227_72_pi05/checkpoints/008000/pretrained_model`，权重未随仓库发布。更换模型后，核对部署元数据、处理器统计和任务文本。工作站和 310 分别使用 `LOCAL_PYTHON` 与 `ROBOT_PYTHON`，这两个变量指向各自机器上的解释器。
 
 ## 机器人桌面标定
 
 使用与采集端相同的桌沿原点 O 和正方向。机器人端需要的是桌面在 `Link_Zero_Point` 下的位姿。一个映射点可以对齐位置，单点无法确定三个轴。两手各自核对指尖中心的位置、姿态和开度，保持任务物体与桌面原点的布置一致。
 
-将实测结果存成机器人本机的 JSON 或 YAML，并用 `--table-calibration` 或 `rollout.table_calibration` 传入。下面是字段模板。请把占位符替换为以米为单位的数字。三点都在机器人基座系中测量，分别为原点、从原点向桌内的点、从原点向左的点。
+其他工位可将实测结果存成机器人本机的 JSON 或 YAML，并用 `--table-calibration` 或 `rollout.table_calibration` 传入。下面是 YAML 字段模板。若使用 `.json` 扩展名，请按标准 JSON 格式保存。请把占位符替换为以米为单位的数字。三点都在机器人基座系中测量，分别为原点、从原点向桌内的点、从原点向左的点。
 
 ```yaml
 schema: autolife_table_v1
@@ -65,7 +42,23 @@ y_point_m: [Yx, Yy, Yz]
 
 也可用一个 4×4 的 `T_base_from_table` 代替三行点坐标。前三列为桌面三个单位轴在基座系中的方向，末列为原点和齐次分量。两种写法互斥。文件缺失、点位共线、法向朝下或误传 Pika 的 `T_world_from_table` 时拒绝启动。`table_height_m` 只服务安全围栏。移动机器人底座、桌子或改变桌面原点后需复核标定。
 
+**默认工位文件**为 [table_calib/autolife_table.json](../../table_calib/autolife_table.json)。这是 2026 年 12 月 29 日测量的 `autolife-robot-310` 单一固定头摄视角标定。文件记录 `status=PASS` 和 `motion_authorized=false`。位置与朝向仍须现场交叉核验，尤其要检查底座、桌沿和头摄安装是否改变。
+
+目标为 `ubuntu@10.1.244.50` 时，[同步脚本](../../scripts/sync_to_310.sh)将它作为必需文件，复制到部署根目录的同名路径。`--local-dest` 和 `--dry-run` 同样检查源文件。默认向导自动为 `dry`、`step` 和 `run` 指定该路径。若要用这份标定做录制轨迹回放，显式指定[配套起手快照](../../assets/autolife_310/rollout_init_pose_new.json)，详见[回放示例](../../robot_ops/verification/trajectory_replay/README.md#用仓库标定核对起手)。
+
+向其他主机同步时，脚本不传这份标定。请在目标机准备自己的标定并指定路径。向导可从 `ROBOT_TABLE` 读取，换主机后重新检查第 6 项。使用 Bash 脚本直接启动时，需显式传 `--table-calibration "$ROBOT_TABLE"`，或在机载配置设置 `rollout.table_calibration`。脚本本身初始化该变量为空，单独导出环境变量不会自动传给客户端。
+
 训练和部署元数据的 `table_fingerprint` 记录 Pika 标定来源。运行时保持机器人标定不变，按每次双腕反馈重新计算两手桌面状态。保留原有的初始状态分布检查，程序不会移动双臂去套用某段示范的第一帧。
+
+## 动态指间 E
+
+标准 310 配置的 `rollout.dynamic_e` 默认为 `true`，干跑、单步和闭环共用此设置。全闭时的固定外参 E* 是计算基准。客户端用实际开度计算观测中的指间中心，用限幅后的目标开度换算腕部指令，并检查指尖净空。`adaptive_substeps` 单独控制子步细分。
+
+启动时核对适配器日志中的 `dynamic_e=True`，或检查 `session.jsonl` 首行的 `dynamic_e`。直接运行客户端且不加载配置时，需显式传 `--dynamic-e`。复现实验的固定 E 模式可在启动脚本末尾加 `-- --no-dynamic-e`。
+
+## 实时分块推理
+
+标准配置默认在 `dry` 和 `run` 开启 [RTC](../../policy/inference/RTC.md)，`step` 保持同步逐拍确认。用 `health` 查看服务端 `rtc_enabled`。第一块没有引导前缀，后续块通过 `rtc_applied=True` 和正的 `rtc_offset` 确认实际使用。客户端可传 `--no-rtc` 临时关闭。
 
 ## 双臂自适应细分
 
@@ -79,135 +72,85 @@ y_point_m: [Yx, Yy, Yz]
 
 ## 真机实时推理完整操作流程
 
-真机实时推理采用**双机协同架构**：工作站 RTX 3090 负责运行 `server.py` 做 GPU 推理，AutoLife 310 工控机运行零 ML 依赖的 `inference/robot/client.py`，通过 C2 二进制 HTTP 协议循环拍照、编码 20D 桌面系状态、获取 50 步动作块，并交由 `robot_safety` 四重围栏与三道熔断以 10–20 Hz 滚动控制真机。
+### 1. 核对设备和文件
 
-### 1. 上机前必检清单（缺一不可）
+- 用[位姿准备工具](../robot_ops/robot_posture.md)检查起手可达性，再现场确认真实腕位、开度、桌高、净空和控制权。退出其他控制任务。有人看守实体急停，人员离开工作空间。
+- 310 需运行原厂 ROS 2 控制节点，双腕和关节反馈、三路共享内存相机均可用。工作站能以 SSH 密钥登录 310。参考[设备连接检查](../embodiment/device_connect.md)。
+- 将 `CHECKPOINT` 设为本机实际的 `pretrained_model` 或配套 EMA 模型目录，检查 `config.json`、`model.safetensors`、`autolife_deploy_meta.json` 与预处理、后处理统计。机载 `rollout.task` 应与训练数据的任务文本一致。
+- 使用前一节的实测桌面文件。改动机器人、桌子、工位原点或相机安装后重新核验。`rollout.table_calibration` 随仓库提供的值为空。
 
-1. **网络与免密 SSH**：工作站可免密 SSH 登录 310（默认 `ubuntu@10.1.244.50`），且 310 可访问工作站推理端口（同 Wi-Fi 直连或 SSH `-R` 反向隧道）。可用 `python scripts/cli.py device_connect` 做三步连通预检。
-2. **310 机载底层就绪**：AutoLife 310 已启动原厂 ROS 2 控制节点（发布 `/topic_arm_current_robot_eef_pose_0_310` 与关节状态）及三路共享内存（SHM）RGB 相机；机器人处于安全起手姿态、桌面与周边人员清空、有人看守急停。
-3. **310 本机桌面标定文件就位**：已按上文「机器人桌面标定」测好 `autolife_table_v1`（保存在 310 本机路径，记为 `ROBOT_TABLE`）。当前 [`config/robot_autolife_umi_ego.yaml`](../../config/robot_autolife_umi_ego.yaml) 默认 `rollout.table_calibration: null`，未提供或误传 Pika 端 `table.json` 时客户端将拒绝启动。
-4. **微调权重与任务指令对齐**：
-   - 工作站待加载的检查点目录（如 `.../checkpoints/003000/pretrained_model`）内必须包含 `model.safetensors`、`autolife_deploy_meta.json` 与归一化统计量；
-   - [`config/robot_autolife_umi_ego.yaml`](../../config/robot_autolife_umi_ego.yaml) 中的 `rollout.task` 必须与训练集 `meta/tasks.parquet` 中的英文任务指令逐字一致（或通过 `--task` 显式覆盖）。
-5. **机载代码已同步**：工作站改过代码或 `config/` 后，先同步最小运行时到 310。
+### 2. 选用向导或命令行
 
-### 2. 方式零（最简）：直接用交互式 CLI 向导启动
+**向导**。工作站开两个终端，都运行 `python scripts/cli.py rollout`，按 `c` 核对参数，再按 `g` 检查命令。两个终端的修改各自生效。终端 2 选 `1` 同步，终端 1 选 `2` 保持服务运行。终端 2 可用 `p` 检查权重、服务和可选 SSH 预检，然后分别选 `3` 干跑、`4` 单步、`5` 闭环。每一级通过后再进入下一级。
 
-无需手背参数名，直接打开两个终端进入同一个真机实时推理向导（底层自动调用 `scripts/launch_real_rollout.sh`，保留按键确认与 `Ctrl-C` 实时急停）：
+**命令行**。下文按默认 310 和可信局域网直连举例。`WS_IP` 请换为 310 可达的工作站地址。启动器用 `PI05_INFER_TOKEN` 或复用本机 `~/.config/pi05_rollout/token`，首次需要时生成令牌。两终端应使用同一令牌来源。客户端启动时脚本通过 SSH 写入 310 的 `.session_token`，加载 ROS 2 环境并切换到部署目录。不要把令牌写入命令记录或提交到仓库。
 
-```bash
-# 终端 1 与终端 2 都运行下面这条命令（也可从 python scripts/cli.py -> 3 policy -> 3 双端推理与真机启动 -> 7 进入）
-/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py rollout
-```
-
-- 先按 `c` 核对/修改微调权重路径、`310` 本机桌面标定文件路径、显卡和工作站 IP；可按 `p` 做上机前一键体检；
-- **终端 1** 选 `2`：在当前终端常驻启动工作站 GPU 推理服务端；
-- **终端 2** 依次选 `1`（同步代码）→ `3`（`dry` 干跑不动真机）→ `4`（`step` 单步回车确认）→ `5`（`run` 闭环安全控制，随时 `Ctrl-C` 急停）。
-
-### 3. 方式一：命令行一键脚本启动（[`scripts/launch_real_rollout.sh`](../../scripts/launch_real_rollout.sh)）
-
-脚本会自动复用 `~/.config/pi05_rollout/token` 生成/同步 Bearer Token（以 `umask 077` 写入 310 端 `.session_token`）、自动检查 `/health`，并在 310 端自动 `source` ROS 2 与 CycloneDDS（`RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, `ROS_DOMAIN_ID=0`, `ROBOT_ID=310`）环境。
-
-#### 第 0 步：同步机载最小运行时到 AutoLife 310
+确认工位与文件匹配后，在工作站预览清单，确认部署目录和退役路径后再同步。两条都会连接设备。仅需离线验证时使用[本地打包](../README.md#机载部署边界)。
 
 ```bash
-bash scripts/sync_to_310.sh --dry-run   # 先核对白名单文件清单
+bash scripts/sync_to_310.sh --dry-run
 bash scripts/launch_real_rollout.sh sync
 ```
 
-#### 第 1 步（终端 1，工作站）：启动 GPU 推理服务
+终端 1 启动服务，按实际显卡和权重修改参数。也可使用 `bash scripts/launch_real_rollout.sh server` 加相同参数。
 
 ```bash
-# 按实际权重路径、显卡、工作站端口启动（默认监听 0.0.0.0:18080，默认 cuda:1）
-bash scripts/launch_real_rollout.sh server \
-  --checkpoint /path/to/finetuned_pi05/pretrained_model \
-  --device cuda:0 \
-  --port 18080
+python scripts/cli.py server --checkpoint "$CHECKPOINT" --device cuda:0 --port 18080
 ```
 
-> 可另开终端执行 `bash scripts/launch_real_rollout.sh health --port 18080` 确认返回 `[SERVER OK] status=ok ready=True` 且 `state_format` / `checkpoint` 符合预期。
+若使用 SSH 反向隧道，在工作站另一个终端保持 `ssh -N -R 18080:127.0.0.1:18080 ubuntu@10.1.244.50` 运行，服务端增加 `--host 127.0.0.1`，下文 `WS_IP` 改为 `127.0.0.1`。向导对应的环境变量是 `PI05_HOST` 和 `WORKSTATION_IP`。所有端口需一致。
 
-#### 第 2 步（终端 2，工作站遥控 310）：按 Level 0 → 1 → 2 渐进上机
-
-下面 `$ROBOT_TABLE` 填写 **AutoLife 310 机器本机上的标定文件路径**（如 `/home/ubuntu/table_calib/autolife_table.yaml`）；如工作站 IP 与脚本默认 `10.1.179.3` 不同，需显式传入 `--workstation-ip <工作站IP>`：
+### 3. 在终端 2 验证服务和干跑
 
 ```bash
-ROBOT_TABLE="/home/ubuntu/table_calib/autolife_table.yaml"
 WS_IP="10.1.179.3"
+ROBOT_TABLE="table_calib/autolife_table.json"
+bash scripts/launch_real_rollout.sh health --port 18080
+```
 
-# Level 0 (dry): 只拍照推理并校验 OOD/契约/日志，绝对不驱动真机（默认 1 个 chunk）
+核对 `status=ok`、`ready=True`、`rtc_enabled`、`device`、`state_format` 和 `ckpt`。`health` 从工作站访问本机回环地址，310 到工作站的连通性需要用 `dry` 检查。
+
+```bash
 bash scripts/launch_real_rollout.sh dry \
-  --workstation-ip "$WS_IP" --port 18080 \
-  --table-calibration "$ROBOT_TABLE"
-
-# Level 1 (step): 单步人工确认模式（默认 3 步、0.5 Hz，每步确认后才动真机）
-bash scripts/launch_real_rollout.sh step \
-  --workstation-ip "$WS_IP" --port 18080 \
-  --table-calibration "$ROBOT_TABLE"
-
-# Level 2 (run): 闭环安全实时推理（默认 40 个 chunk、每块执行 8 步、10 Hz；随时 Ctrl-C 急停）
-bash scripts/launch_real_rollout.sh run \
-  --workstation-ip "$WS_IP" --port 18080 \
-  --table-calibration "$ROBOT_TABLE"
+  --workstation-ip "$WS_IP" --port 18080 --table-calibration "$ROBOT_TABLE"
 ```
 
-常见变体参数：
-- **持续闭环直到手动 Ctrl-C**：在 `run` 后加 `--steps 0`。
-- **调整闭环速度与重规划频率**：如 `--k-exec 8 --hz 10.0`（跑稳后可渐进提到 `--hz 15.0`）。
-- **透传额外参数给 `client.py`**：放在 `--` 之后，例如旧版非虚拟相机权重加 `-- --no-virtual-camera`，覆盖任务提示词加 `-- --task "<英文指令>"`。
-- **上机前顺带自动同步一次代码**：在 `dry` / `step` / `run` 后加 `--sync`。
+`dry` 会读取真机观测，不发布运动。标准脚本运行 2 块，显式 `--no-rtc` 时运行 1 块。检查首帧分布、三路图像、`dynamic_e` 与 `rtc_applied`。在[会话归档](#会话归档)中确认发布计数为 0。第二块是否使用引导取决于预取是否成功。
 
-### 4. 方式二：手动双终端启动（含 SSH 反向隧道方案）
+### 4. 分开执行单步确认和实机闭环
 
-如果工作站与 310 不方便直接开放局域网端口，可在工作站建立反向隧道（`ssh -N -R 8080:127.0.0.1:8080 ubuntu@10.1.244.50`），服务端与客户端均使用 `127.0.0.1:8080`；同 Wi-Fi 直连则把服务端 `--host` 改为 `0.0.0.0`、客户端 `--server-url` 改为 `http://<工作站IP>:8080`。
+**以下操作可驱动真机。** 仅在完成干跑并现场检查环境后进行。`step` 默认 3 个动作块、0.5 Hz。每个块可能包含多个原始目标，每个目标还可能展开为多个控制拍。示例先限制为 1 个块。
 
 ```bash
-# 终端 1（工作站）
-export PI05_INFER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
-echo "Token: $PI05_INFER_TOKEN"
-HF_HUB_OFFLINE=1 /home/shawn/miniconda3/envs/lerobot/bin/python \
-  policy/inference/workstation/server.py \
-  --config config/workstation_pi05.yaml \
-  --host 0.0.0.0 --port 8080 \
-  --checkpoint /path/to/finetuned_pi05/pretrained_model
+bash scripts/launch_real_rollout.sh step --steps 1 \
+  --workstation-ip "$WS_IP" --port 18080 --table-calibration "$ROBOT_TABLE"
 ```
+
+`step_confirm` 关闭 RTC，显式传 `--rtc` 会被拒绝。提示出现时，**回车或 `y` 允许当前拍**，`n` 拒绝，`q` 或 `e` 请求软件急停。批准后执行器再次检查反馈。脚本为人工确认设置 `anchor_max_age_s=60` 和 `heartbeat_interval_s=0`，只在此模式使用。脚本的 `step` 分支从 YAML 读取 `k_exec`，不会转发脚本层的 `--k-exec`。
+
+现场确认动作方向、跟踪、夹爪、停发与保护均符合预期后，再运行闭环。`run` 默认 40 块、`k_exec=8`、10 Hz，启动前需人工确认。下例只请求 1 块。
 
 ```bash
-# 终端 2（SSH 登录到 AutoLife 310 后，在 /home/ubuntu/code/pi05_rollout 扁平目录下运行）
-export PI05_INFER_TOKEN="<与工作站相同的 Token>"
-export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_DOMAIN_ID=0 ROBOT_ID=310
-# 依次将 --mode 从 dry_run 切到 step_confirm，最后切到 closed_loop_safe
-/home/ubuntu/miniconda3/envs/robot_env/bin/python inference/robot/client.py \
-  --config config/robot_autolife_umi_ego.yaml \
-  --server-url http://<工作站IP>:8080 \
-  --table-calibration /home/ubuntu/table_calib/autolife_table.yaml \
-  --real-robot --mode dry_run --steps 1
+bash scripts/launch_real_rollout.sh run --steps 1 \
+  --workstation-ip "$WS_IP" --port 18080 --table-calibration "$ROBOT_TABLE"
 ```
 
-### 5. 关键实时控制超参说明
+`Ctrl-C` 请求客户端停止后续发布。原厂控制器可能仍在完成已接收的动作，遇到危险立即使用实体急停。客户端不会自动复位。`--steps` 计块，非正值代表持续运行。`--task`、`--no-virtual-camera`、`--no-adaptive-substeps` 等 Python 专用选项放在脚本参数的 `--` 之后。
 
-| 参数 | 配置位置 | 默认值 | 含义与调优建议 |
-| :--- | :--- | :--- | :--- |
-| `num_inference_steps` | `workstation_pi05.yaml` | `10` | Flow Matching 去噪步数（RTX 3090 约 100–150 ms）；追求更低延迟可试 `6–8` |
-| `k_exec` | `robot_autolife_umi_ego.yaml` | `8` | 每个 50 步动作块执行几步后重新拍照推理；交接精细段用 `6–8`，更连贯可用 `10–12` |
-| `hz` | `robot_autolife_umi_ego.yaml` | `10.0` | 控制下发频率（相对 30 Hz 示教为 1/3 安全倍速）；稳定后可渐进提到 `15.0–20.0` |
-| `post_chunk_settle_s` | `robot_autolife_umi_ego.yaml` | `0.45` | `closed_loop_safe` 每块结束后等底层伺服停稳的时间（秒），消除 ~350 ms 滞后导致的跨块回扯 |
-| `image_encoding` | YAML / `launch_real_rollout.sh` | YAML `raw_rgb224` / 脚本 `jpeg_q90` | 局域网带宽充足用 `raw_rgb224`（无损 ~452 KB）；Wi-Fi 抖动时用 `jpeg_q90`（<60 KB） |
-| `virtual_camera` | `robot_autolife_umi_ego.yaml` | `true` | 基于虚拟相机训练的权重保持 `true`；旧非虚拟相机权重用 `--no-virtual-camera` 关闭 |
+## 拒绝启动或中途停机
 
-### 6. 急停、常见拦截排查与日志复盘
+| 现象 | 先检查 |
+| --- | --- |
+| 找不到模型或桌面文件 | 模型路径在工作站，桌面文件路径在 310。相对路径以机载部署目录为起点。确认默认主机标定已同步，其他主机使用自己的路径 |
+| 首帧状态越界 | 标准 `strict_init_state=true`。核对标定方向、起手、开度和模型统计。`init_state_ood_limit=1.15` 是归一化阈值 |
+| 三路图像过期或不同步 | 机载标准配置允许最大帧龄 250 ms、三路时间差 100 ms。核对相机生产者和共享内存 |
+| 服务不可用、心跳超时或 HTTP 429 | 分开检查本机健康接口、310 到工作站的路径、令牌和 GPU 占用。429 表示并发推理受限 |
+| RTC 不可用或前缀被丢弃 | 核对两端配置、模型契约、`rtc_discard` 和重叠段限幅。只运行首块无法验证前缀 |
+| 跟踪停滞或净空检查失败 | 停止试验，核对控制器状态、障碍物和实际位姿。对照[安全报告](../robot_ops/robot_safety.md)和逐拍记录定位原因 |
 
-- **随时紧急停止**：在客户端终端按 `Ctrl-C`（或发送 `SIGTERM`），`robot_safety` 会立即锁存急停并停止继续下发动作。
-- **常见拒绝启动 / 中途停机原因**：
-  - *缺桌面标定或标定格式错*：确认 `--table-calibration` 指向 **310 本机**的 `autolife_table_v1`（非 Pika `pika_table_v1`），且三点不共线、桌面法向朝上。
-  - *首帧状态 OOD 拦截*：`strict_init_state: true` 时若初始手姿偏离训练分位数超过 `init_state_ood_limit: 1.15` 会拒绝启动；先核对机器人相对桌面的起手摆放姿态。
-  - *相机帧超龄 / 不同步*：检查 310 端 SHM 相机节点是否正常运行（要求帧龄 ≤ `250 ms`、三路时间差 ≤ `100 ms`）。
-  - *`/health` 心跳超时或 `429`*：排查 Wi-Fi 波动、工作站 GPU 是否被其他进程占满，或将 `--image-encoding` 切换为 `jpeg_q90`。
-  - *追踪卡滞熔断（Tracking Stall）*：检查机械臂是否碰限位/外物阻挡，或原厂底层控制模式是否使能。
+## 会话归档
 
-### 7. 获取一次 rollout 的完整记录
-
-更新机载代码后，用新版工作站服务和标准配置运行上面的 `dry`、`step` 或 `run`。启动行打印 `session=<会话ID>`。退出后，启动脚本从 310 取回本次记录，在工作站生成 **`artifacts/rollouts/<会话ID>/index.html`**。打开页面，拖动采集帧滑块即可对照三路录像、原图和工作站实际解码的模型输入图。页面会列出缺失记录，点击“模型 NPZ”可取出该次张量。
+用同版工作站服务与机载代码运行上面的 `dry`、`step` 或 `run`。启动行打印 `session=<会话ID>`。退出后，启动脚本从 310 取回本次记录，在工作站生成 **`artifacts/rollouts/<会话ID>/index.html`**。打开页面，拖动采集帧滑块即可对照三路录像、原图和工作站实际解码的模型输入图。页面会列出缺失记录，点击“模型 NPZ”可取出该次张量。若有可用采集帧，还会生成[逐模块复盘](../../robot_ops/verification/rollout_debug/README.md)，可从首页进入逐拍查询、调试长图或逐轮坐标。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -218,9 +161,12 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_DOMAIN_ID=0 ROBOT_ID=310
 | `model/step_000001.npz` | 预处理器返回的 batch、RTC 参数、反归一化前的策略输出、最终动作块 |
 | `videos/{head,left_wrist,right_wrist}.mp4` | 工作站用 PyAV 离线生成的三路 H.264 录像，按机载采样时间播放 |
 | `videos/*.mjpg`、`videos/timeline.jsonl` | 310 原始录像流、每次采样的单调时钟、各相机生产者时间戳、偏移、长度及错误 |
-| `index.json` | 每次拍照对应的模型文件、录像秒数、执行与发布计数、缺失文件清单 |
+| `index.json` | 每次拍照对应的模型文件、录像秒数、执行与发布计数、缺失清单、`issues` 和可用的 `module_io.files` |
+| `module-io/` | 逐拍查询页、逐轮 CSV、JSONL、标定摘要、调试长图和数据包。包含工位及运行数据，按私有资料保管 |
 
 **按 `request_id` 或同一会话的 `frame_seq` 对齐**。RTC 会在上一块控制期间预取下一块，事件可能交错。`capture` 给出 `anchor_obs` 和完整 `state_f32`。`request` 或 `rtc_request` 表示尝试发起推理，即使超时也可查到帧号和 RTC 前缀。`prediction.chunk` 包含服务器返回的所有行。`rtc_offset` 表示已经消耗的原始行数，`plan.execution_chunk` 是交给安全层的控制序列，`source_ticks` 给出各原始目标对应的累计控制拍数。`control` 按 `step_index` 记录安全判定所用观测、映射目标、耦合限幅诊断、实际发布标志和载荷。影子模式用模拟反馈，实机发布成功也不能证明机械臂到位。`step.safety_report` 汇总该块。被丢弃的预取和失败请求可能没有 `step`，请同时看 `rtc_discard`、`estop`、`frame_error` 和 `session_end`。
+
+在工作站进入会话目录后，选择实际存在且预测成功的 NPZ。以下示例读取第 1 帧。
 
 ```python
 import numpy as np
@@ -243,15 +189,14 @@ with np.load("model/step_000001.npz", allow_pickle=False) as record:
 bash scripts/launch_real_rollout.sh collect "$SESSION_ID"
 ```
 
----
+如果原件已在本机，可以只[重新生成复盘](../../robot_ops/verification/rollout_debug/README.md)，无需连接 310。只保留了部分文件时，先看 `index.json` 的 `issues` 和 `missing_model_frames`。回传失败不会改变客户端退出码，必须单独确认归档成功。
 
-## 离线联调与单元测试
+## 源码与离线测试
+
+- [配置加载](../../policy/inference/configs/loader.py)校验两端配置与桌面标定。[shared](../../policy/inference/shared/)定义 C2 消息和日志写入器。
+- [workstation](../../policy/inference/workstation/)负责权重、处理器、GPU 推理、HTTP 服务、模型日志和基础索引，保留在工作站。
+- [robot](../../policy/inference/robot/)负责相机、状态、心跳、滚动执行与遥测。与 `configs` 和 `shared` 一起扁平部署到 310 的 `inference/`。机载端不加载 PyTorch、LeRobot 或离线运动学包。
 
 ```bash
-# 1. 工作站离线交互联调与配置/通信自检（可通过统一工具箱 policy 分类入口直达）
-/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py policy
-/home/shawn/miniconda3/envs/lerobot/bin/python scripts/cli.py inference --self-check
-
-# 2. 回归单元测试
-bash scripts/run_tests.sh inference
+bash scripts/run_tests.sh inference tests/robot_ops/verification/test_rollout_debug.py tests/architecture
 ```

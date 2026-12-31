@@ -291,10 +291,12 @@ class SyncInferenceClient:
 
         _LOGGER.info(  # 打印连接成功后的服务端模型、契约与本地安全后端摘要
             "Connected to %s | model=%s device=%s dtype=%s chunk=(%d,%d) "  # 第一段日志模板：地址与模型形状信息
-            "has_norm_stats=%s semantics=%s | mode=%s state_format=%s safety=%s",  # 第二段日志模板：语义、模式与安全后端
+            "has_norm_stats=%s semantics=%s | mode=%s state_format=%s safety=%s | "
+            "rtc_enabled=%s server_rtc_enabled=%s",
             self._transport.base_url, health.model_id, health.device, health.dtype,  # 填充服务地址、模型名、设备与精度
             health.chunk_size, health.action_dim, health.has_norm_stats, health.action_semantics,  # 填充动作块尺寸、反归一化标志与语义
             self.config.mode, self.config.state_format, self.safety_api.backend_name,  # 填充运行模式、状态格式与安全后端名
+            self.config.rtc_enabled, health.rtc_enabled,
         )
 
         failure = check_health_contract(health, self.config)  # 核验服务端契约（协议/维度/标定/状态格式）是否与客户端匹配
@@ -556,11 +558,13 @@ class SyncInferenceClient:
             stats.last_semantics = infer_resp.action_semantics  # 更新最新动作语义标签
 
             _LOGGER.info(  # 输出单步时延拆解、动作值域与安全执行结果摘要日志
-                "step=%d/%s | rtt=%.1fms infer=%.1fms decode=%.2fms net=%.1fms bytes=%d | chunk=%s range=[%.3f, %.3f] | exec=%s/%s clipped=%s rejected=%s aborted=%s",  # 遥测行格式模板
+                "step=%d/%s | rtt=%.1fms infer=%.1fms decode=%.2fms net=%.1fms bytes=%d | chunk=%s range=[%.3f, %.3f] | "
+                "exec=%s/%s clipped=%s rejected=%s aborted=%s | rtc_applied=%s rtc_offset=%d",
                 frame_seq, self.config.steps if self.config.steps > 0 else "inf", rtt_ms, infer_resp.infer_ms,  # 帧号/目标步数、RTT 与推理耗时
                 infer_resp.decode_ms, max(0.0, rtt_ms - infer_resp.server_total_ms), payload_bytes, stats.last_chunk_shape,  # 解码耗时、估算纯网络耗时（钳制非负）、载荷字节与块形状
                 float(np.min(infer_resp.chunk)), float(np.max(infer_resp.chunk)), executed_steps, source_ticks[-1],
                 getattr(report, "clipped_steps", "?"), getattr(report, "rejected_steps", "?"), chunk_aborted,  # 安全限幅裁剪步数、拒绝步数与中止标志
+                infer_resp.rtc_applied, offset,
             )
 
             if self._logger is not None:  # 启用遥测日志时记录本轮全量指标与可选图像

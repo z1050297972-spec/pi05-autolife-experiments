@@ -68,7 +68,6 @@ from inference.workstation.checkpoint_validator import (
     resolve_camera_feature_map,
 )
 from inference.workstation.mock_engine import MockPI05Engine
-from inference.workstation.server import parse_server_args
 from policy_contract import (
     HEAD_CAM_KEY,
     LEFT_WRIST_CAM_KEY,
@@ -89,6 +88,7 @@ _EXP_ROOT = next(
     Path(__file__).resolve().parents[2],
 )
 DEFAULT_ROLLOUT_SCRIPT_PATH = _EXP_ROOT / "scripts" / "launch_real_rollout.sh"
+_ROLLOUT_TABLE_BY_HOST = {DEFAULT_ROBOT_HOST: "table_calib/autolife_table.json"}
 _DEFAULT_ROLLOUT_CHECKPOINT = (
     _EXP_ROOT / "artifacts" / "train" / "pi05_b3_rec_30ep_vc_3k" / "checkpoints" / "003000" / "pretrained_model"
 )
@@ -129,6 +129,7 @@ def _discover_default_checkpoint() -> str:
 
 
 def make_default_rollout_params() -> LiveRolloutParams:
+    robot_host = os.environ.get("ROBOT_HOST", "").strip() or DEFAULT_ROBOT_HOST
     raw_enc = os.environ.get("PI05_IMAGE_ENCODING", "jpeg_q90").strip()
     enc: ImageEncoding = "raw_rgb224" if raw_enc == "raw_rgb224" else "jpeg_q90"
     raw_port = os.environ.get("PI05_PORT", "18080").strip() or "18080"
@@ -141,8 +142,8 @@ def make_default_rollout_params() -> LiveRolloutParams:
         device=os.environ.get("PI05_DEVICE", "cuda:1").strip() or "cuda:1",
         port=port if port > 0 else 18080,
         workstation_ip=os.environ.get("WORKSTATION_IP", "10.1.179.3").strip() or "10.1.179.3",
-        robot_host=os.environ.get("ROBOT_HOST", DEFAULT_ROBOT_HOST).strip() or DEFAULT_ROBOT_HOST,
-        table_calibration=os.environ.get("ROBOT_TABLE", "").strip(),
+        robot_host=robot_host,
+        table_calibration=os.environ.get("ROBOT_TABLE", "").strip() or _ROLLOUT_TABLE_BY_HOST.get(robot_host, ""),
         image_encoding=enc,
     )
 
@@ -241,7 +242,7 @@ def _format_rollout_wizard_card(params: LiveRolloutParams) -> str:
     ckpt_ok = Path(params.checkpoint).expanduser().is_dir()
     ckpt_tag = "目录存在" if ckpt_ok else "目录未找到（请先按 c 修改）"
     table_desc = params.table_calibration or "未填写（启动 dry/step/run 时会提示填写 310 本机标定路径）"
-    steps_desc = params.steps if params.steps else "默认 (dry=1 / step=3 / run=40；填 0 持续运行)"
+    steps_desc = params.steps if params.steps else "默认 (dry=2 / step=3 / run=40，填 0 持续运行)"
     k_desc = params.k_exec if params.k_exec else "默认 (8)"
     hz_desc = params.hz if params.hz else "默认 (step=0.5 / run=10.0)"
     vc_desc = "开启" if params.use_virtual_camera else "关闭 (--no-virtual-camera)"
@@ -256,6 +257,7 @@ def _format_rollout_wizard_card(params: LiveRolloutParams) -> str:
             f"  工作站显卡 / 端口 / 本机 IP : {params.device} | port={params.port} | workstation_ip={params.workstation_ip}",
             f"  机器人 SSH 地址             : {params.robot_host}",
             f"  310 本机桌面标定路径        : {table_desc}",
+            "  标准配置下 dry 和 run 默认启用 RTC，step 保持逐拍确认。首块无前缀，后续查看 rtc_applied。",
             f"  步数 / 每块执行步 / 频率    : steps={steps_desc} | k_exec={k_desc} | hz={hz_desc}",
             f"  图像传输 / 虚拟相机 / 任务  : {params.image_encoding} | 虚拟相机={vc_desc} | task={task_desc}",
             "=" * 86,
@@ -274,9 +276,10 @@ def _prompt_edit_rollout_params(
     dev_in = input_fn(f"  2. 工作站显卡 (如 cuda:0 / cuda:1) [{params.device}]: ").strip()
     port_in = input_fn(f"  3. 工作站推理端口 [{params.port}]: ").strip()
     ws_ip_in = input_fn(f"  4. 工作站局域网 IP（供 310 访问）[{params.workstation_ip}]: ").strip()
-    host_in = input_fn(f"  5. 310 机器人 SSH 地址 [{params.robot_host}]: ").strip()
+    robot_host = input_fn(f"  5. 310 机器人 SSH 地址 [{params.robot_host}]: ").strip() or params.robot_host
+    table = params.table_calibration if robot_host == params.robot_host else _ROLLOUT_TABLE_BY_HOST.get(robot_host, "")
     tbl_in = _clean_path(
-        input_fn(f"  6. 310 本机桌面标定路径（填 - 清空）[{params.table_calibration or '未设置'}]: ")
+        input_fn(f"  6. 310 本机桌面标定路径（填 - 清空）[{table or '未设置'}]: ")
     )
     enc_in = input_fn(
         f"  7. 图像传输编码 (1=jpeg_q90 省带宽, 2=raw_rgb224 无损) [{params.image_encoding}]: "
@@ -346,8 +349,8 @@ def _prompt_edit_rollout_params(
         device=dev_in or params.device,
         port=new_port,
         workstation_ip=ws_ip_in or params.workstation_ip,
-        robot_host=host_in or params.robot_host,
-        table_calibration=_opt_field(tbl_in, params.table_calibration),
+        robot_host=robot_host,
+        table_calibration=_opt_field(tbl_in, table),
         image_encoding=new_enc,
         use_virtual_camera=new_vc,
         steps=_opt_field(steps_in, params.steps, _check_int),
@@ -445,7 +448,7 @@ def run_live_rollout_wizard(
                 if not params.table_calibration:
                     tbl_now = _clean_path(
                         input_fn(
-                            "  请输入 310 本机的桌面标定文件路径（如 /home/ubuntu/table_calib/autolife_table.yaml，回车使用 310 YAML 内配置）: "
+                            "  请输入 310 本机的桌面标定文件路径（可相对部署目录，回车使用 310 YAML 内配置）: "
                         )
                     )
                     if tbl_now:
@@ -498,6 +501,8 @@ def inspect_dual_configs(
     ws_cfg: Path = DEFAULT_WORKSTATION_CONFIG_PATH,
     rb_cfg: Path = DEFAULT_ROBOT_CONFIG_PATH,
 ) -> str:
+    from inference.workstation.server import parse_server_args
+
     ws_args, _ = parse_server_args(["--config", str(ws_cfg), "--token", "cfg_audit_token"])
     rb_args, _ = parse_client_args(["--config", str(rb_cfg), "--token", "cfg_audit_token"])
     return "\n".join(
@@ -505,10 +510,10 @@ def inspect_dual_configs(
             "\n[双端受管 YAML 配置严格解析与契约对账]",
             f"  工作站服务端 ({ws_cfg.name}):",
             f"    bind={ws_args.host}:{ws_args.port} | device={ws_args.device} | dtype={ws_args.dtype} | denoise_steps={ws_args.num_inference_steps}",
-            f"    checkpoint={ws_args.checkpoint}",
+            f"    checkpoint={ws_args.checkpoint} | rtc_enabled={ws_args.rtc_enabled}",
             f"  机器人客户端 ({rb_cfg.name}):",
             f"    server_url={rb_args.server_url} | mode={rb_args.mode} | encoding={rb_args.image_encoding}",
-            f"    state_format={rb_args.state_format} | virtual_camera={rb_args.virtual_camera}",
+            f"    state_format={rb_args.state_format} | virtual_camera={rb_args.virtual_camera} | rtc_enabled={rb_args.rtc_enabled} | dynamic_e={rb_args.dynamic_e}",
             f"    AutoLife 桌面标定 = {rb_args.table_calibration or '待指定 --table-calibration'}",
             f"    k_exec={rb_args.k_exec} @ {rb_args.hz} Hz | max_step={rb_args.max_step_m * 1000.0:.1f} mm / {rb_args.max_rot_deg:.1f}°",
         ]
@@ -610,6 +615,8 @@ def run_c2_mock_roundtrip_benchmark(encoding: ImageEncoding = "raw_rgb224") -> d
 
 
 def run_offline_self_checks() -> tuple[bool, list[SelfCheckItem]]:
+    from inference.workstation.server import parse_server_args
+
     items: list[SelfCheckItem] = []
 
     # 1. 双端受管 YAML 配置零未知键加载
@@ -735,7 +742,7 @@ def run_interactive_session(
                     output_fn(
                         f"  [/health OK] model={h.model_id} | device={h.device} ({h.dtype}) | "
                         f"chunk=({h.chunk_size}, {h.action_dim}) | semantics={h.action_semantics} | "
-                        f"norm_stats={h.has_norm_stats} | state_fmt={h.expected_state_format}"
+                        f"norm_stats={h.has_norm_stats} | state_fmt={h.expected_state_format} | rtc_enabled={h.rtc_enabled}"
                     )
                     do_inf = input_fn("是否发一帧测试图片，测一下推理往返延迟？[y/N]: ").strip().lower()
                     if do_inf in ("y", "yes"):

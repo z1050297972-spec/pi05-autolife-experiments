@@ -25,13 +25,17 @@ def request(prefix_steps=0, delay=0):
     )
 
 
-def test_rtc_requires_explicit_opt_in_and_cli_overrides_config(tmp_path):
+def test_standard_server_enables_rtc_and_explicit_cli_overrides_config(tmp_path):
     assert parse_server_args([])[0].rtc_enabled is False
     default = ["--config", str(DEFAULT_WORKSTATION_CONFIG_PATH)]
-    assert parse_server_args(default)[0].rtc_enabled is False
+    assert parse_server_args(default)[0].rtc_enabled is True
+    assert parse_server_args([*default, "--no-rtc"])[0].rtc_enabled is False
     assert parse_server_args([*default, "--rtc"])[0].rtc_enabled is True
 
     config = tmp_path / "server.json"
+    config.write_text(json.dumps({"model": {"rtc_enabled": False}}))
+    assert parse_server_args(["--config", str(config)])[0].rtc_enabled is False
+    assert parse_server_args(["--config", str(config), "--rtc"])[0].rtc_enabled is True
     config.write_text(json.dumps({"model": {"rtc_enabled": True}}))
     assert parse_server_args(["--config", str(config)])[0].rtc_enabled is True
     assert parse_server_args(["--config", str(config), "--no-rtc"])[0].rtc_enabled is False

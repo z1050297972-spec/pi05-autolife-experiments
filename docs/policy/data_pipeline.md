@@ -1,6 +1,17 @@
-# `data_pipeline`（[`policy/data_pipeline/`](../../policy/data_pipeline/)）
+# 从 Pika 录制到 LeRobot v3.0 数据集
 
-L2 工作站离线 Pika 原始多传感器同步体检、π0.5 LeRobot v3.0 导出与纯 UMI 无损剥离包（位于 `policy/data_pipeline/`）。仅单向依赖 `se3_math`、`rigid_body`、`relative_pose`、`spatial_calibration`、`embodiment_specs`、`virtual_camera`、`gripper_mapping` 与 `policy_contract`（零 `train` / `robot_safety` / `robot_posture` / `inference` 跨层依赖）。
+[文档导航](../README.md) · [data_pipeline 源码](../../policy/data_pipeline/) · [测试](../../tests/policy/data_pipeline/)
+
+## 先确认手里的数据
+
+| 现有输入 | 下一步 | 预期结果 |
+| --- | --- | --- |
+| Pika 原始任务目录或单条 episode | 检查同步、定位跳变、重复帧和裁剪结果 | `plan.json` 列出对齐与保留片段。原始编号可能对应多个导出编号 |
+| 原始任务和同一工位的 Pika 标定 | 在转换向导指定 `--table-calibration`，确认输出目录、相机模式和任务文本 | LeRobot 数据、视频、桌面旁表和带标定指纹的部署元数据 |
+| 已导出的三路 `umi_ego` | 用 `umi_strip` 生成双腕 `umi` 并验证 | 保留双腕视频、桌面状态、局部动作及帧映射，移除头摄并重算统计 |
+| 已导出的两路或三路数据 | 运行[验收](../robot_ops/verification.md)和[训练预检](train.md) | 核对导出编号、桌面状态、动作闭合及模型输入输出形状 |
+
+Pika 模板的回位检查见[起手采集](../init_pose_capture.md)。`capture_gate.py` 管理采集判定，`table_calibration.py` 求解桌面，`table_poses.py` 生成和检查高精度旁表。三者各用不同输入。
 
 ## 子包与单功能模块划分
 
@@ -51,13 +62,26 @@ L2 工作站离线 Pika 原始多传感器同步体检、π0.5 LeRobot v3.0 导�
 
 ## 常用命令行
 
+在仓库根目录运行。`RAW` 是原始任务或 episode 目录，`PIKA_TABLE` 是该批次的 Pika 标定 JSON。只做同步体检时不需要桌面标定。
+
 ```bash
-python scripts/cli.py policy          # 通过 policy 分类聚合菜单启动（或 python scripts/cli.py data_pipeline）
-python policy/data_pipeline/interactive_cli.py
-python policy/data_pipeline/raw_sync/filter_cli.py /home/shawn/pika_datasets/test/episode0 --output-plan ./plan.json
-python policy/data_pipeline/umi_strip/strip_cli.py --src <umi_ego_dir> --dst <umi_dir> --video-mode copy --verify
+python policy/data_pipeline/raw_sync/filter_cli.py "$RAW" --output-plan ./plan.json
+python scripts/cli.py data_pipeline --input "$RAW" --table-calibration "$PIKA_TABLE"
+```
+
+向导仍需交互确认。第一次导出建议使用空的新目录。导出后，从 `meta/pi05_export_report.json` 找原始片段与导出编号，从 `meta/tasks.parquet` 核对任务文本。`data/` 中的 `action` 是单步增量，`meta/pi05_chunk_anchored_stats.json` 则对应训练时的累计目标，两者不可互换。
+
+`DATASET` 指向三路数据集根目录，`UMI_DATASET` 指向新的双腕目录。第一条命令执行剥离并验收，第二条仅复核已存在的两套数据。
+
+```bash
+python policy/data_pipeline/umi_strip/strip_cli.py \
+  --src "$DATASET" --dst "$UMI_DATASET" --video-mode copy --verify
+python policy/data_pipeline/umi_strip/strip_cli.py \
+  --src "$DATASET" --dst "$UMI_DATASET" --verify-only
 bash scripts/run_tests.sh data_pipeline
 ```
+
+`--video-mode hardlink` 适合在同一文件系统复用视频，硬链接共享文件内容。复制模式保留独立副本。核对 `meta/table_poses.parquet` 后再看 `meta/autolife_deploy_meta.json` 中的状态格式、桌面轴向和标定指纹。
 
 ## 桌面标定与逐帧离桌高度
 
@@ -94,18 +118,18 @@ docker exec -it -e ROS_DOMAIN_ID=42 -w "$HOME/pika_ros/scripts/ego_handeye_calib
 
 ### 3. 求解并指定批次
 
-回到本仓库的 Python 环境，使用带 `cv2.aruco.CharucoDetector` 的 OpenCV。运行以下命令，`raw` 设为待转换的原始数据路径。
+回到本仓库的 Python 环境，使用带 `cv2.aruco.CharucoDetector` 的 OpenCV。运行以下命令，`RAW` 设为待转换的原始数据路径。
 
 ```bash
 python policy/data_pipeline/table_calibration.py "$session/samples.json" \
   --board-width-mm 231 --front-gap-mm 30.5 --center-left-mm 0 --origin-from-left-mm 600 --surface-mm 0 \
   --output "$session/table.json"
-python policy/data_pipeline/interactive_cli.py --input "$raw" --table-calibration "$session/table.json"
+python scripts/cli.py data_pipeline --input "$RAW" --table-calibration "$session/table.json"
 ```
 
-单帧角点重投影 RMS 上限 2 px。所有视角（含独立验收）相对拟合结果的原点偏差上限 10 mm，旋转偏差上限 2°，重投影 RMS 上限 8 px。这些检查衡量重复性。尺量、纸张平整度、头摄安装和基站系统偏差仍需现场核验。失败时不会写入新标定，输出路径已有文件时拒绝覆盖。
+单帧角点重投影 RMS 上限 2 px。所有视角（含独立验收）相对拟合结果的原点偏差上限 10 mm，旋转偏差上限 2°，重投影 RMS 上限 8 px。这些检查衡量重复性。尺量、纸张平整度、头摄安装和基站系统偏差仍需现场核验。标定未通过时不会写入新标定，输出路径已有文件时拒绝覆盖。
 
 - 菜单 `[6]` 可选择或清除本批次的标定文件，`[1]` 或 `[3]` 转换。Python 对应参数为 `export_dataset_to_pi05_lerobot(..., table_calibration=path)`。只给同一工位、同一定位坐标的数据指定该标定。切换批次会清除标定文件选择。程序无法从旧原生数据自动判断桌子是否移动。基站重标后重新标桌，使用新的起手模板和批次。
-- 可追加 `--pika-pivot-reports left.json right.json`，或在 Python 传 `pika_pivot_reports=(left, right)`。两份报告须为 PASS，左右和参考点须与配置一致。只应用驱动输出到 E* 的残差，不能同时指定非零手动偏移。无报告、无手动偏移时使用驱动名义值。
+- 可追加 `--pika-pivot-reports left.json right.json`，或在 Python 传 `pika_pivot_reports=(left, right)`。两份[球窝标定报告](../core/spatial_calibration.md)须为 PASS，左右和参考点须与配置一致。只应用驱动输出到 E* 的残差，不能同时指定非零手动偏移。无报告、无手动偏移时使用驱动名义值。
 - `meta/table_poses.parquet` 的 `index`、`episode_index`、`frame_index` 与 LeRobot 数据逐行对应。各手依次记录 XYZ、旋转矩阵前两列和夹爪开度，长度单位米。`left_z` 和 `right_z` 是双手 E* 到桌面的有符号高度。它们不保证是张开时实体指垫最低点的净空。起手高度按示范任务确定，没有固定 10 cm 要求。
-- `meta/pi05_export_report.json` 的 `table_calibration` 保存矩阵、尺寸、相机指纹和质检。每个 `exported_segments` 条目包含 `table_start_20d` 和 `table_min_z_m`。三路剥离为双腕后保留该记录和轨迹。机器人基座相对桌面的变换需要另测，禁止把采集端矩阵直接用作机器人目标。
+- `meta/pi05_export_report.json` 的 `table_calibration` 保存矩阵、尺寸、相机指纹和质检。每个 `exported_segments` 条目包含 `table_start_20d` 和 `table_min_z_m`。三路剥离为双腕后保留该记录和轨迹。[桌面相对机器人基座的变换](inference.md#机器人桌面标定)需要另测，禁止把采集端矩阵直接用作机器人目标。

@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'">
+<title>逐模块复盘</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.55 system-ui,sans-serif;color:#132f41;background:#f6f9fa;font-variant-numeric:tabular-nums}
+header{background:#122c40;color:white;padding:12px 3%;overflow-wrap:anywhere}header b{font-size:22px;margin-right:18px}
+main,nav{max-width:1540px;padding:12px 3%;margin:auto}nav{position:sticky;top:0;background:white;z-index:5;border-bottom:1px solid #c3d2d7}
+nav>div,.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}input{flex:1;min-width:90px;accent-color:#00776b}
+button,select{font:inherit;border:1px solid #b4c7ca;padding:6px 10px;background:#fff;color:#13334a;border-radius:5px;cursor:pointer}
+button[aria-pressed=true]{background:#006d64;color:white;border-color:#006d64}
+#views{margin-top:9px}button:disabled{opacity:.5}h1{font-size:22px}h2{font-size:18px;margin:22px 0 6px}
+p{margin:7px 0;color:#445e6b}#status,.warn{color:#8f351c;overflow-wrap:anywhere}.notice{padding:10px 14px;background:#e0f3ee;border-left:4px solid #087668}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.photos{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+svg,img{background:white;width:100%;height:auto;display:block}img{object-fit:contain;max-height:240px;background:#13293c}
+svg text{font:14px system-ui,sans-serif;fill:#274955;paint-order:stroke;stroke:white;stroke-width:3px}
+.scroll{overflow:auto;max-height:570px;margin:8px 0 16px}
+table{font-size:14px;width:100%;white-space:nowrap;background:#fff;border-collapse:collapse;text-align:right}
+td,th{padding:7px 10px;border-bottom:1px solid #dce6ea}th{position:sticky;top:0;z-index:2;background:#e1edf0}
+td:first-child,th:first-child{position:sticky;left:0;text-align:left;background:#e7eff1;font-weight:600}
+th:first-child{z-index:3}tr:hover td{background:#ebf6f6}tr.selected td{background:#ceede6}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:470px;overflow:auto;padding:14px;background:#fff;font-size:13px}
+summary{cursor:pointer;color:#006b60;margin:12px 0}small{font-size:13px}label{display:inline-flex;align-items:center;gap:5px}
+footer{margin:20px auto;border-top:1px solid #b8cbcd;padding-top:14px;color:#4a6571}
+@media(max-width:780px){.grid{grid-template-columns:1fr}body,table{font-size:13px}#views{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+button,select{padding:5px}#pick{max-width:49%}#range{flex-basis:100%}nav{padding-block:7px}h1{font-size:18px}svg text{font-size:18px}}
+</style>
+<header><b>逐模块复盘</b><span id="session"></span></header>
+<nav><div><button id="previous">上一轮</button><select id="pick" aria-label="推理轮次"></select><button id="next">下一轮</button>
+<input id="range" type="range" aria-label="轮次进度" min="0" value="0"></div><div id="views"></div></nav>
+<main>
+<div id="status" role="alert"></div><h1 id="title" aria-live="polite">读取离线记录…</h1><p id="info"></p>
+<div id="tools" class="row">
+<label>参考系<select id="ref"><option value="T">桌面 T</option><option value="B">本体基座 B</option></select></label>
+<label>轨迹<select id="node"><option value="E">固定 E*</option><option value="D">指间 E(g)</option><option value="W">腕部 W</option></select></label>
+<label>侧视<select id="plane"><option value="2">XZ</option><option value="3">YZ</option></select></label>
+<label>预测步<select id="step"></select></label>
+<label>控制拍<select id="tick"></select></label>
+</div><section id="stage"></section>
+<footer>坐标点位姿为 XYZ 毫米、RPY 度、四元数 xyzw。增量为位移和旋转向量 XYZ，局部增量在起点系表达。位置换系、指间几何、正运动学和相邻差均为离线复算。控制拍观测采于发布前，发布不证明到位。影子控制拍只代表模拟推进。缺失值显示为 —。</footer>
+</main>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const source=JSON.parse($('data').textContent)
+$('data').remove()
+const sides=['left','right'], side={left:'左',right:'右'},color={left:'#00766b',right:'#a84416'}
+const names={E:'固定 E*',D:'指间 E(g)',W:'腕部 W',distal_tip:'静态远端尖点',pad_area_centroid:'静态面积形心',pad_bbox_center:'静态指垫中心'}
+const tabs=['末端坐标','本体与标定','相机与输入','模型预测','执行与反馈','原始明细']
+const escapeText=text=>String(text).replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]))
+const fmt=(v,p=2)=>v==null?'—':Number(v).toFixed(p)
+const vec=(a,p=2)=>a?a.map(x=>fmt(x,p)).join('　'):'—'
+const xyz=a=>vec(a?.slice(0,3))
+const h=text=>'<h2>'+text+'</h2>',note=s=>'<p class="notice">'+s+'</p>'
+const raw=(label,data)=>'<details><summary>'+label+'</summary><pre>'+escapeText(JSON.stringify(data,null,2)??'—')+'</pre></details>'
+function table(header,rows,highlight=-1){
+ return '<div class="scroll"><table><thead><tr>'+header.map(t=>'<th>'+t+'</th>').join('')+'</tr></thead><tbody>'+
+ rows.map((r,k)=>'<tr'+(k===highlight?' class="selected"':'')+'>'+r.map(t=>'<td>'+(t??'—')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
+}
+function poses(rows){
+ return table(['位置与阶段','X mm','Y mm','Z mm','Roll °','Pitch °','Yaw °','四元数 xyzw'],
+ rows.map(([k,v])=>[k,...Array.from({length:6},(_,i)=>fmt(v?.[i])),vec(v?.slice(6),5)]))
+}
+const changes=rows=>table(['位姿变化','ΔX mm','ΔY mm','ΔZ mm','旋转 X °','旋转 Y °','旋转 Z °'],rows.map(([k,a])=>[k,...Array.from({length:6},(_,i)=>fmt(a?.[i],3))]))
+function fill(id,list,value=0){$(id).replaceChildren(...list.map((t,k)=>new Option(t,k)));$(id).value=value}
+async function unpack(s){
+  const blob=new Blob([Uint8Array.from(atob(s),x=>x.charCodeAt(0))])
+  return new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).json()
+}
+let data,f,index,anchor,view=0,ticket=0,ref,node,active
+const read=i=>i==null?null:data.reads[i]
+function plot(dim,body=false,pred=false){
+ const i=dim===3?1:0,j=dim===1?1:2,lines=[],marks=[]
+ const mark=(a,c,label,axes)=>{if(a)marks.push({a,c,label,axes})}
+ const add=(p,c,w=2,dashed=false)=>{if(p.length)lines.push({p,c,w,dashed})}
+ if(!anchor)return ''
+ if(body){
+   const parts=['ankle','knee','waist','head'].map(k=>anchor.body[k]?.[ref]).filter(Boolean)
+   add(parts,'#89989d',4)
+   mark(anchor.body.head?.[ref],'#37505f','头部')
+ }
+ for(const s of sides){
+   const hand=anchor[s],pt=hand.pose[node]?.[ref],c=color[s]
+   if(body){
+     const p=['waist',s+'_shoulder',s+'_elbow'].map(k=>anchor.body[k]?.[ref]).filter(Boolean)
+     add([...p,hand.pose.W[ref],hand.pose[active][ref]],c,4)
+     mark(hand.pose[active][ref],c,side[s]+'末端')
+   }else if(pred){
+     const path=f.pred.map(x=>x[s].pose[active][ref]),start=hand.pose[active][ref]
+     add([start,...path],c,2,true)
+     const sent=f.ticks.map(t=>t.control?.[s]?.sent?.pose?.[active]?.[ref]).filter(Boolean)
+     add([start,...sent],c,5)
+     mark(start,c,side[s]+'锚点')
+     mark(path[+$('step').value],c,side[s]+'预测 '+(+$('step').value+1))
+   }else{
+     const p=data.reads.filter(x=>!x.shadow&&x[s].pose[node]).map(x=>x[s].pose[node][ref])
+     add(p,c,3)
+     mark(p[0],c,side[s]+'起')
+     mark(p.at(-1),c,side[s]+'末')
+     if(pt)mark(pt,c,side[s]+' '+fmt(pt[i],1)+', '+fmt(pt[j],1),hand.pose[node][ref+'axes'])
+   }
+ }
+ const pts=lines.flatMap(l=>l.p)
+ if(!pts.length)return ''
+ if(dim===2&&ref==='T'&&!pred)pts.push([0,0,0])
+ const extent=k=>pts.reduce(([a,b],p)=>[Math.min(a,p[k]),Math.max(b,p[k])],[Infinity,-Infinity])
+ const [x0,x1]=extent(i),[y0,y1]=extent(j),pad=pred?2:43
+ const scale=Math.min(550/(x1-x0+2*pad),344/(y1-y0+2*pad))
+ const cx=(x0+x1)/2,cy=(y0+y1)/2,X=x=>348+(x-cx)*scale,Y=y=>207-(y-cy)*scale
+ const step=[.1,.2,.5,1,2,5,10,20,25,50,100,200,250,500,1000].find(x=>x*scale>=58)||2000
+ const text=(x,y,msg,align='start')=>'<text x="'+x+'" y="'+y+'" text-anchor="'+align+'">'+msg+'</text>'
+ const line=(x,y,u,v,c,w=1)=>'<line x1="'+x+'" y1="'+y+'" x2="'+u+'" y2="'+v+'" stroke="'+c+'" stroke-width="'+w+'"/>'
+ const dot=(x,y,c,r)=>'<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+c+'" stroke="white"/>'
+ let svg='<svg role="img" aria-label="'+ref+' 等比例坐标图" viewBox="0 0 660 438">'
+ svg+=text(73,22,ref+' · '+'XYZ'[j]+' (mm)')+text(623,428,'XYZ'[i]+' (mm)','end')+text(620,22,'每格 '+step+' mm','end')
+ for(let k=Math.ceil((cx-275/scale)/step);k<=(cx+275/scale)/step;k++){
+    const v=k*step;svg+=line(X(v),35,X(v),379,k?'#dce6e8':'#758d98')+text(X(v),402,fmt(v,step<1?1:0),'middle')
+ }
+ for(let k=Math.ceil((cy-172/scale)/step);k<=(cy+172/scale)/step;k++){
+    const v=k*step;svg+=line(73,Y(v),623,Y(v),k?'#dce6e8':'#758d98')+text(63,Y(v)+5,fmt(v,step<1?1:0),'end')
+ }
+ for(const l of lines)svg+='<polyline points="'+l.p.map(p=>[X(p[i]),Y(p[j])].join(',')).join(' ')+'" fill="none" stroke-width="'+l.w+'" stroke="'+l.c+'" stroke-dasharray="'+(l.dashed?'6 5':'none')+'"/>'
+ const used=[]
+ for(const m of marks.sort((a,b)=>Number(!!b.axes)-Number(!!a.axes))){
+    const x=X(m.a[i]),y=Y(m.a[j])
+    if(m.axes)m.axes.forEach((a,k)=>{
+       const u=x+32*scale*a[i],v=y-32*scale*a[j],c=['#c62f46','#237a39','#275bd1'][k]
+       svg+=line(x,y,u,v,c,3)+dot(u,v,c,3)
+    })
+    svg+=dot(x,y,m.c,m.axes?6:4)
+    const width=m.label.length*10+11,px=Math.min(636-width,Math.max(72,x+(x>450?-width:15)))
+    for(const shift of [-20,32,-49,61,-78,90]){
+       const py=y+shift
+       if(py<43||py>373||used.some(([u,v,w])=>px<u+w&&px+width>u&&Math.abs(py-v)<22))continue
+       used.push([px,py,width]);svg+=line(x,y,Math.min(px+width-10,Math.max(px,x)),py-6,m.c)+text(px,py,m.label);break
+    }
+ }
+ return svg+'</svg>'
+}
+const plots=(body,pred)=>'<div class="grid">'+plot(1,body,pred)+plot(+$('plane').value,body,pred)+'</div>'
+function geometry(){
+ if(!anchor)return note('本轮缺少可核对的几何观测。请查看原始明细。')
+ let html='<p>左臂为青色，右臂为橙色。X 红 / Y 绿 / Z 蓝，局部轴长 32 mm。轨迹剔除影子控制读数。</p>'+plots()
+ html+=note('本次使用'+names[active]+'。当前 E(g) 相对固定 E* 的局部 X 偏移为 '+sides.map(s=>side[s]+' '+fmt(anchor[s].offset_mm)+' mm').join('，')+'。')
+ html+=h('首末位姿变化 · '+ref)+changes(sides.flatMap(s=>['W','E','D'].map(k=>[side[s]+' · '+names[k],data.total?.[s]?.[k]?.[ref]])))
+ html+=h('当前采集 · '+ref)+poses(sides.flatMap(s=>Object.entries(anchor[s].pose).map(([k,p])=>[side[s]+' · '+names[k],p[ref]])))
+ html+=h('本轮锚点至下轮采集 / 末拍前反馈')+changes(sides.flatMap(s=>Object.keys(anchor[s].pose).flatMap(k=>
+   [['delta_next','下轮采集'],['delta_last','末拍前']].flatMap(([key,t])=>[ref,'local'].map(r=>[side[s]+' '+names[k]+' → '+t+' · '+r,f[key]?.[s]?.[k]?.[r]])))))
+ if(data.session.rtc_enabled)html+=note('RTC 可能在上一轮尚未执行完时采集下一轮，轮间变化不能作为末拍的到位误差。')
+ return html+h('手间相对位姿 · 左 ← 右')+poses(Object.entries(anchor.inter).map(([k,p])=>[names[k],p]))
+}
+function body(){
+ let html='<p>T 轴依次向桌内、向左、向上，B 为机器人基座 Link_Zero_Point。躯干和肩肘点由归档关节角与 URDF 复算。</p>'
+ if(anchor){
+  const labels={waist:'躯干',head:'头部',ankle:'踝',knee:'膝',left_shoulder:'左肩',right_shoulder:'右肩',left_elbow:'左肘',right_elbow:'右肘'}
+  html+=plots(true)+poses(Object.entries(anchor.body).map(([k,p])=>[labels[k]||k,p[ref]]).concat(sides.flatMap(s=>[[side[s]+'腕实测',anchor[s].pose.W[ref]],[side[s]+'腕关节正解',anchor[s].fk?.[ref]]])))
+  html+=h('关节反馈 · 度')+table(['关节','轮首','末拍前','下轮采集'],Object.entries(data.calibration.joints).flatMap(([k,ns])=>ns.map((name,i)=>[escapeText(name),... [anchor,read(f.last_read),read(f.next)].map(x=>fmt(x?.q?.[k]?.[i],4))])))
+ }
+ return html+raw('标定矩阵、关节顺序、夹爪量程与参考点',data.calibration)+raw('会话与安全参数',data.session)
+}
+function inputs(){
+ let html=h('相机原图与工作站解码缩略图')
+ const pics=source.frames[index].images
+ for(let j=0;j<2;j++)html+='<div class="grid photos">'+['头部','左腕','右腕'].map((name,k)=>{
+   const p=pics[j*3+k]
+   return '<div>'+name+(j?' · 模型输入':' · 原图')+(p?'<img alt="'+name+'" src="data:image/jpeg;base64,'+p+'">':' · 未记录')+'</div>'
+ }).join('')+'</div>'
+ html+=table(['相机','输入键','存帧解码差 / 灰阶','本地重映射差 / 灰阶','张量最大差'],Object.entries(f.image_checks).map(([k,v])=>[escapeText(k),escapeText(v.feature),v.saved_max_error,v.remap_max_error,fmt(v.tensor_max_error,7)]))
+ html+='<p>图片为缩略图。差值由原记录对照本机虚拟相机配置和工作站解码图计算，空缺表示未核对。</p>'
+ const pre=f.model['pre.observation.state']?.[0],s=data.session
+ html+=h('原始 20D 输入与预处理')+'<p>'+escapeText(s.task||'')+'</p>'
+ html+=table(['字段','状态','q01','q99','归一化','起手阈值对照'],(s.state_fields||[]).map((name,i)=>[escapeText(name),fmt(f.state?.[i],7),fmt(s.state_q01?.[i],6),fmt(s.state_q99?.[i],6),fmt(pre?.[i],6),f.distribution?.ood_dims.some(x=>x.index===i)?'超过':f.distribution?'范围内':'—']))
+ html+='<p>位置和开度单位 m。起手门槛仅在开始时生效，后续标记为离线对照。绝对值阈值 '+fmt(s.init_state_ood_limit)+'。</p>'
+ html+=raw('预处理文本、token、掩码与图像张量范围',Object.fromEntries(Object.entries(f.model).filter(([k])=>k.startsWith('pre.'))))
+ return html+h('时延 · ms')+table(['环节','时长'],Object.entries(f.timing).map(([k,v])=>[escapeText(k),fmt(v,3)]))+raw('相机时间戳、时差及帧龄',f.camera)
+}
+function predict(){
+ const n=+$('step').value,pt=f.pred[n],model=f.model.policy_output?.[0]?.[n]
+ if(!f.chunk.length)return note('这轮没有收到动作块。')+raw('已有工作站记录',f.model)
+ let html=note('预测 '+f.chunk.length+' 步，RTC 已消费前缀 '+f.offset+' 步。'+(f.discard?'本轮被丢弃。':'实线为实际发布的末端目标，虚线为整段预测。'))
+ html+=plots(false,true)
+ if(pt){
+    html+=h('第 '+(n+1)+' 步 · 预测目标 / '+ref)+poses(sides.flatMap(s=>['W',active].map(k=>[side[s]+names[k],pt[s].pose[k][ref]])))
+    html+=changes(sides.flatMap(s=>['W',active].flatMap(k=>['local',ref].flatMap(r=>[['anchor_delta','轮首累计'],['step_delta','相邻增量']].map(([key,t])=>[side[s]+names[k]+' · '+t+' / '+r,pt[key][s][k][r]])))))
+ }
+ html+=h('模型输出 · 第 '+(n+1)+' 步')+table(['字段','原始输出','后处理','后处理单位'],f.chunk[n].map((value,i)=>[escapeText(data.session.action_fields?.[i]||i),fmt(model?.[i],7),fmt(value,8),i%10<3?'m · 局部累计':i%10===9?'m · 绝对开度':'旋转 6D']))
+ html+=h('逐步预测 · '+names[active]+' 目标 XYZ mm')+table(['预测步','计划 / 整拍发布','左 XYZ','右 XYZ','左开度 mm','右开度 mm'],f.chunk.map((ch,i)=>{
+   const used=f.ticks.filter(t=>t.source===i+1)
+   return ['<button data-step="'+i+'">'+(i+1)+'</button>',i<f.offset?'RTC 前缀':used.length?used.length+' / '+used.filter(t=>t.control?.result.published).length:'未进入计划',...sides.map(s=>xyz(f.pred[i]?.[s].pose[active][ref])),...([9,19].map(k=>ch[k]==null?'—':fmt(ch[k]*1000)))]
+ }),n)
+ return html+raw('完整原始输出与后处理数组',{policy_output:f.model.policy_output,chunk:f.chunk})
+}
+function control(){
+ if(!f.ticks.length)return note(f.discard?'本轮预取已丢弃，没有执行。':'未记录执行计划或控制拍。')
+ const index=+$('tick').value,t=f.ticks[index],c=t.control
+ const label=x=>!x?'无发布记录':x.result.partial_publish?'部分发布':!x.result.accepted?'拒绝':x.result.published?(x.result.clamped?'限幅后发布':'已发布'):'未发布'
+ let html=table(['控制拍','源步','细分','状态','左计划 / 发布 mm','右计划 / 发布 mm','日志行'],f.ticks.map((a,i)=>['<button data-tick="'+i+'">'+a.tick+'</button>',a.source,a.part?a.part+'/'+a.parts:'—',label(a.control),...sides.map((s,k)=>fmt(a.plan?.[k*10+9]==null?null:a.plan[k*10+9]*1000)+' / '+fmt(a.control?.[s]?.sent?.g)),a.control?.line]),index)
+ html+=h('第 '+t.tick+' 拍 · '+label(c))
+ if(t.plan)html+=table(['计划 20D','XYZ · m','旋转前两列','开度 mm'],sides.map((s,k)=>{const v=t.plan.slice(10*k,10*k+10);return [side[s],vec(v.slice(0,3),6),vec(v.slice(3,9),5),v.length===10?fmt(v[9]*1000):'—']}))
+ if(!c)return html+note('只有计划，无此拍的发布记录。')
+ const a=read(c.read),b=read(c.next)
+ html+=note(data.session.mode==='dry_run'?'干跑只做影子推进，没有实际机器人发布。':b?'下条观测源时间减控制日志时间，腕 '+fmt(c.eef_ts_lag_ms)+' ms，关节 '+fmt(c.joint_ts_lag_ms)+' ms。非正值不能视作可靠的指令响应，正值也不能证明已到位。':'没有此拍之后的独立观测。')
+ html+=table(['夹爪','拍前 mm','适配 mm','安全 mm','实际发布 mm','电机指令 °','下次读数 mm','耦合系数','限幅'],sides.map(s=>{
+  const r=c.result[s],g=c[s]
+  return [side[s],fmt(a?.[s].g),fmt(g?.adapter?.g),fmt(g?.safe?.g),fmt(g?.sent?.g),fmt(c.result.gripper_published?r?.target_gripper_deg:null),fmt(b?.[s].g),fmt(c.diagnostics?.[s]?.coupled_scale,5),['pos_step_clamped','rot_step_clamped','gripper_step_clamped','ws_clamped'].filter(k=>r?.[k]).join(' ')||'—']
+ }))
+ html+=h('腕部与指尖 · '+ref)+poses(sides.flatMap(s=>[['拍前',a?.[s]],['解码',c[s]?.raw],['适配',c[s]?.adapter],['安全',c[s]?.safe],['实际发布',c[s]?.sent],['下一读数',b?.[s]]].flatMap(([name,item])=>['W','E','D'].map(k=>[side[s]+' · '+name+' · '+names[k],item?.pose[k]?.[ref]]))))
+ const diffs={observed_to_raw:'拍前 → 解码',raw_to_adapter:'解码 → 适配',adapter_to_safe:'适配 → 安全',anchor_to_sent:'锚点 → 发布',before_to_sent:'拍前 → 发布',previous_to_sent:'前次发布 → 本次发布',before_to_next:'拍前 → 下一读数',sent_to_next:'发布 → 下一读数'}
+ const rows=r=>sides.flatMap(s=>Object.entries(diffs).flatMap(([k,t])=>['W','E','D'].map(p=>[side[s]+names[p]+' · '+t,c[s]?.[k]?.[p]?.[r]])))
+ return html+h('阶段增量 · '+ref)+changes(rows(ref))+'<details><summary>各起点局部系增量</summary>'+changes(rows('local'))+'</details>'+raw('控制记录与两端读数',{control:c,before:a,next:b})
+}
+function full(){
+ return raw('本轮计算结果及输入输出',f)+raw('轮首观测与关节正解',anchor)+raw('会话结束记录与异常', {summary:data.summary,stop:data.stop,issues:data.issues})+raw('标定与单位',data.calibration)
+}
+function render(){
+ if(!f)return
+ node=$('node').value;ref=$('ref').value
+ for(const [k,visible] of Object.entries({ref:view!==2&&view!==5,node:view===0,plane:[0,1,3].includes(view),step:view===3&&f.chunk.length,tick:view===4&&f.ticks.length})){
+   $(k).parentElement.style.display=visible?'inline-flex':'none'
+ }
+ Array.from($('views').children).forEach((b,i)=>b.setAttribute('aria-pressed',i===view))
+ $('stage').innerHTML=[geometry,body,inputs,predict,control,full][view]()
+ document.documentElement.dataset.ready=index+'-'+view
+}
+function failure(e){$('status').textContent='读取失败。请用支持离线 gzip 解码的浏览器打开完整文件。'+String(e)}
+async function select(n){
+ const version=++ticket
+ const next=await unpack(source.frames[n].values)
+ if(version!==ticket)return
+ f=next;index=n;anchor=read(f.read)
+ $('range').value=$('pick').value=n
+ $('previous').disabled=n===0;$('next').disabled=n===source.frames.length-1
+ $('title').textContent='第 '+f.n+' 轮　'+fmt(f.t)+' 秒　发布 '+f.published+' / '+f.ticks.length+' 拍　限幅 '+f.clipped+' 拍　'+(f.step_summary?'':f.discard?'预取丢弃':'无完整汇总')
+ $('info').textContent='推理 '+fmt(f.timing.infer_ms)+' ms　往返 '+fmt(f.timing.rtt_ms)+' ms　帧龄 '+fmt(f.camera.max_age_ms)+' ms　时差 '+fmt(f.camera.skew_ms)+' ms　'+(f.npz?'':'无匹配 NPZ　')+(f.id||'')
+ fill('step',f.chunk.map((_,k)=>'第 '+(k+1)+' 步'),Math.max(0,(f.ticks.at(-1)?.source||1)-1))
+ fill('tick',f.ticks.map(t=>'第 '+t.tick+' 拍'))
+ render()
+}
+async function boot(){
+ data=await unpack(source.base);active=data.calibration.active||'E'
+ $('node').value=active
+ $('session').textContent=data.session.session_id+'　'+data.session.mode+'　'+names[active]+'　RTC '+(data.session.rtc_enabled?'开':'关')
+ $('status').textContent=[...data.issues.slice(0,4),data.missing_model_frames.length?'缺少 '+data.missing_model_frames.length+' 份模型记录':''].filter(Boolean).join(' · ')
+ fill('pick',source.frames.map(x=>'第 '+x.n+' 轮　'+fmt(x.t,1)+' s'))
+ $('range').max=source.frames.length-1
+ $('views').innerHTML=tabs.map((name,k)=>'<button data-view="'+k+'">'+name+'</button>').join('')
+ $('pick').onchange=$('range').oninput=e=>select(+e.target.value).catch(failure)
+ $('previous').onclick=()=>select(index-1).catch(failure)
+ $('next').onclick=()=>select(index+1).catch(failure)
+ $('tools').onchange=render
+ document.addEventListener('click',e=>{
+  const k=e.target.dataset
+  if(k.view!=null){view=+k.view;window.scrollTo(0,0)}
+  else if(k.step!=null)$('step').value=k.step
+  else if(k.tick!=null)$('tick').value=k.tick
+  else return
+  render()
+ })
+ await select(0)
+}
+boot().catch(failure)
+</script></html>

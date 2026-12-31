@@ -1,8 +1,18 @@
 # 用 Pika Studio 录制和复用起手姿势
 
+[文档导航](README.md) · [模板参考图](init_pose_reference.png) · [桌面标定参考图](init_pose_table_calibration.png) · [回位检查源码](../policy/data_pipeline/capture_gate.py)
+
 同一个任务可以录多批数据。第一次采集时保存一份标准姿势，每条示范开录前让双手回到模板附近。瓶子可以在任务区域内小范围移动，双手目标保持不变。头部偏差只影响采集提示和开录判断。
 
-**当前实现到 Pika 采集端。** 模板以 Pika 的基站坐标系保存，标记为 `station_only`。没有通过桌面和末端标定时，仍可在原工位录制。这个文件不能作为机器人运动指令，也不会替换真机复位文件。
+## 开录前先分清三份数据
+
+| 文件 | 归属和用途 |
+| --- | --- |
+| `init_pose.json` 与批次中的 `init_pose_ref.json` | Pika 基站系下的 `station_only` 模板及引用。原工位可以先录制，开录判定不依赖桌面标定 |
+| `pika_table_v1` 标定 JSON | 由采集端单独测量。将原始示范[导出为桌面系状态](policy/data_pipeline.md#桌面标定与逐帧离桌高度)时提供 |
+| [AutoLife 310 桌面标定](../table_calib/autolife_table.json) | 机器人基座系下的工位数据。用于相符工位的[推理和回放](policy/inference.md#机器人桌面标定)，不能用于 Pika 导出 |
+
+本页中的 Pika Studio 菜单和 `pika capture` 来自采集端工程。本仓库提供几何计算和起手检查。模板不会产生机器人复位命令。
 
 ## 第一次录制
 
@@ -84,9 +94,14 @@ pika capture --task batch_02 --init-pose bottle_handover --double-click
 
 ## 离线验证
 
-在实验仓库运行第一条，在 Pika Studio 仓库使用其虚拟环境运行第二条。测试使用临时目录、合成传感器数据和模拟录制进程。
+在本实验仓库运行起手检查回归，覆盖取消触发、丢帧后重新计时、头部提示、角度跨界和同组样本选择。
 
 ```bash
 bash scripts/run_tests.sh tests/policy/data_pipeline/test_capture_gate.py
+```
+
+需要验证菜单、模板持久化与模拟录制进程时，切换到 **Pika Studio 工程根目录**，使用它自己的虚拟环境和测试脚本。
+
+```bash
 PYTHON_BIN=.venv/bin/python bash scripts/run_tests.sh tests/test_init_pose.py tests/test_capture_manager.py tests/test_tui_smoke.py tests/test_architecture_dag.py
 ```

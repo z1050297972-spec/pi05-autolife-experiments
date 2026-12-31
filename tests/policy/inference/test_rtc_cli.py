@@ -1,4 +1,4 @@
-"""Offline RTC opt-in, launch arguments and preflight checks."""
+"""Offline RTC defaults, launch arguments and preflight checks."""
 
 import json
 from pathlib import Path
@@ -17,17 +17,31 @@ from inference.shared.protocol import HealthResponse
 from policy_contract import CANONICAL_TABLE_STATE_FORMAT, EXPECTED_ACTION_SEMANTICS, TABLE_AXES
 
 
-def test_rtc_is_opt_in_and_explicit_cli_overrides_config(tmp_path):
+def test_standard_rollout_enables_rtc_and_explicit_cli_overrides_config(tmp_path):
     assert ClientConfig().rtc_enabled is False
     assert parse_client_args([])[0].rtc_enabled is False
     robot_yaml = ["--config", str(DEFAULT_ROBOT_CONFIG_PATH)]
-    assert parse_client_args(robot_yaml)[0].rtc_enabled is False
+    assert parse_client_args(robot_yaml)[0].rtc_enabled is True
+    assert parse_client_args(robot_yaml + ["--mode", "closed_loop_safe"])[0].rtc_enabled is True
+    assert parse_client_args(robot_yaml + ["--no-rtc"])[0].rtc_enabled is False
     assert parse_client_args(robot_yaml + ["--rtc"])[0].rtc_enabled is True
 
     config = tmp_path / "rollout.json"
+    config.write_text(json.dumps({"rollout": {"rtc_enabled": False}}))
+    assert parse_client_args(["--config", str(config)])[0].rtc_enabled is False
+    assert parse_client_args(["--config", str(config), "--rtc"])[0].rtc_enabled is True
     config.write_text(json.dumps({"rollout": {"rtc_enabled": True}}))
     assert parse_client_args(["--config", str(config)])[0].rtc_enabled is True
     assert parse_client_args(["--config", str(config), "--no-rtc"])[0].rtc_enabled is False
+
+
+def test_step_confirm_ignores_rtc_default_and_rejects_explicit_enable():
+    flags = ["--config", str(DEFAULT_ROBOT_CONFIG_PATH), "--mode", "step_confirm"]
+    assert parse_client_args(flags)[0].rtc_enabled is False
+    assert parse_client_args([*flags, "--rtc", "--no-rtc"])[0].rtc_enabled is False
+    with pytest.raises(SystemExit) as err:
+        parse_client_args([*flags, "--no-rtc", "--rtc"])
+    assert err.value.code == 2
 
 
 @pytest.mark.parametrize(("option", "value"), [
@@ -141,7 +155,7 @@ def test_launcher_passes_rtc_to_workstation_and_robot_with_offline_stubs(tmp_pat
 
 
 @pytest.mark.parametrize("command", ["server", "dry", "step", "run"])
-def test_launcher_does_not_enable_rtc_implicitly(tmp_path, command):
+def test_launcher_leaves_rtc_to_managed_config(tmp_path, command):
     proc = _launch(tmp_path, command, "--yes")
     assert proc.returncode == 0, proc.stderr
     invocation = proc.stdout.splitlines()[-1]
@@ -227,7 +241,10 @@ def test_collect_checks_identity_before_overwriting_robot_logs(tmp_path):
     assert (local / "index.html").is_file() and not (local / ".session_token").exists()
 
 
-@pytest.mark.parametrize(("flags", "steps"), [((), 1), (("--rtc",), 2), (("--rtc", "--steps", "5"), 5)])
+@pytest.mark.parametrize(("flags", "steps"), [
+    ((), 2), (("--rtc",), 2), (("--no-rtc",), 1), (("--steps", "1"), 1),
+    (("--rtc", "--steps", "5"), 5), (("--no-rtc", "--", "--rtc"), 2),
+])
 def test_dry_launcher_exercises_a_second_inference_for_rtc(tmp_path, flags, steps):
     proc = _launch(tmp_path, "dry", *flags)
     assert proc.returncode == 0

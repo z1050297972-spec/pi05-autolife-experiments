@@ -163,7 +163,8 @@ def register_calibrated_canonical_adapter(  # 向真实执行器注册已标定�
         "T_right_robot_from_e_star": get_autolife_T_robot_from_e_star("right", reference=reference),
         "couple_step_limits": couple_step_limits,
     }
-    if getattr(getattr(executor, "config", None), "dynamic_e", False):
+    dynamic_e = getattr(getattr(executor, "config", None), "dynamic_e", False)
+    if dynamic_e:
         adp_kwargs["reference"] = reference
         if gripper_mapper is None:
             gripper_mapper = executor.gripper_mapper
@@ -171,7 +172,7 @@ def register_calibrated_canonical_adapter(  # 向真实执行器注册已标定�
         adp_kwargs["gripper_mapper"] = gripper_mapper
     adapter = adapter_cls(**adp_kwargs)
     executor.register_adapter("canonical_e_star_20d", adapter)  # 注册到 canonical_e_star_20d 动作语义键
-    _LOGGER.info("Registered calibrated CanonicalEStar20DAdapter (reference=%s)", reference)  # 记录注册成功日志
+    _LOGGER.info("Registered calibrated CanonicalEStar20DAdapter (reference=%s, dynamic_e=%s)", reference, dynamic_e)
     return True  # 返回已注册标识
 
 

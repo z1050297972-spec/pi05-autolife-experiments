@@ -1,5 +1,5 @@
 # =============================================================================
-# AutoLife 310 机器人端 π0.5 同步滚动推理超参数配置（UMI + Ego 双臂交接任务）
+# AutoLife 310 机器人端 π0.5 滚动推理超参数配置（UMI + Ego 双臂交接任务）
 # 运行位置：AutoLife 310 工控机（零 torch / lerobot / pickle 依赖）
 # 启动示例：
 #   /home/ubuntu/miniconda3/envs/robot_env/bin/python \
@@ -27,8 +27,8 @@ rollout:
   task: "pick up the bottle with the left hand, pass it to the right hand, and place it on the table"
   # 默认影子模式，确认日志无误后再通过命令行逐级切 step_confirm / closed_loop_safe
   mode: "dry_run"
-  # 两端均启用 RTC 时允许双臂在 dry_run 或 closed_loop_safe 下重叠推理与执行。
-  rtc_enabled: false
+  # 双臂 dry_run 和 closed_loop_safe 默认预取下一块。step_confirm 始终逐拍确认。
+  rtc_enabled: true
   # k_exec 计原始策略目标。双手同步插入子步，每个子步仍受安全层检查。
   adaptive_substeps: true
   # 滚动推理总 chunk 次数（<=0 表示持续运行直到 Ctrl-C）
@@ -47,6 +47,8 @@ rollout:
   state_format: "canonical_table_e_star_20d"
   # 机器人本机实测的桌面标定文件。缺失时拒绝启动，不能用 Pika 的 table.json 代替。
   table_calibration: null
+  # 以全闭 E* 为基准，按夹爪开度修正状态、腕部目标和指尖净空。
+  dynamic_e: true
   # Stage 2.3 标定的规范指尖参考点
   gripper_reference: "pad_bbox_center"
   # 可选：自定义配置目录或标定 YAML 路径（null 使用内置 config/virtual_camera.yaml 与 config/gripper_mapping.yaml）

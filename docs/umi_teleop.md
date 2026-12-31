@@ -1,18 +1,18 @@
 # 用 Pika UMI 遥操 AutoLife 310
 
+[文档导航](README.md) · [遥操源码](../robot_ops/robot_posture/umi_teleop/) · [设备连接](embodiment/device_connect.md) · [安全执行](robot_ops/robot_safety.md)
+
 从项目根目录运行。左手跟随到左臂，右手跟随到右臂。程序只发送双腕末端位姿和已接管夹爪的开度，不发头、腰腿、底盘、复位或电机使能指令。机身是否参与求解仍由原厂控制器决定。
 
-## 先检查，再练习
-
-工作站使用系统 Python 3、NumPy、PyYAML、Tk、Docker、SSH 和 rsync。Pika Studio 中启动双手的定位器和编码器，保持传感器运行，无需录制。使用当前 Studio 配置中的容器和 ROS 域。机器人端沿用 `robot_env`、ROS 2 Jazzy 及原厂服务。
+## 从离线演练开始
 
 ```bash
-PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop
-PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop --mode check
-PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop --mode preview
+python scripts/cli.py umi_teleop --mode demo
 ```
 
-运行 `python scripts/cli.py robot_ops umi_teleop` 可按编号或模式名选择，`q` / `0` 返回。也可直接传参，例如 `python scripts/cli.py umi_teleop --mode check --host 用户名@地址`。直接运行模块或脚本 `/usr/bin/python3 robot_ops/robot_posture/umi_teleop/cli.py` 时默认进入 `demo`。
+检查模拟输出中的 `mock_eef` 和 `mock_gripper` 是否有发令，`after_release` 应为 0，表示松开后没有新增模拟腕部指令。此处无需 Pika、310、策略权重或桌面标定。
+
+`python scripts/cli.py umi_teleop` 进入模式菜单，`q` 或 `0` 返回。直接运行模块 `python -m robot_posture.umi_teleop` 时默认进入 `demo`，需先设置[短包导入路径](README.md#环境与入口)。`--host` 可覆盖目标 310 的 SSH 地址。
 
 | 模式 | 输入与反馈 | 效果 |
 | --- | --- | --- |
@@ -21,6 +21,17 @@ PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.um
 | `preview` | 真实 Pika + 模拟机器人 | 窗口显示模拟腕位、单步变化和两端开度。此模式不连接 310 |
 | `dry-run` | 真实 Pika + 310 实测反馈 | 计算并显示当前帧的安全目标，不创建运动发布器，真机不会跟随 |
 | `live` | 真实 Pika + 310 | 允许实体机器人运动，需要操作窗口和逐帧许可。默认按住空格，可显式选择手势 |
+
+## 接入手柄
+
+工作站准备 NumPy、PyYAML、Tk、Docker、SSH 和 rsync。Pika Studio 启动双手定位器与编码器，保持容器和 ROS 域与当前档案一致，无需开始录制。机器人端使用 `robot_env`、ROS 2 和原厂服务。
+
+```bash
+python scripts/cli.py umi_teleop --mode preview
+python scripts/cli.py umi_teleop --mode check
+```
+
+`preview` 只使用真实手柄。`check` 还需要 310，`dry-run` 需要两端实时反馈。这两种只读模式都会连接设备。推理脚本中的 `dry` 与此处的 `dry-run` 是两个入口，前者运行模型，后者检查手柄跟随。
 
 ## 双爪全闭 2 秒启停
 
@@ -52,16 +63,16 @@ python scripts/cli.py umi_teleop --mode dry-run --gesture
 确认工位桌高与 [robot_posture.yaml](../config/robot_posture.yaml) 一致。通过原厂流程使机器人在安全工作区内静止就绪，退出 VR 同步、动作播放和其他控制任务。不要绕过原厂保护。可用 `--host 用户名@地址` 指定已配置密钥和主机指纹的 310。
 
 ```bash
-PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop --mode dry-run
+python scripts/cli.py umi_teleop --mode dry-run
 ```
 
 先空手、低幅度检查两侧移动方向、腕位、夹持点和开度。只读预演时机器人保持原位，手柄大幅移动会触发跟踪偏差保护。只有 `check` 返回 `ready: true`、预演正常且现场具备急停条件，才进入带动力验收。
 
 ```bash
-PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.umi_teleop --mode live
+python scripts/cli.py umi_teleop --mode live
 ```
 
-工作站按 [同步白名单](../scripts/sync_to_310.sh) 在本地打包，通过 SSH 传入 310 的临时目录并在正常退出时清理。无需覆盖 `pi05_rollout` 或重启服务。机载代理在每次发令前要求工作站确认同一轮使能仍有效，不缓存待执行动作。按住模式检查是否仍按住，手势模式检查本轮跟随是否仍有效及窗口是否仍有焦点。
+工作站将实际选择的 `--host` 传给[同步脚本](../scripts/sync_to_310.sh)在本地打包。默认主机的清单包含该工位的桌面文件，其他主机不接收此文件。程序通过 SSH 将文件传入 310 的临时目录并在正常退出时清理。无需覆盖 `pi05_rollout` 或重启服务。机载代理在每次发令前要求工作站确认同一轮使能仍有效，不缓存待执行动作。按住模式检查是否仍按住，手势模式检查本轮跟随是否仍有效及窗口是否仍有焦点。
 
 收到本次许可后，机载端只接受双腕位姿与关节状态两路都新到达、且原厂源时间戳也都晚于许可的反馈。互锁检查、看门狗启动和获取新反馈共用 120 ms，同时受本帧剩余有效期约束。任一路超时即停发，不复用缓存。双腕与夹爪各自在 ROS 消息构造完成后、发布前检查截止时间。
 
@@ -84,4 +95,10 @@ PYTHONPATH=core:embodiment:policy:robot_ops /usr/bin/python3 -m robot_posture.um
 
 停滞检测比较上一拍限幅后的腕部指令与实测反馈。误差超过 6.4 mm 或 1.6° 且连续 10 拍未取得足够进展时触发急停。按 20 Hz 计算约为 500 ms，可容纳约 350 ms 的伺服响应延迟。
 
-离线回归使用 `bash scripts/run_tests.sh`。实机验收先验证松开、切出窗口和 Esc 停发，再逐侧做小幅空载测试。任何一项表现异常都停止试验。
+## 离线回归与现场验收
+
+```bash
+bash scripts/run_tests.sh robot_posture robot_safety device_connect tests/test_cli.py
+```
+
+实机验收先验证松开、切出窗口和 Esc 停发，再逐侧做小幅空载测试。任何一项表现异常都停止试验。

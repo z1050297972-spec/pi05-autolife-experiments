@@ -284,6 +284,24 @@ class TestClientZeroMLDependencies(unittest.TestCase):
                     if is_robot_side:
                         self.assertNotIn(top, robot_side_banned, f"Forbidden robot-side from-import {top!r} in {py_file}")
 
+    def test_sync_deploys_project_table_only_to_default_robot(self) -> None:
+        from device_connect import DEFAULT_ROBOT_HOST
+        from inference.configs.loader import load_robot_table_calibration
+
+        table = Path("table_calib/autolife_table.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            for host in (DEFAULT_ROBOT_HOST, "ubuntu@other-robot"):
+                staging = Path(tmp) / host
+                subprocess.run(
+                    ["bash", "scripts/sync_to_310.sh", "--host", host, "--local-dest", str(staging)],
+                    cwd=_EXPERIMENT_ROOT, check=True, capture_output=True,
+                )
+                if host == DEFAULT_ROBOT_HOST:
+                    self.assertEqual((staging / table).read_bytes(), (_EXPERIMENT_ROOT / table).read_bytes())
+                    load_robot_table_calibration(staging / table)
+                else:
+                    self.assertFalse((staging / table).exists())
+
     def test_sync_to_310_local_staging_manifest_cleanup_and_isolated_onboard_imports(self) -> None:
         sync_script = _EXPERIMENT_ROOT / "scripts" / "sync_to_310.sh"
         with tempfile.TemporaryDirectory() as tmp:

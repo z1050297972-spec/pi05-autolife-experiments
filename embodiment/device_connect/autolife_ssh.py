@@ -97,7 +97,8 @@ def open_umi_agent(host: str, *, mode: str = "probe") -> Iterator[tuple[int, int
     payload = io.BytesIO()
     with tempfile.TemporaryDirectory() as stage:
         sync = subprocess.run(
-            ["bash", str(manifest), "--local-dest", stage], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+            ["bash", str(manifest), "--host", user_host, "--local-dest", stage],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         if sync.returncode:
             reason = sync.stderr[-2048:].decode("utf-8", errors="replace").strip()

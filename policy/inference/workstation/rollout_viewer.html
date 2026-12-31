@@ -20,7 +20,7 @@ video,img {display:block;background:#142530;border-radius:8px;width:100%;aspect-
 @media(max-width:640px){body{padding:0 10px}.grid{gap:5px}nav{gap:6px}figcaption{font-size:12px}button{padding:6px 9px}}
 </style>
 <header><h1>Rollout 复盘</h1><span id="title"></span><a href="session.jsonl">模块日志</a><a href="index.json">索引</a></header>
-<p id="summary"></p><p id="alerts"></p>
+<p id="summary"></p><p id="diagnostics" hidden></p><p id="alerts"></p>
 <div id="videos" class="grid"></div>
 <nav><button id="play">三路联播</button><button id="back">上一组</button>
 <input id="seek" aria-label="选择采集帧" type="range" min="0" value="0">
@@ -36,6 +36,18 @@ const items = log.frames, seek = el('seek'), videos = []
 el('title').textContent = log.session_id
 el('summary').textContent = [log.mode, items.length+' 组采集', Object.keys(log.videos).length+' 路录像',
   log.summary.steps_completed+' 个已执行动作块', log.summary.stop_reason].filter(Boolean).join('   ·   ')
+if (log.module_io) {
+  const box=el('diagnostics'), info=log.module_io
+  box.hidden=false
+  box.append('逐模块复盘 · '+(info.dynamic_e?'动态 E(g)':'固定 E*')+' · '+info.published+' 拍发布　')
+  for(const [filename,title] of Object.entries(info.files)) {
+    if(!/^[-a-z0-9]+[.](jpg|html|zip|csv|jsonl?)$/.test(filename)) continue
+    const a=document.createElement('a')
+    a.href='module-io/'+filename
+    a.textContent=title
+    box.append(a, '　')
+  }
+}
 el('alerts').textContent = [...log.issues, log.missing_model_frames.length ? '缺少模型记录的请求帧号  '+log.missing_model_frames.join(', ')+'。若工作站仍在写入，可稍后重新 collect。' : ''].join('\n')
 function column(parent, name, media) {
   const figure=document.createElement('figure'), caption=document.createElement('figcaption')
@@ -77,7 +89,7 @@ function show(index) {
   el('position').textContent='帧 '+f.frame_seq+'  /  '+items.at(-1).frame_seq
   el('details').textContent=[f.request_id,t!=null && t.toFixed(3)+' s',f.infer_ms!=null && '策略 '+f.infer_ms.toFixed(1)+' ms',
     f.executed!=null && '通过 '+f.executed+' 拍', f.published!=null && '发布 '+f.published+' 拍',
-    f.clipped!=null && '限幅 '+f.clipped+' 拍', f.rejected!=null && '拒绝 '+f.rejected+' 拍',f.discard].filter(Boolean).join('   ·   ')
+    f.clipped!=null && '限幅 '+f.clipped+' 拍', f.rejected!=null && '拒绝 '+f.rejected+' 拍',f.incomplete?'中断轮，按已记录的控制拍统计':'',f.discard].filter(Boolean).join('   ·   ')
   el('model').hidden=!f.model
   if (f.model) el('model').href=f.model
   photos('native',f.native_frames,'相机原图')

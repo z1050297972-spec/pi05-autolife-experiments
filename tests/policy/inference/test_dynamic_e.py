@@ -5,6 +5,7 @@ import pytest
 
 from embodiment_specs import VALID_GRIPPER_REFS, get_autolife_T_robot_from_e_star
 from gripper_mapping import DEFAULT_AUTOLIFE_GRIPPER_MAPPER as mapper
+from inference.configs import DEFAULT_ROBOT_CONFIG_PATH
 from inference.robot.client import parse_client_args
 from inference.robot.safety_adapter import build_safety_executor, load_safety_api
 from inference.robot.state_encoder import observation_to_state_vector
@@ -34,7 +35,14 @@ def test_dynamic_state_uses_motor_feedback_in_table_axes_with_no_command_project
         observation_to_state_vector(obs, "eef20d", dynamic_e=True)
 
 
-def test_dynamic_e_is_opt_in_and_requires_the_calibrated_path():
+@pytest.mark.parametrize("mode", ["dry_run", "step_confirm", "closed_loop_safe"])
+def test_standard_rollout_uses_dynamic_e_unless_explicitly_disabled(mode):
+    args = ["--config", str(DEFAULT_ROBOT_CONFIG_PATH), "--mode", mode]
+    assert parse_client_args(args)[0].dynamic_e is True
+    assert parse_client_args([*args, "--no-dynamic-e"])[0].dynamic_e is False
+
+
+def test_dynamic_e_is_opt_in_and_requires_the_calibrated_path(caplog):
     assert parse_client_args([])[0].dynamic_e is False
     assert parse_client_args(["--dynamic-e", "--no-dynamic-e"])[0].dynamic_e is False
     with pytest.raises(SystemExit):
@@ -42,8 +50,10 @@ def test_dynamic_e_is_opt_in_and_requires_the_calibrated_path():
     args, _ = parse_client_args(["--dynamic-e"])
     api = load_safety_api(allow_fallback=False)
     options = dict(mode="dry_run", dynamic_e=args.dynamic_e, install_signal_handlers=False)
+    caplog.set_level("INFO", logger="inference.safety_adapter")
     with build_safety_executor(api, **options) as executor:
         assert executor.config.dynamic_e is True
+        assert "dynamic_e=True" in caplog.text
     with pytest.raises(ValueError):
         build_safety_executor(api, **options, register_canonical_e_star=False)
 

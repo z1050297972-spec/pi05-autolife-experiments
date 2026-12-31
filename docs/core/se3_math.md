@@ -1,6 +1,27 @@
-# `se3_math`（[`core/se3_math/`](../../core/se3_math/)）
+# 三维位姿与数值校验
 
-L0 纯三维刚体几何、严格单调分段线性插值、光学系旋转与全仓唯一数值/类型校验原语包（零硬件身份与业务词汇，仅依赖 Python 标准库与 `numpy`；工作站位于 `core/se3_math/`，随 `scripts/sync_to_310.sh` 整包扁平同步至 AutoLife 310 `se3_math/`）。
+[文档导航](../README.md) · [se3_math 源码](../../core/se3_math/) · [测试](../../tests/core/se3_math/)
+
+本包提供 NumPy 几何算子和校验函数。机载端与工作站使用同一实现。位姿矩阵 $T_{A\leftarrow B}$ 把 B 中的列向量变换到 A，平移放在最后一列。
+
+## 从输入到位姿
+
+- 已有旋转和平移时，`make_validated_se3(R, t)` 检查旋转合法性。来自文件或设备的完整矩阵用 `validate_se3` 检查 4×4 形状、旋转和齐次底行，返回 `float64` 副本。`make_se3` 只做分量的形状和数值检查。
+- `quat_xyzw` 的实部在最后。9D 位姿按 `[x, y, z, r00, r10, r20, r01, r11, r21]` 排列。直接对 `R[:, :2]` 做默认行优先展开会打乱顺序。
+- `se3_error` 同时返回 `pos_err_m`、`pos_err_mm`、`rot_err_deg`。将角度误差与阈值比较前先核对单位。
+
+按[环境说明](../README.md#环境与入口)设置 `PYTHONPATH` 后，可以用带旋转的样本核对顺序。
+
+```python
+import numpy as np
+from se3_math import make_validated_se3, pose9d_col_major_to_se3, se3_to_pose9d_col_major
+
+R = np.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]])
+T = make_validated_se3(R, [0.10, 0.02, 0.30])
+v = se3_to_pose9d_col_major(T)
+np.testing.assert_allclose(v[3:], [0, 1, 0, -1, 0, 0])
+np.testing.assert_allclose(pose9d_col_major_to_se3(v), T)
+```
 
 ## 模块划分
 
@@ -14,15 +35,13 @@ L0 纯三维刚体几何、严格单调分段线性插值、光学系旋转与�
 | `axis_angle.py` | 罗德里格斯公式与支持 `canonicalize_pi_axis` $\pi$ 对映轴唯一化的 `SO(3)` 对数映射 | `axis_angle_to_rotmat`, `rotmat_to_rotvec` |
 | `quaternion.py` | `[qx, qy, qz, qw]` 规范化（支持 `norm_metric="linf" \| "l2"`）、半球对齐、Hamilton 乘法、SLERP 与旋转矩阵互转 | `normalize_quat_xyzw`, `align_quat_hemisphere`, `quat_geodesic_angle_rad`, `quat_geodesic_angle_deg`, `quat_mul_xyzw`, `quat_slerp_xyzw`, `quat_xyzw_to_rotmat`, `rotmat_to_quat_xyzw`, `rotvec_to_quat_xyzw`, `strict_rotmat_to_quat_xyzw` |
 | `rot6d.py` | 列优先 `[r00, r10, r20, r01, r11, r21]` 双阈值尺度无关两遍 Gram-Schmidt 编解码 | `rotmat_to_rot6d_col_major`, `rot6d_col_major_to_rotmat`, `rot6d_col_major_to_rotmat_batch`, `strict_rot6d_col_major_to_rotmat` |
-| `se3_transform.py` | `SE(3)` 构造、严格校验、解析求逆、列优先 9D 位姿编解码与位姿误差 | `make_se3`, `make_validated_se3`, `validate_se3`, `invert_se3`, `invert_validated_se3`, `pose_to_se3`, `pose_to_se3_strict`, `se3_to_pose9d_col_major`, `pose9d_col_major_to_se3`, `se3_error`, `delta_se3_from_axis_angle` |
+| `se3_transform.py` | `SE(3)` 构造、严格校验、解析求逆、列优先 9D 位姿编解码与位姿误差 | `make_se3`, `make_validated_se3`, `mean_se3`, `validate_se3`, `invert_se3`, `invert_validated_se3`, `pose_to_se3`, `pose_to_se3_strict`, `se3_to_pose9d_col_major`, `pose9d_col_major_to_se3`, `se3_error`, `delta_se3_from_axis_angle` |
 
 ## 关键数学契约
 
-- **四元数双范数零值守卫（`norm_metric`）**：
-  - `norm_metric="linf"`（默认）：按无穷范数 `max(|q|) < zero_tol` 拒收，并先按 `max(|q|)` 预缩放避免极端大数平方上溢。
-  - `norm_metric="l2"`：按欧氏二范数 `||q||_2 <= zero_tol` 拒收。
-- **列优先 6D 旋转**：固定顺序 `[r00, r10, r20, r01, r11, r21]`，支持独立 `norm_eps` 与 `collinear_eps`，还原后满足 `||R^T R - I||_F < 1e-10` 且 `|det(R) - 1| < 1e-10`。
-- **$\pi$ 旋转轴唯一化**：`rotmat_to_rotvec(..., canonicalize_pi_axis=True)` 对接近 $180^\circ$ 的对映等价轴固定首个显著非零分量符号，消除数值微扰引起的 $\pm \pi \hat{u}$ 翻转。
+- `normalize_quat_xyzw` 默认采用 `norm_metric="linf"`，在除以最大绝对分量后再归一化，以避免大数平方溢出。默认模式拒绝最大绝对分量小于 `zero_tol` 的输入。`"l2"` 模式拒绝欧氏范数小于或等于阈值的输入。
+- 6D 旋转还原分别检查向量长度和两列的共线性。零向量或共线列不能用作静止旋转，单位旋转应写为 `[1, 0, 0, 0, 1, 0]`。
+- 对接近 $180^\circ$ 的旋转，`rotmat_to_rotvec(..., canonicalize_pi_axis=True)` 统一等价旋转轴的符号，便于比较相邻样本。
 
 ## 验证
 

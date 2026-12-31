@@ -192,14 +192,24 @@ def build_report(directory: Path, *, session_id: str | None = None) -> dict:
     report = {"session_id": start.get("session_id"), "mode": start.get("mode"), "summary": end,
               "cameras": CAMERA_NAMES, "videos": videos, "frames": list(frames.values()),
               "missing_model_frames": missing, "issues": issues}
-    data = json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2)
-    (directory / "index.json").write_text(data, encoding="utf-8")
-    template = Path(__file__).with_name("rollout_viewer.html").read_text(encoding="utf-8")
-    (directory / "index.html").write_text(template.replace("__SESSION_JSON__", data.replace("<", r"\u003c")), encoding="utf-8")
+    write_index(directory, report)
     return report
 
 
-if __name__ == "__main__":
+def write_index(directory: Path, report: dict) -> None:
+    data = json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2)
+    template = Path(__file__).with_name("rollout_viewer.html").read_text(encoding="utf-8")
+    html = template.replace("__SESSION_JSON__", data.replace("<", r"\u003c"))
+    # 二次生成详细索引时，写满磁盘不能截断已有的基础报告。
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        work = Path(tmp)
+        (work / "index.json").write_text(data, encoding="utf-8")
+        (work / "index.html").write_text(html, encoding="utf-8")
+        for name in ("index.json", "index.html"):
+            (work / name).replace(directory / name)
+
+
+def main(report_builder=build_report) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--session-id")
@@ -209,6 +219,10 @@ if __name__ == "__main__":
         if not args.session_id:
             parser.error("--remote requires --session-id")
         _collect(args.directory, args.remote, args.session_id)
-    result = build_report(args.directory, session_id=args.session_id)
+    result = report_builder(args.directory, session_id=args.session_id)
     print(f"[ROLLOUT] {args.directory} | captures={len(result['frames'])} videos={len(result['videos'])} "
           f"missing_model_frames={result['missing_model_frames']} issues={result['issues']}")
+
+
+if __name__ == "__main__":
+    main()

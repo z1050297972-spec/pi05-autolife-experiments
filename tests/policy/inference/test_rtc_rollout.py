@@ -670,7 +670,8 @@ def test_background_inference_overlaps_execution_without_another_ros_writer(tmp_
     assert len(backend.published_eef_commands) == len(backend.published_gripper_commands) == 10
 
 
-def test_shadow_mode_exercises_rtc_without_any_motion(tmp_path):
+def test_shadow_mode_exercises_rtc_without_any_motion(tmp_path, caplog):
+    caplog.set_level("INFO", logger="inference.client")
     result, packets, _, backend = _run(tmp_path, mode="dry_run", steps=2)
     assert result.steps_completed == 2 and not result.estopped
     assert packets[0].rtc_prefix is None and packets[1].rtc_prefix is not None
@@ -679,6 +680,9 @@ def test_shadow_mode_exercises_rtc_without_any_motion(tmp_path):
     assert [(r["rtc_applied"], r["rtc_offset"]) for r in records if r["event"] == "step"] == [
         (False, 0), (True, packets[1].rtc_delay)
     ]
+    assert "rtc_enabled=True server_rtc_enabled=True" in caplog.text
+    assert "rtc_applied=False rtc_offset=0" in caplog.text
+    assert f"rtc_applied=True rtc_offset={packets[1].rtc_delay}" in caplog.text
 
 
 def test_unusable_remaining_rotation_never_crosses_the_transport(tmp_path):

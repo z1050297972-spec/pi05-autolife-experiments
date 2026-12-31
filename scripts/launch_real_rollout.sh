@@ -4,7 +4,7 @@
 # 常用流程（两个终端）：
 #   终端 1（工作站 GPU 服务）：bash scripts/launch_real_rollout.sh server
 #   终端 2（310 真机 rollout）：
-#     bash scripts/launch_real_rollout.sh dry      # Level 0: 1 步干跑（不动真机）
+#     bash scripts/launch_real_rollout.sh dry      # Level 0: 2 块 RTC 干跑（不动真机）
 #     bash scripts/launch_real_rollout.sh step     # Level 1: 单步人工确认
 #     bash scripts/launch_real_rollout.sh run      # Level 2: 闭环安全执行（Ctrl-C 随时停）
 #
@@ -48,12 +48,12 @@ Usage: $(basename "$0") <command> [options] [-- extra_args...]
 
 Commands:
   server    在工作站启动 π0.5 GPU 推理服务（默认 ${HOST}:${PORT}, ${DEVICE}）
-  dry       在 310 运行 Level 0 dry_run（默认 1 块，--rtc 时 2 块，不下发动作）
+  dry       在 310 运行 Level 0 dry_run（默认 2 块，--no-rtc 时 1 块，不下发动作）
   step      在 310 运行 Level 1 step_confirm（默认 --steps 3 --hz 0.5，交互确认）
   run       在 310 运行 Level 2 closed_loop_safe（默认 --steps 40 --k-exec 8 --hz 10.0）
   health    检查工作站推理服务 /health 状态
   sync      执行 scripts/sync_to_310.sh 同步最新机载代码
-  collect ID 重新取回指定会话并生成 MP4，不启动推理或机器人
+  collect ID 重新取回指定会话并生成 MP4、坐标图和逐模块复盘，不启动推理或机器人
 
 Options:
   --checkpoint PATH       覆盖权重目录（默认 ${CHECKPOINT}）
@@ -62,9 +62,9 @@ Options:
   --host HOST             覆盖服务端绑定地址（默认 ${HOST}）
   --workstation-ip IP     覆盖 310 访问的工作站 IP（默认 ${WORKSTATION_IP}）
   --robot-host USER@HOST  覆盖机器人 SSH 地址（默认 ${ROBOT_HOST}）
-  --steps N               覆盖 chunk 步数（dry:1 / dry --rtc:2 / step:3 / run:40）
+  --steps N               覆盖 chunk 步数（dry:2 / dry --no-rtc:1 / step:3 / run:40）
   --k-exec N              覆盖每 chunk 执行步数（run 默认 8）
-  --rtc                   开启实时分块推理，server 与 dry 或 run 两端均需指定
+  --rtc / --no-rtc        标准配置默认开启 RTC，--no-rtc 可关闭
                           仅支持双臂和 --k-exec 2..50，step_confirm 必须保持逐步确认
   --hz FLOAT              覆盖控制频率 Hz（step:0.5 / run:10.0）
   --image-encoding ENC    raw_rgb224 或 jpeg_q90（默认 ${IMAGE_ENCODING}）
@@ -85,9 +85,8 @@ Examples:
   bash scripts/launch_real_rollout.sh dry --table-calibration "\$ROBOT_TABLE"
   bash scripts/launch_real_rollout.sh step --table-calibration "\$ROBOT_TABLE"
   bash scripts/launch_real_rollout.sh run --table-calibration "\$ROBOT_TABLE"
-  # RTC 影子测试至少跑两个块，第二个块开始携带前缀
-  bash scripts/launch_real_rollout.sh server --rtc --checkpoint "\$TABLE_CHECKPOINT"
-  bash scripts/launch_real_rollout.sh dry --rtc --steps 2 --table-calibration "\$ROBOT_TABLE"
+  # 临时使用同步推理
+  bash scripts/launch_real_rollout.sh dry --no-rtc --table-calibration "\$ROBOT_TABLE"
 EOF
 }
 
@@ -148,14 +147,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-DRY_STEPS=1
+RTC_OVERRIDE=""
 for arg in "${EXTRA_ARGS[@]}"; do
   case "${arg}" in
-    --rtc) DRY_STEPS=2 ;;
-    --no-rtc) DRY_STEPS=1 ;;
+    --rtc|--no-rtc) RTC_OVERRIDE="$arg" ;;
   esac
 done
-if [[ "${DRY_STEPS}" == 2 && "${CMD}" != server && "${CMD}" != dry && "${CMD}" != run ]]; then
+DRY_STEPS=2
+if [[ "$RTC_OVERRIDE" == --no-rtc ]]; then
+  DRY_STEPS=1
+elif [[ "$RTC_OVERRIDE" == --rtc && "${CMD}" != server && "${CMD}" != dry && "${CMD}" != run ]]; then
   echo "ERROR: --rtc 仅支持 server、dry 和 run，step_confirm 必须逐步人工确认。" >&2
   exit 2
 fi
@@ -188,6 +189,7 @@ print(
     "[SERVER OK]",
     "status=" + str(d.get("status")),
     "ready=" + str(d.get("ready")),
+    "rtc_enabled=" + str(d.get("rtc_enabled")),
     "device=" + str(d.get("device")),
     "state_format=" + str(d.get("expected_state_format")),
     "ckpt=" + str(d.get("checkpoint")),
@@ -210,7 +212,7 @@ collect_rollout() {
   fi
   umask 077
   PYTHONPATH="${EXP_ROOT}/policy:${EXP_ROOT}/core:${EXP_ROOT}/embodiment:${EXP_ROOT}/robot_ops:${EXP_ROOT}" \
-    "${LOCAL_PYTHON}" -m inference.workstation.rollout_report "$local_dir" --session-id "$session_id" \
+    "${LOCAL_PYTHON}" -m verification.rollout_debug "$local_dir" --session-id "$session_id" \
     --remote "${ROBOT_HOST}:${remote_dir}"
 }
 

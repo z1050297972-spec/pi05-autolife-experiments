@@ -167,6 +167,43 @@ def test_build_rollout_script_command_variants() -> None:
     ]
 
 
+def test_rollout_uses_310_table_without_prompting(monkeypatch) -> None:
+    monkeypatch.delenv("ROBOT_HOST", raising=False)
+    monkeypatch.delenv("ROBOT_TABLE", raising=False)
+    in_fn, out_fn, logs = _scripted_io(["3", "4", "5", "0"])
+    commands = []
+
+    def capture(cmd):
+        commands.append(cmd)
+        return 0
+
+    assert main(["--rollout"], input_fn=in_fn, output_fn=out_fn, run_cmd_fn=capture) == 0
+    assert [cmd[2] for cmd in commands] == ["dry", "step", "run"]
+    assert "dry=2" in logs[0] and "RTC" in logs[0]
+    assert not any("请输入 310 本机的桌面标定" in line for line in logs)
+    for cmd in commands:
+        assert cmd.count("--table-calibration") == 1
+        assert cmd[cmd.index("--table-calibration") + 1] == "table_calib/autolife_table.json"
+
+
+def test_rollout_does_not_reuse_table_after_changing_robot(monkeypatch) -> None:
+    monkeypatch.delenv("ROBOT_HOST", raising=False)
+    monkeypatch.delenv("ROBOT_TABLE", raising=False)
+    edit_host = ["c", "", "", "", "", "ubuntu@other-robot", "", "", "", "", "", "", ""]
+    in_fn, out_fn, logs = _scripted_io([*edit_host, "3", "/home/ubuntu/other.json", "0"])
+    commands = []
+
+    def capture(cmd):
+        commands.append(cmd)
+        return 0
+
+    assert main(["--rollout"], input_fn=in_fn, output_fn=out_fn, run_cmd_fn=capture) == 0
+    assert any("请输入 310 本机的桌面标定" in line for line in logs)
+    (cmd,) = commands
+    assert cmd[cmd.index("--robot-host") + 1] == "ubuntu@other-robot"
+    assert cmd[cmd.index("--table-calibration") + 1] == "/home/ubuntu/other.json"
+
+
 def test_live_rollout_wizard_end_to_end_and_cli_flag(tmp_path: Path) -> None:
     ckpt = tmp_path / "pretrained_model"
     ckpt.mkdir(parents=True, exist_ok=True)

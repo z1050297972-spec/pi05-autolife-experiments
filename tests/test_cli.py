@@ -55,6 +55,21 @@ def test_cli_import_is_lazy_with_zero_heavy_deps() -> None:
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
 
 
+def test_rollout_previews_table_override_without_aiohttp(monkeypatch) -> None:
+    monkeypatch.setenv("ROBOT_TABLE", "/home/ubuntu/table_calib/custom.json")
+    code = (
+        "import sys\n"
+        "sys.modules['aiohttp'] = None\n"
+        "from scripts.cli import main\n"
+        "raise SystemExit(main(['rollout']))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], cwd=REPO_ROOT, input="g\n0\n", text=True, capture_output=True, timeout=10
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.count("--table-calibration /home/ubuntu/table_calib/custom.json") == 3
+
+
 def test_help_list_and_invalid_arguments() -> None:
     cli = _load_cli_module()
 

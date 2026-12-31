@@ -3,7 +3,8 @@
 set -euo pipefail
 
 EXP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ROBOT_HOST="${ROBOT_HOST:-ubuntu@10.1.244.50}"
+DEFAULT_ROBOT_HOST="ubuntu@10.1.244.50"
+ROBOT_HOST="${ROBOT_HOST:-$DEFAULT_ROBOT_HOST}"
 ROBOT_DIR="${ROBOT_DIR:-/home/ubuntu/code/pi05_rollout}"
 LOCAL_DEST=""
 USE_LOCAL_DEST=0
@@ -15,6 +16,7 @@ Usage: $(basename "$0") [OPTIONS]
 
 Sync the onboard runtime and YAML allowlist, remove retired paths, and
 verify the deployment. Preserve inference/rollouts/ and exclude workstation files.
+Only ${DEFAULT_ROBOT_HOST} receives the project table calibration.
 
 Options:
   -n, --dry-run         Preview file transfers and legacy removals without modifying target
@@ -208,6 +210,9 @@ REQUIRED_FILES=(
   "inference/robot/telemetry_logger.py"
   "inference/robot/video_recorder.py"
 )
+if [[ "$ROBOT_HOST" == "$DEFAULT_ROBOT_HOST" ]]; then
+  REQUIRED_FILES+=("table_calib/autolife_table.json")
+fi
 
 LEGACY_PATHS=(
   "common"
@@ -280,7 +285,7 @@ resolve_source_path() {
   local rel="$1"
   local top="${rel%%/*}"
   case "$top" in
-    config)
+    config|table_calib)
       printf '%s/%s' "$EXP_ROOT" "$rel"
       ;;
     se3_math|rigid_body|relative_pose)
